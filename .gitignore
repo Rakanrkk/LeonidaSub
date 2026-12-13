@@ -1,0 +1,24 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.log
+*.probe.log
+*.tmp
+
+# Local user config & external subtitle databases (never commit copyrighted game/subtitle assets)
+LeonidaSub.toml
+db/
+data/*.sqlite
+data/*.db
+data/*.json
+data/*.npy
+data/*.ttf
+data/*.otf
+
+# IDE / OS / Python
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

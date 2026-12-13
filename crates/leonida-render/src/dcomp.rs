@@ -1,0 +1,1066 @@
+//! Direct3D 11 + DXGI SwapChainForComposition + Direct2D 1.1 + DirectComposition HDR10/SDR renderer.
+//!
+//! Visual tree layout:
+//! - `root_visual` (attached/detached on `dcomp_target`)
+//!   - `hud_visual` (bound to main swapchain: lyrics, radio captions, police HUD, probe status)
+//!   - `overhead_slots[0..4]` (independent compact `IDCompositionSurface` + `IDCompositionAnimation`
+//!     GPU-interpolated 144 Hz layers for minimalist GTA VI native-style NPC 3D overhead captions)
+
+use crate::hdr::{detect_display_color_info, DisplayColorInfo};
+use crate::lyrics::{draw_lyrics_panel, LyricsAnimator};
+use crate::overhead::{
+    compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
+    OverheadBoxInput,
+};
+use crate::police::draw_police_hud;
+use crate::radio::draw_radio_caption;
+use crate::text::{outline_color, TextAlign, TextEngine};
+use anyhow::{Context, Result};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::snapshot::HudSnapshot;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::time::Instant;
+use windows::core::{Interface, HRESULT};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup,
+    IDCompositionScaleTransform, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain3,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+
+const MAX_OVERHEAD_SLOTS: usize = 4;
+const MAX_OVERHEAD_SURFACE_W: u32 = 960;
+const MAX_OVERHEAD_SURFACE_H: u32 = 220;
+const DXGI_ERROR_WAS_STILL_DRAWING: HRESULT = HRESULT(0x887A000A_u32 as i32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OverheadCacheKey {
+    entity_id: u32,
+    text_hash: u64,
+    font_px_step2: u32,
+    white_scale_bits: u32,
+}
+
+struct OverheadVisualSlot {
+    visual: IDCompositionVisual,
+    effect_group: IDCompositionEffectGroup,
+    scale_transform: IDCompositionScaleTransform,
+    surface: Option<IDCompositionSurface>,
+    surface_w: u32,
+    surface_h: u32,
+    entity_id: Option<u32>,
+    cache_key: Option<OverheadCacheKey>,
+    visible: bool,
+    // C0-continuous GPU position animation state
+    has_pos: bool,
+    anim_start_x: f32,
+    anim_start_y: f32,
+    anim_end_x: f32,
+    anim_end_y: f32,
+    anim_start_time: Instant,
+    anim_dur_sec: f64,
+    // C0-continuous GPU scale animation state
+    has_scale: bool,
+    scale_start: f32,
+    scale_end: f32,
+    scale_start_time: Instant,
+    scale_dur_sec: f64,
+}
+
+impl OverheadVisualSlot {
+    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
+        let visual = unsafe { dcomp.CreateVisual() }.context("CreateVisual(overhead) failed")?;
+        let effect_group = unsafe { dcomp.CreateEffectGroup() }
+            .context("CreateEffectGroup(overhead) failed")?;
+        let scale_transform = unsafe { dcomp.CreateScaleTransform() }
+            .context("CreateScaleTransform(overhead) failed")?;
+        unsafe {
+            effect_group.SetOpacity2(0.0)?;
+            visual.SetEffect(&effect_group)?;
+            visual.SetTransform(&scale_transform)?;
+        }
+        let now = Instant::now();
+        Ok(Self {
+            visual,
+            effect_group,
+            scale_transform,
+            surface: None,
+            surface_w: 0,
+            surface_h: 0,
+            entity_id: None,
+            cache_key: None,
+            visible: false,
+            has_pos: false,
+            anim_start_x: 0.0,
+            anim_start_y: 0.0,
+            anim_end_x: 0.0,
+            anim_end_y: 0.0,
+            anim_start_time: now,
+            anim_dur_sec: 0.0,
+            has_scale: false,
+            scale_start: 1.0,
+            scale_end: 1.0,
+            scale_start_time: now,
+            scale_dur_sec: 0.0,
+        })
+    }
+
+    fn current_displayed_pos(&self, now: Instant) -> (f32, f32) {
+        if !self.has_pos || self.anim_dur_sec <= 1e-6 {
+            return (self.anim_end_x, self.anim_end_y);
+        }
+        let elapsed = now
+            .saturating_duration_since(self.anim_start_time)
+            .as_secs_f64();
+        let t = (elapsed / self.anim_dur_sec).clamp(0.0, 1.0) as f32;
+        (
+            self.anim_start_x + (self.anim_end_x - self.anim_start_x) * t,
+            self.anim_start_y + (self.anim_end_y - self.anim_start_y) * t,
+        )
+    }
+
+    fn current_displayed_scale(&self, now: Instant) -> f32 {
+        if !self.has_scale || self.scale_dur_sec <= 1e-6 {
+            return self.scale_end;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.scale_start_time)
+            .as_secs_f64();
+        let t = (elapsed / self.scale_dur_sec).clamp(0.0, 1.0) as f32;
+        self.scale_start + (self.scale_end - self.scale_start) * t
+    }
+
+    fn hide(&mut self) -> Result<bool> {
+        if !self.visible {
+            return Ok(false);
+        }
+        unsafe {
+            self.effect_group.SetOpacity2(0.0)?;
+            self.visual.SetContent(None)?;
+        }
+        self.visible = false;
+        self.entity_id = None;
+        self.cache_key = None;
+        self.has_pos = false;
+        self.has_scale = false;
+        Ok(true)
+    }
+}
+
+pub struct DCompRenderer {
+    _d3d_device: ID3D11Device,
+    dxgi_factory: IDXGIFactory2,
+    _d2d_factory: ID2D1Factory1,
+    _d2d_device: ID2D1Device,
+    d2d_ctx: ID2D1DeviceContext,
+    swapchain: IDXGISwapChain1,
+    target_bitmap: Option<ID2D1Bitmap1>,
+    dcomp_device: IDCompositionDevice,
+    dcomp_target: IDCompositionTarget,
+    root_visual: IDCompositionVisual,
+    _hud_visual: IDCompositionVisual,
+    overhead_slots: [OverheadVisualSlot; MAX_OVERHEAD_SLOTS],
+    visual_attached: bool,
+    text_engine: TextEngine,
+    lyrics_anim: LyricsAnimator,
+    overhead_anim: OverheadAnimator,
+    display_info: DisplayColorInfo,
+    os_sdr_white_nits: f32,
+    width: u32,
+    height: u32,
+    force_sdr: bool,
+}
+
+impl DCompRenderer {
+    pub fn new(
+        hwnd: HWND,
+        rect: RECT,
+        cfg: &LeonidaConfig,
+        force_sdr: bool,
+    ) -> Result<Self> {
+        let width = (rect.right - rect.left).max(1) as u32;
+        let height = (rect.bottom - rect.top).max(1) as u32;
+
+        // 1. D3D11 device with BGRA support for Direct2D interop
+        let mut d3d_device: Option<ID3D11Device> = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_device),
+                None,
+                None,
+            )
+        }
+        .context("D3D11CreateDevice failed")?;
+        let d3d_device = d3d_device.context("D3D11 device was null")?;
+        let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+        let adapter = unsafe { dxgi_device.GetAdapter() }?;
+        let dxgi_factory: IDXGIFactory2 = unsafe { adapter.GetParent() }?;
+
+        // 2. Detect HDR10 / SDR and Windows SDR white level.
+        // In `Auto` mode, use MPO-friendly BGRA8 (Windows DWM natively scales it to OS SDR white,
+        // e.g. 480 nits, at half the VRAM bandwidth without disrupting 4x Ada MFG Flip Metering).
+        // Allocate FP16 scRGB only when the user explicitly requests `FixedNits` override.
+        let use_mpo_bgra8 = force_sdr
+            || matches!(
+                cfg.render.hdr_white_level,
+                leonida_core::config::HdrWhiteLevelMode::Auto
+            );
+        let (display_info, os_sdr_white_nits) = detect_display_color_info(
+            &dxgi_factory,
+            rect,
+            cfg.render.hdr_white_level,
+            use_mpo_bgra8,
+        );
+
+        // 3. Direct2D 1.1 factory, device, and device context
+        let d2d_factory: ID2D1Factory1 =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
+                .context("D2D1CreateFactory failed")?;
+        let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device) }
+            .context("ID2D1Factory1::CreateDevice failed")?;
+        let d2d_ctx = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
+            .context("ID2D1Device::CreateDeviceContext failed")?;
+
+        // 4. DXGI SwapChainForComposition (premultiplied alpha, HDR10 scRGB or SDR BGRA8)
+        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width,
+            Height: height,
+            Format: display_info.swapchain_format,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 3,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
+        };
+        let swapchain = unsafe {
+            dxgi_factory.CreateSwapChainForComposition(&dxgi_device, &sc_desc, None)
+        }
+        .context("CreateSwapChainForComposition failed")?;
+
+        if display_info.is_hdr {
+            if let Ok(sc3) = swapchain.cast::<IDXGISwapChain3>() {
+                unsafe { sc3.SetColorSpace1(display_info.color_space) }
+                    .context("IDXGISwapChain3::SetColorSpace1(scRGB) failed")?;
+            }
+        }
+
+        // 5. Layered DirectComposition visual tree: root -> [hud_visual, overhead_slots[0..4]]
+        let dcomp_device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device) }
+                .context("DCompositionCreateDevice failed")?;
+        let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true) }
+            .context("CreateTargetForHwnd failed")?;
+        let root_visual = unsafe { dcomp_device.CreateVisual() }
+            .context("CreateVisual(root) failed")?;
+        let hud_visual = unsafe { dcomp_device.CreateVisual() }
+            .context("CreateVisual(hud) failed")?;
+
+        let overhead_slots = [
+            OverheadVisualSlot::new(&dcomp_device)?,
+            OverheadVisualSlot::new(&dcomp_device)?,
+            OverheadVisualSlot::new(&dcomp_device)?,
+            OverheadVisualSlot::new(&dcomp_device)?,
+        ];
+
+        unsafe {
+            hud_visual.SetContent(&swapchain)?;
+            root_visual.AddVisual(&hud_visual, false, None)?;
+            for slot in &overhead_slots {
+                root_visual.AddVisual(&slot.visual, true, Some(&hud_visual))?;
+            }
+            dcomp_target.SetRoot(&root_visual)?;
+            dcomp_device.Commit()?;
+        }
+
+        // 6. DirectWrite text engine (with optional runtime custom font)
+        let text_engine = TextEngine::new(
+            cfg.render.native_font_path.as_deref(),
+            cfg.render.native_font_family.as_deref(),
+            cfg.render.ui_font_family.as_deref(),
+        )?;
+
+        let mut renderer = Self {
+            _d3d_device: d3d_device,
+            dxgi_factory,
+            _d2d_factory: d2d_factory,
+            _d2d_device: d2d_device,
+            d2d_ctx,
+            swapchain,
+            target_bitmap: None,
+            dcomp_device,
+            dcomp_target,
+            root_visual,
+            _hud_visual: hud_visual,
+            overhead_slots,
+            visual_attached: true,
+            text_engine,
+            lyrics_anim: LyricsAnimator::default(),
+            overhead_anim: OverheadAnimator::default(),
+            display_info,
+            os_sdr_white_nits,
+            width,
+            height,
+            force_sdr,
+        };
+        renderer.bind_target_bitmap()?;
+        Ok(renderer)
+    }
+
+    pub fn display_info(&self) -> DisplayColorInfo {
+        self.display_info
+    }
+
+    pub fn os_sdr_white_nits(&self) -> f32 {
+        self.os_sdr_white_nits
+    }
+
+    pub fn native_font_family(&self) -> &str {
+        self.text_engine.native_family()
+    }
+
+    pub fn ui_font_family(&self) -> &str {
+        self.text_engine.ui_family()
+    }
+
+    /// Attach or detach the DirectComposition root visual from the HWND target without
+    /// touching Win32 window visibility synchronously.
+    pub fn set_visual_attached(&mut self, attached: bool) {
+        if self.visual_attached == attached {
+            return;
+        }
+        unsafe {
+            if attached {
+                let _ = self.dcomp_target.SetRoot(&self.root_visual);
+            } else {
+                let _ = self.dcomp_target.SetRoot(None);
+            }
+            let _ = self.dcomp_device.Commit();
+        }
+        self.visual_attached = attached;
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        let width = width.max(1);
+        let height = height.max(1);
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+
+        // Must release all references to backbuffer before ResizeBuffers
+        unsafe {
+            self.d2d_ctx.SetTarget(None);
+        }
+        self.target_bitmap = None;
+
+        unsafe {
+            self.swapchain.ResizeBuffers(
+                3,
+                width,
+                height,
+                self.display_info.swapchain_format,
+                windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+            )
+        }
+        .context("SwapChain::ResizeBuffers failed")?;
+
+        self.width = width;
+        self.height = height;
+        self.bind_target_bitmap()?;
+        unsafe {
+            self.dcomp_device.Commit()?;
+        }
+        Ok(())
+    }
+
+    /// Refresh white level from updated config without recreating the swap chain.
+    pub fn sync_config(&mut self, cfg: &LeonidaConfig) {
+        self.display_info = self
+            .display_info
+            .with_white_mode(cfg.render.hdr_white_level, self.os_sdr_white_nits);
+    }
+
+    /// Re-query display HDR status when window moves across monitors.
+    pub fn refresh_display_info(&mut self, rect: RECT, cfg: &LeonidaConfig) {
+        let (info, os_nits) = detect_display_color_info(
+            &self.dxgi_factory,
+            rect,
+            cfg.render.hdr_white_level,
+            self.force_sdr,
+        );
+        self.os_sdr_white_nits = os_nits;
+        if info.is_hdr == self.display_info.is_hdr {
+            self.display_info = info;
+        }
+    }
+
+    fn bind_target_bitmap(&mut self) -> Result<()> {
+        let surface: IDXGISurface = unsafe { self.swapchain.GetBuffer(0) }
+            .context("SwapChain::GetBuffer(0) failed")?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: self.display_info.swapchain_format,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let bitmap = unsafe { self.d2d_ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props)) }
+            .context("CreateBitmapFromDxgiSurface failed")?;
+        unsafe {
+            self.d2d_ctx.SetTarget(&bitmap);
+        }
+        self.target_bitmap = Some(bitmap);
+        Ok(())
+    }
+
+    /// Returns true if the main HUD swapchain has an active ongoing animation
+    /// (lyrics scroll/equalizer or police visual-lost rail pulse).
+    pub fn has_active_hud_animations(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        if !snapshot.visible || cfg.render.opacity <= 0.01 {
+            return false;
+        }
+        let lyrics_active = self.lyrics_anim.is_animating(&snapshot.lyrics, &cfg.music);
+        let police_pulse = snapshot.police.visible
+            && cfg.police.show_status_card
+            && snapshot.police.card_alpha > 0.01
+            && snapshot.police.visual_state == leonida_core::snapshot::PoliceVisualState::VisualLost;
+        lyrics_active || police_pulse
+    }
+
+    /// Returns true if any overhead NPC caption is active or currently fading out.
+    pub fn has_active_overhead(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        if cfg.npc.display == ChannelDisplayMode::Off || cfg.render.opacity <= 0.01 {
+            return self.overhead_slots.iter().any(|s| s.visible);
+        }
+        (snapshot.visible && !snapshot.overhead_captions.is_empty())
+            || self.overhead_anim.has_any()
+            || self.overhead_slots.iter().any(|s| s.visible)
+    }
+
+    /// Returns true if any visual module (main HUD or overhead slots) has an active animation.
+    pub fn has_active_animations(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        self.has_active_hud_animations(snapshot, cfg)
+            || (snapshot.visible && self.overhead_anim.is_animating())
+    }
+
+    /// Update only the independent 144 Hz GPU-interpolated NPC overhead visual slots
+    /// without touching or presenting the 4K main HUD swapchain.
+    pub fn update_overhead_only(
+        &mut self,
+        snapshot: &HudSnapshot,
+        cfg: &LeonidaConfig,
+        dt_sec: f32,
+    ) -> Result<bool> {
+        self.sync_config(cfg);
+
+        let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
+        let incoming = if snapshot.visible
+            && global_opacity > 0.01
+            && cfg.npc.display != ChannelDisplayMode::Off
+        {
+            snapshot.overhead_captions.as_slice()
+        } else {
+            &[]
+        };
+
+        self.overhead_anim.step(incoming, &cfg.npc, dt_sec);
+
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+        let hud_scale = (w / 1920.0).min(h / 1080.0) * ui_scale;
+        let max_box_w = (460.0 * hud_scale).min(w * 0.36).min(MAX_OVERHEAD_SURFACE_W as f32 - 24.0);
+        let pad_px = (12.0 * hud_scale).ceil().max(8.0);
+
+        let resolved = self.overhead_anim.resolved_captions();
+        let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
+
+        struct PreparedSlot<'a> {
+            entity_id: u32,
+            alpha: f32,
+            target_scale: f32,
+            font_px: f32,
+            primary_str: &'a str,
+            secondary_str: Option<&'a str>,
+            primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+            primary_h: f32,
+            secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+            box_w_1x: f32,
+            box_h_1x: f32,
+            cache_key: OverheadCacheKey,
+        }
+
+        let mut prepared: Vec<PreparedSlot<'_>> = Vec::with_capacity(limit);
+        let mut box_inputs: Vec<OverheadBoxInput> = Vec::with_capacity(limit);
+
+        for cap in resolved.iter().take(limit) {
+            let alpha = (cap.alpha * global_opacity).clamp(0.0, 1.0);
+            if alpha <= 0.01 {
+                continue;
+            }
+            let (primary_str, secondary_str) =
+                select_overhead_lines(&cap.source, &cap.translated, cfg.npc.display);
+            if primary_str.is_empty() {
+                continue;
+            }
+
+            // Rasterize once at crisp 1.0x reference size; distance scaling is driven smoothly
+            // at 144 Hz on the GPU via IDCompositionScaleTransform (zero surface rebuilds!).
+            let base_font_px = compute_overhead_font_px(
+                w,
+                h,
+                ui_scale,
+                snapshot.native_subtitle_size,
+                &cfg.npc,
+                1.0,
+            );
+            let font_px_step2 = (base_font_px.round() as u32).max(12);
+            let font_px = font_px_step2 as f32;
+            let target_scale = cap.distance_scale.clamp(0.60, 1.05);
+
+            let primary_fmt = self.text_engine.create_format(
+                self.text_engine.native_family(),
+                font_px,
+                TextEngine::weight_normal(),
+                false,
+                TextAlign::Center,
+                true,
+                true,
+            )?;
+            let primary_layout = self.text_engine.create_layout(
+                primary_str,
+                &primary_fmt,
+                max_box_w,
+                font_px * 3.0,
+            )?;
+            let (pw, ph) = TextEngine::measure_layout(&primary_layout);
+
+            let (secondary_layout, sw, sh) = if let Some(sec) = secondary_str {
+                let sec_px = (font_px * 0.78).max(11.0);
+                let sec_fmt = self.text_engine.create_format(
+                    self.text_engine.native_family(),
+                    sec_px,
+                    TextEngine::weight_normal(),
+                    false,
+                    TextAlign::Center,
+                    true,
+                    true,
+                )?;
+                let sl = self.text_engine.create_layout(sec, &sec_fmt, max_box_w, sec_px * 2.4)?;
+                let (tw, th) = TextEngine::measure_layout(&sl);
+                (Some(sl), tw, th)
+            } else {
+                (None, 0.0, 0.0)
+            };
+
+            let gap = if secondary_layout.is_some() {
+                3.0 * hud_scale
+            } else {
+                0.0
+            };
+            let box_w_1x = pw.max(sw).min(max_box_w).max(16.0);
+            let box_h_1x = (ph + gap + sh).max(16.0);
+
+            let mut hasher = DefaultHasher::new();
+            primary_str.hash(&mut hasher);
+            secondary_str.hash(&mut hasher);
+            let cache_key = OverheadCacheKey {
+                entity_id: cap.entity_id,
+                text_hash: hasher.finish(),
+                font_px_step2,
+                white_scale_bits: self.display_info.white_scale.to_bits(),
+            };
+
+            // Feed scaled footprint into the 2D overlap solver
+            box_inputs.push(OverheadBoxInput {
+                entity_id: cap.entity_id,
+                anchor_x: cap.screen_x * w,
+                anchor_y: cap.screen_y * h,
+                width: box_w_1x * target_scale,
+                height: box_h_1x * target_scale,
+                distance_m: cap.distance_m,
+            });
+
+            prepared.push(PreparedSlot {
+                entity_id: cap.entity_id,
+                alpha,
+                target_scale,
+                font_px,
+                primary_str,
+                secondary_str,
+                primary_layout,
+                primary_h: ph,
+                secondary_layout,
+                box_w_1x,
+                box_h_1x,
+                cache_key,
+            });
+        }
+
+        let placed = solve_overhead_layout(&box_inputs, w, h, 10.0 * hud_scale);
+        let now = Instant::now();
+        let interp_sec = (dt_sec as f64).clamp(0.018, 0.042);
+
+        // Assign stable slots by entity_id so multiple speakers never swap visuals/surfaces on distance ties
+        let mut slot_assignment: [Option<usize>; MAX_OVERHEAD_SLOTS] = [None; MAX_OVERHEAD_SLOTS];
+        let mut assigned_placed = vec![false; placed.len()];
+
+        // Pass 1: keep existing entity_id in its current slot
+        for (p_idx, p_box) in placed.iter().enumerate() {
+            if let Some(s_idx) = self
+                .overhead_slots
+                .iter()
+                .position(|s| s.entity_id == Some(p_box.entity_id))
+            {
+                if slot_assignment[s_idx].is_none() {
+                    slot_assignment[s_idx] = Some(p_idx);
+                    assigned_placed[p_idx] = true;
+                }
+            }
+        }
+        // Pass 2: assign remaining new entities to free slots
+        for (p_idx, was_assigned) in assigned_placed.iter().enumerate() {
+            if *was_assigned {
+                continue;
+            }
+            if let Some(s_idx) = slot_assignment.iter().position(|a| a.is_none()) {
+                slot_assignment[s_idx] = Some(p_idx);
+            }
+        }
+
+        let mut any_changed = false;
+
+        for (slot_idx, slot) in self.overhead_slots.iter_mut().enumerate() {
+            let Some(p_idx) = slot_assignment[slot_idx] else {
+                if slot.hide()? {
+                    any_changed = true;
+                }
+                continue;
+            };
+            let p_box = &placed[p_idx];
+            let Some(item) = prepared.iter().find(|p| p.entity_id == p_box.entity_id) else {
+                if slot.hide()? {
+                    any_changed = true;
+                }
+                continue;
+            };
+
+            // Align 1.0x surface dimensions up to 64 px and grow-only so walking never reallocates surfaces
+            let req_w = (((item.box_w_1x + pad_px * 2.0).ceil() as u32 + 63) & !63)
+                .clamp(64, MAX_OVERHEAD_SURFACE_W);
+            let req_h = (((item.box_h_1x + pad_px * 2.0).ceil() as u32 + 63) & !63)
+                .clamp(64, MAX_OVERHEAD_SURFACE_H);
+
+            let needs_redraw = slot.cache_key != Some(item.cache_key)
+                || slot.surface.is_none()
+                || slot.surface_w < req_w
+                || slot.surface_h < req_h;
+
+            if needs_redraw {
+                let need_new_surface =
+                    slot.surface.is_none() || slot.surface_w < req_w || slot.surface_h < req_h;
+                if need_new_surface {
+                    let alloc_w = req_w.max(slot.surface_w).min(MAX_OVERHEAD_SURFACE_W);
+                    let alloc_h = req_h.max(slot.surface_h).min(MAX_OVERHEAD_SURFACE_H);
+                    let surface = unsafe {
+                        self.dcomp_device.CreateSurface(
+                            alloc_w,
+                            alloc_h,
+                            self.display_info.swapchain_format,
+                            DXGI_ALPHA_MODE_PREMULTIPLIED,
+                        )
+                    }
+                    .context("DComposition::CreateSurface(overhead) failed")?;
+                    unsafe {
+                        slot.visual.SetContent(&surface)?;
+                    }
+                    slot.surface = Some(surface);
+                    slot.surface_w = alloc_w;
+                    slot.surface_h = alloc_h;
+                } else if !slot.visible {
+                    if let Some(ref surface) = slot.surface {
+                        unsafe {
+                            slot.visual.SetContent(surface)?;
+                        }
+                    }
+                }
+
+                if let Some(ref surface) = slot.surface {
+                    let mut offset_pt = POINT::default();
+                    let dxgi_surface: IDXGISurface =
+                        unsafe { surface.BeginDraw(None, &mut offset_pt) }
+                            .context("IDCompositionSurface::BeginDraw failed")?;
+
+                    let props = D2D1_BITMAP_PROPERTIES1 {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: self.display_info.swapchain_format,
+                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET
+                            | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                        colorContext: std::mem::ManuallyDrop::new(None),
+                    };
+                    let surf_bitmap = unsafe {
+                        self.d2d_ctx
+                            .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))
+                    }
+                    .context("CreateBitmapFromDxgiSurface(overhead) failed")?;
+
+                    let outline_r = (item.font_px * 0.065).clamp(1.2, 2.4);
+                    let shadow_y = (item.font_px * 0.08).clamp(1.2, 2.8);
+                    let draw_x = (slot.surface_w as f32 - max_box_w) * 0.5;
+                    let draw_y = pad_px;
+
+                    unsafe {
+                        self.d2d_ctx.SetTarget(&surf_bitmap);
+                        self.d2d_ctx.SetTransform(&Matrix3x2::translation(
+                            offset_pt.x as f32,
+                            offset_pt.y as f32,
+                        ));
+                        self.d2d_ctx.BeginDraw();
+                        self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }));
+                    }
+
+                    let _ = self.text_engine.draw_outlined_layout(
+                        &self.d2d_ctx,
+                        &item.primary_layout,
+                        draw_x,
+                        draw_y,
+                        self.display_info.hex(0xFAFAFA, 1.0),
+                        outline_color(&self.display_info, 0.92),
+                        outline_r,
+                        shadow_y,
+                    );
+
+                    if let Some(ref sl) = item.secondary_layout {
+                        let _ = self.text_engine.draw_outlined_layout(
+                            &self.d2d_ctx,
+                            sl,
+                            draw_x,
+                            draw_y + item.primary_h + 3.0 * hud_scale,
+                            self.display_info.hex(0xE2E2E6, 0.92),
+                            outline_color(&self.display_info, 0.86),
+                            (outline_r * 0.85).max(1.0),
+                            shadow_y * 0.75,
+                        );
+                    }
+
+                    unsafe {
+                        let _ = self.d2d_ctx.EndDraw(None, None);
+                        let _ = surface.EndDraw();
+                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                        if let Some(ref main_bmp) = self.target_bitmap {
+                            self.d2d_ctx.SetTarget(main_bmp);
+                        } else {
+                            self.d2d_ctx.SetTarget(None);
+                        }
+                    }
+                    let _ = (item.primary_str, item.secondary_str);
+                }
+                slot.cache_key = Some(item.cache_key);
+            } else if !slot.visible {
+                if let Some(ref surface) = slot.surface {
+                    unsafe {
+                        slot.visual.SetContent(surface)?;
+                    }
+                }
+            }
+
+            // Scale pivot at bottom-center of the 1.0x text so scaling never shifts the head anchor
+            let center_x = slot.surface_w as f32 * 0.5;
+            let center_y = pad_px + item.box_h_1x;
+            let target_x = (p_box.rect.x + p_box.rect.w * 0.5) - center_x;
+            let target_y = (p_box.rect.y + p_box.rect.h) - center_y;
+
+            let is_new_entity = !slot.has_pos || slot.entity_id != Some(item.entity_id);
+
+            // C0-continuous GPU scale interpolation at 144 Hz
+            let disp_scale = slot.current_displayed_scale(now);
+            let scale_delta = item.target_scale - disp_scale;
+            unsafe {
+                slot.scale_transform.SetCenterX2(center_x)?;
+                slot.scale_transform.SetCenterY2(center_y)?;
+            }
+            if is_new_entity || !slot.has_scale {
+                unsafe {
+                    slot.scale_transform.SetScaleX2(item.target_scale)?;
+                    slot.scale_transform.SetScaleY2(item.target_scale)?;
+                }
+                slot.scale_start = item.target_scale;
+                slot.scale_end = item.target_scale;
+                slot.scale_start_time = now;
+                slot.scale_dur_sec = 0.0;
+                slot.has_scale = true;
+            } else if scale_delta.abs() < 0.002 {
+                unsafe {
+                    slot.scale_transform.SetScaleX2(disp_scale)?;
+                    slot.scale_transform.SetScaleY2(disp_scale)?;
+                }
+                slot.scale_start = disp_scale;
+                slot.scale_end = disp_scale;
+                slot.scale_start_time = now;
+                slot.scale_dur_sec = 0.0;
+            } else {
+                let vs = scale_delta / (interp_sec as f32);
+                let anim_s = unsafe { self.dcomp_device.CreateAnimation() }?;
+                unsafe {
+                    anim_s.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
+                    anim_s.End(interp_sec, item.target_scale)?;
+                    slot.scale_transform.SetScaleX(&anim_s)?;
+                    slot.scale_transform.SetScaleY(&anim_s)?;
+                }
+                slot.scale_start = disp_scale;
+                slot.scale_end = item.target_scale;
+                slot.scale_start_time = now;
+                slot.scale_dur_sec = interp_sec;
+            }
+
+            // C0-continuous GPU position interpolation from current DWM displayed position -> target
+            let (disp_x, disp_y) = slot.current_displayed_pos(now);
+            let dist_sq = (target_x - disp_x).powi(2) + (target_y - disp_y).powi(2);
+
+            if is_new_entity || dist_sq > 250.0 * 250.0 {
+                unsafe {
+                    slot.visual.SetOffsetX2(target_x)?;
+                    slot.visual.SetOffsetY2(target_y)?;
+                }
+                slot.anim_start_x = target_x;
+                slot.anim_start_y = target_y;
+                slot.anim_end_x = target_x;
+                slot.anim_end_y = target_y;
+                slot.anim_start_time = now;
+                slot.anim_dur_sec = 0.0;
+                slot.has_pos = true;
+            } else if dist_sq < 1.5 * 1.5 {
+                unsafe {
+                    slot.visual.SetOffsetX2(disp_x)?;
+                    slot.visual.SetOffsetY2(disp_y)?;
+                }
+                slot.anim_start_x = disp_x;
+                slot.anim_start_y = disp_y;
+                slot.anim_end_x = disp_x;
+                slot.anim_end_y = disp_y;
+                slot.anim_start_time = now;
+                slot.anim_dur_sec = 0.0;
+            } else {
+                let vx = (target_x - disp_x) / (interp_sec as f32);
+                let vy = (target_y - disp_y) / (interp_sec as f32);
+                let anim_x = unsafe { self.dcomp_device.CreateAnimation() }?;
+                let anim_y = unsafe { self.dcomp_device.CreateAnimation() }?;
+                unsafe {
+                    anim_x.AddCubic(0.0, disp_x, vx, 0.0, 0.0)?;
+                    anim_x.End(interp_sec, target_x)?;
+                    anim_y.AddCubic(0.0, disp_y, vy, 0.0, 0.0)?;
+                    anim_y.End(interp_sec, target_y)?;
+                    slot.visual.SetOffsetX(&anim_x)?;
+                    slot.visual.SetOffsetY(&anim_y)?;
+                }
+                slot.anim_start_x = disp_x;
+                slot.anim_start_y = disp_y;
+                slot.anim_end_x = target_x;
+                slot.anim_end_y = target_y;
+                slot.anim_start_time = now;
+                slot.anim_dur_sec = interp_sec;
+            }
+
+            unsafe {
+                slot.visual.SetTransform(&slot.scale_transform)?;
+                slot.effect_group.SetOpacity2(item.alpha)?;
+                slot.visual.SetEffect(&slot.effect_group)?;
+            }
+
+            slot.entity_id = Some(item.entity_id);
+            slot.visible = true;
+            any_changed = true;
+        }
+
+        if any_changed {
+            unsafe {
+                self.dcomp_device.Commit()?;
+            }
+        }
+        Ok(any_changed)
+    }
+
+    /// Render only the main HUD swapchain (lyrics, radio caption, police HUD, probe status).
+    /// Returns `Ok(false)` if `DXGI_ERROR_WAS_STILL_DRAWING` occurs so the caller retries next tick
+    /// instead of marking stale HUD content as clean.
+    pub fn render_hud_frame(
+        &mut self,
+        snapshot: &HudSnapshot,
+        cfg: &LeonidaConfig,
+        dt_sec: f32,
+        elapsed_sec: f32,
+    ) -> Result<bool> {
+        self.sync_config(cfg);
+        self.lyrics_anim.step(&snapshot.lyrics, dt_sec);
+
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+        let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
+
+        unsafe {
+            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+            if let Some(ref main_bmp) = self.target_bitmap {
+                self.d2d_ctx.SetTarget(main_bmp);
+            }
+            self.d2d_ctx.BeginDraw();
+            // Clear to fully transparent premultiplied black
+            self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+        }
+
+        if snapshot.visible && global_opacity > 0.01 {
+            let _ = draw_lyrics_panel(
+                &self.d2d_ctx,
+                &self.text_engine,
+                &self.display_info,
+                &snapshot.lyrics,
+                &cfg.music,
+                &self.lyrics_anim,
+                w,
+                h,
+                ui_scale,
+                global_opacity,
+            );
+
+            let _ = draw_radio_caption(
+                &self.d2d_ctx,
+                &self.text_engine,
+                &self.display_info,
+                &snapshot.radio_caption,
+                snapshot.native_subtitle_size,
+                &cfg.radio,
+                w,
+                h,
+                ui_scale,
+                global_opacity,
+            );
+
+            let _ = draw_police_hud(
+                &self.d2d_ctx,
+                &self.text_engine,
+                &self.display_info,
+                &snapshot.police,
+                &cfg.police,
+                w,
+                h,
+                ui_scale,
+                global_opacity,
+                elapsed_sec,
+            );
+
+            if let Some(ref probe) = snapshot.probe_status {
+                if !probe.is_empty() {
+                    let _ = self.draw_probe_status(probe, w, h, ui_scale, global_opacity);
+                }
+            }
+        }
+
+        unsafe {
+            self.d2d_ctx.EndDraw(None, None).context("EndDraw failed")?;
+            // SyncInterval = 0 + DXGI_PRESENT_DO_NOT_WAIT (0x8): never block the game script thread
+            // even for 1 microsecond under 4x Ada MFG / DWM Flip Metering.
+            let hr = self
+                .swapchain
+                .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0x0000_0008));
+            if hr == DXGI_ERROR_WAS_STILL_DRAWING {
+                return Ok(false);
+            }
+            self.dcomp_device.Commit()?;
+        }
+        Ok(true)
+    }
+
+    /// Convenience combined frame update (used by `OverlayHost` / `leonida-preview`).
+    pub fn render_frame(
+        &mut self,
+        snapshot: &HudSnapshot,
+        cfg: &LeonidaConfig,
+        dt_sec: f32,
+        elapsed_sec: f32,
+    ) -> Result<()> {
+        let _ = self.render_hud_frame(snapshot, cfg, dt_sec, elapsed_sec)?;
+        let _ = self.update_overhead_only(snapshot, cfg, dt_sec)?;
+        Ok(())
+    }
+
+    fn draw_probe_status(
+        &self,
+        probe: &str,
+        width: f32,
+        height: f32,
+        ui_scale: f32,
+        opacity: f32,
+    ) -> Result<()> {
+        let s = (width / 1920.0).min(height / 1080.0) * ui_scale;
+        let fmt = self.text_engine.create_format(
+            self.text_engine.ui_family(),
+            12.0 * s,
+            TextEngine::weight_normal(),
+            false,
+            crate::text::TextAlign::Right,
+            false,
+            false,
+        )?;
+        self.text_engine.draw_text_rect(
+            &self.d2d_ctx,
+            probe,
+            &fmt,
+            D2D_RECT_F {
+                left: width * 0.40,
+                top: 8.0 * s,
+                right: width - 16.0 * s,
+                bottom: 28.0 * s,
+            },
+            self.display_info.hex(0xA8B0BC, 0.72 * opacity),
+        )
+    }
+}

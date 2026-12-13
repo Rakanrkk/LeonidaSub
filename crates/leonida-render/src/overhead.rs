@@ -1,0 +1,589 @@
+//! Minimalist GTA VI native-subtitle styled 3D overhead pedestrian captions.
+//!
+//! Design rules:
+//! - Text-only with soft dark outline + subtle drop shadow (NO borders, bubbles, boxes, or badges).
+//! - Base font size scales automatically with `NativeSubtitleSize::scale_factor() * scale_multiplier * distance_scale`.
+//! - 2D screen-space overlap solver keeps multiple speakers readable while avoiding the bottom
+//!   native dialogue band and the center reticle zone.
+
+use crate::hdr::DisplayColorInfo;
+use crate::text::{outline_color, TextAlign, TextEngine};
+use anyhow::Result;
+use leonida_core::config::{ChannelDisplayMode, NpcOverheadConfig};
+use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
+use std::collections::HashMap;
+use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+
+/// Reference base font size (at 1080p) aligned with GTA VI native subtitle medium preset.
+pub const BASE_NATIVE_SUBTITLE_PX_1080P: f32 = 26.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl ScreenRect {
+    #[inline]
+    pub fn intersects(&self, other: &Self, pad: f32) -> bool {
+        self.x - pad < other.x + other.w
+            && self.x + self.w + pad > other.x
+            && self.y - pad < other.y + other.h
+            && self.y + self.h + pad > other.y
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OverheadBoxInput {
+    pub entity_id: u32,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub distance_m: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlacedOverheadBox {
+    pub entity_id: u32,
+    pub rect: ScreenRect,
+}
+
+/// Deadzone in normalized screen coordinates (~1.5 px at 1920x1080) to suppress bone micro-jitter.
+const MICRO_JITTER_DEADZONE_SQ: f32 = (1.5 / 1920.0) * (1.5 / 1920.0);
+
+#[derive(Debug, Clone)]
+pub struct ResolvedOverhead {
+    pub caption: OverheadCaption,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedOverhead {
+    caption: OverheadCaption,
+    fade: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+    present_this_frame: bool,
+}
+
+/// Per-entity fade-in / fade-out and micro-jitter deadzone tracker for minimalist NPC overhead text.
+/// Zero-lag direct tracking so `DCompRenderer`'s C0-continuous GPU interpolation never fights a filter.
+#[derive(Debug, Default)]
+pub struct OverheadAnimator {
+    entries: HashMap<u32, TrackedOverhead>,
+}
+
+impl OverheadAnimator {
+    /// Advance fade-in, fade-out, and direct position tracking (with <1.5px deadzone) for all speakers.
+    pub fn step(&mut self, incoming: &[OverheadCaption], cfg: &NpcOverheadConfig, dt_sec: f32) {
+        let dt = dt_sec.clamp(0.001, 0.25);
+        let fade_in_sec = (cfg.fade_in_ms.max(1) as f32) / 1000.0;
+        let fade_out_sec = (cfg.fade_out_ms.max(1) as f32) / 1000.0;
+
+        for entry in self.entries.values_mut() {
+            entry.present_this_frame = false;
+        }
+
+        for cap in incoming {
+            if let Some(entry) = self.entries.get_mut(&cap.entity_id) {
+                entry.present_this_frame = true;
+                let dx = cap.screen_x - entry.anchor_x;
+                let dy = cap.screen_y - entry.anchor_y;
+                // Only update when movement exceeds ~1.5 px deadzone to prevent breathing micro-jitter
+                if dx * dx + dy * dy >= MICRO_JITTER_DEADZONE_SQ {
+                    entry.anchor_x = cap.screen_x;
+                    entry.anchor_y = cap.screen_y;
+                }
+                entry.caption = cap.clone();
+                entry.fade = (entry.fade + dt / fade_in_sec).min(1.0);
+            } else {
+                self.entries.insert(
+                    cap.entity_id,
+                    TrackedOverhead {
+                        caption: cap.clone(),
+                        fade: (dt / fade_in_sec).min(1.0),
+                        anchor_x: cap.screen_x,
+                        anchor_y: cap.screen_y,
+                        present_this_frame: true,
+                    },
+                );
+            }
+        }
+
+        self.entries.retain(|_, entry| {
+            if !entry.present_this_frame {
+                entry.fade = (entry.fade - dt / fade_out_sec).max(0.0);
+            }
+            entry.fade > 0.001
+        });
+    }
+
+    /// Returns true while any speaker is actively fading in or fading out.
+    pub fn is_animating(&self) -> bool {
+        self.entries
+            .values()
+            .any(|e| !e.present_this_frame || e.fade < 0.999)
+    }
+
+    /// Returns true if any speaker is currently tracked (active or fading out).
+    pub fn has_any(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Build the fade-multiplied caption list sorted by distance.
+    pub fn resolved_captions(&self) -> Vec<OverheadCaption> {
+        let mut out: Vec<OverheadCaption> = self
+            .entries
+            .values()
+            .map(|e| {
+                let mut c = e.caption.clone();
+                c.screen_x = e.anchor_x;
+                c.screen_y = e.anchor_y;
+                c.alpha = (c.alpha * e.fade).clamp(0.0, 1.0);
+                c
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.distance_m
+                .partial_cmp(&b.distance_m)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
+        out
+    }
+}
+
+/// Compute effective pixel font size for an overhead caption.
+#[inline]
+pub fn compute_overhead_font_px(
+    screen_width: f32,
+    screen_height: f32,
+    ui_scale: f32,
+    native_size: NativeSubtitleSize,
+    cfg: &NpcOverheadConfig,
+    distance_scale: f32,
+) -> f32 {
+    let hud_scale = (screen_width / 1920.0).min(screen_height / 1080.0) * ui_scale;
+    let native_factor = if cfg.follow_native_subtitle_size {
+        native_size.scale_factor()
+    } else {
+        1.0
+    };
+    let raw = BASE_NATIVE_SUBTITLE_PX_1080P
+        * hud_scale
+        * native_factor
+        * cfg.scale_multiplier.clamp(0.5, 2.5)
+        * distance_scale.clamp(0.55, 1.25);
+    raw.max(12.0 * hud_scale.max(0.5))
+}
+
+/// Lightweight 2D vertical-avoidance layout solver for simultaneous overhead speakers.
+///
+/// - Sorts nearer speakers first so closer NPCs keep their exact head anchor.
+/// - Clamps inside screen safe margins and above the bottom native subtitle zone (`y <= 0.78 * H`).
+/// - Nudges captions upward away from the center crosshair zone and any already-placed caption.
+pub fn solve_overhead_layout(
+    inputs: &[OverheadBoxInput],
+    screen_w: f32,
+    screen_h: f32,
+    gap_px: f32,
+) -> Vec<PlacedOverheadBox> {
+    if inputs.is_empty() || screen_w <= 0.0 || screen_h <= 0.0 {
+        return Vec::new();
+    }
+
+    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    order.sort_by(|&a, &b| {
+        inputs[a]
+            .distance_m
+            .partial_cmp(&inputs[b].distance_m)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| inputs[a].entity_id.cmp(&inputs[b].entity_id))
+    });
+
+    let safe_margin_x = screen_w * 0.03;
+    let safe_top = screen_h * 0.04;
+    let safe_bottom = screen_h * 0.78; // Reserve bottom 22% for GTA VI native story subtitles
+
+    // Center reticle exclusion zone
+    let reticle = ScreenRect {
+        x: screen_w * 0.44,
+        y: screen_h * 0.45,
+        w: screen_w * 0.12,
+        h: screen_h * 0.10,
+    };
+
+    let mut placed: Vec<PlacedOverheadBox> = Vec::with_capacity(inputs.len());
+
+    for idx in order {
+        let item = &inputs[idx];
+        let x = (item.anchor_x - item.width * 0.5)
+            .clamp(safe_margin_x, (screen_w - safe_margin_x - item.width).max(safe_margin_x));
+        let mut y = (item.anchor_y - item.height)
+            .clamp(safe_top, (safe_bottom - item.height).max(safe_top));
+
+        let mut rect = ScreenRect {
+            x,
+            y,
+            w: item.width,
+            h: item.height,
+        };
+
+        // Avoid center reticle first
+        if rect.intersects(&reticle, gap_px * 0.5) {
+            let above_reticle = reticle.y - rect.h - gap_px;
+            if above_reticle >= safe_top {
+                rect.y = above_reticle;
+            } else {
+                rect.y = (reticle.y + reticle.h + gap_px).min(safe_bottom - rect.h);
+            }
+        }
+
+        // Iteratively nudge upward to resolve collisions with already-placed captions
+        for _ in 0..8 {
+            let mut collided = false;
+            for other in &placed {
+                if rect.intersects(&other.rect, gap_px) {
+                    y = other.rect.y - rect.h - gap_px;
+                    if y < safe_top {
+                        // Fall back to placing just below if we hit the top edge
+                        y = (other.rect.y + other.rect.h + gap_px).min(safe_bottom - rect.h);
+                    }
+                    rect.y = y.clamp(safe_top, (safe_bottom - rect.h).max(safe_top));
+                    collided = true;
+                    break;
+                }
+            }
+            if !collided {
+                break;
+            }
+        }
+
+        placed.push(PlacedOverheadBox {
+            entity_id: item.entity_id,
+            rect,
+        });
+    }
+
+    placed
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_overhead_captions(
+    ctx: &ID2D1DeviceContext,
+    text: &TextEngine,
+    display: &DisplayColorInfo,
+    captions: &[OverheadCaption],
+    native_size: NativeSubtitleSize,
+    cfg: &NpcOverheadConfig,
+    width: f32,
+    height: f32,
+    ui_scale: f32,
+    global_opacity: f32,
+) -> Result<()> {
+    if cfg.display == ChannelDisplayMode::Off || captions.is_empty() {
+        return Ok(());
+    }
+
+    let hud_scale = (width / 1920.0).min(height / 1080.0) * ui_scale;
+    let max_box_w = (460.0 * hud_scale).min(width * 0.36);
+
+    struct Prepared<'a> {
+        caption: &'a OverheadCaption,
+        alpha: f32,
+        font_px: f32,
+        primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+        primary_h: f32,
+        secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+        box_w: f32,
+        box_h: f32,
+    }
+
+    let mut prepared: Vec<Prepared<'_>> = Vec::new();
+    let mut box_inputs: Vec<OverheadBoxInput> = Vec::new();
+
+    for cap in captions.iter().take(cfg.max_simultaneous.max(1)) {
+        let alpha = (cap.alpha * global_opacity).clamp(0.0, 1.0);
+        if alpha <= 0.01 {
+            continue;
+        }
+        let (primary_str, secondary_str) =
+            select_overhead_lines(&cap.source, &cap.translated, cfg.display);
+        if primary_str.is_empty() {
+            continue;
+        }
+
+        let font_px = compute_overhead_font_px(
+            width,
+            height,
+            ui_scale,
+            native_size,
+            cfg,
+            cap.distance_scale,
+        );
+
+        let primary_fmt = text.create_format(
+            text.native_family(),
+            font_px,
+            TextEngine::weight_normal(),
+            false,
+            TextAlign::Center,
+            true,
+            true, // Use runtime-loaded GTA VI native font if configured
+        )?;
+        let primary_layout = text.create_layout(primary_str, &primary_fmt, max_box_w, font_px * 3.0)?;
+        let (pw, ph) = TextEngine::measure_layout(&primary_layout);
+
+        let (secondary_layout, sw, sh) = if let Some(sec) = secondary_str {
+            let sec_px = (font_px * 0.78).max(11.0);
+            let sec_fmt = text.create_format(
+                text.native_family(),
+                sec_px,
+                TextEngine::weight_normal(),
+                false,
+                TextAlign::Center,
+                true,
+                true,
+            )?;
+            let sl = text.create_layout(sec, &sec_fmt, max_box_w, sec_px * 2.4)?;
+            let (w, h) = TextEngine::measure_layout(&sl);
+            (Some(sl), w, h)
+        } else {
+            (None, 0.0, 0.0)
+        };
+
+        let gap = if secondary_layout.is_some() {
+            3.0 * hud_scale
+        } else {
+            0.0
+        };
+        let box_w = pw.max(sw).min(max_box_w);
+        let box_h = ph + gap + sh;
+
+        box_inputs.push(OverheadBoxInput {
+            entity_id: cap.entity_id,
+            anchor_x: cap.screen_x * width,
+            anchor_y: cap.screen_y * height,
+            width: box_w,
+            height: box_h,
+            distance_m: cap.distance_m,
+        });
+
+        prepared.push(Prepared {
+            caption: cap,
+            alpha,
+            font_px,
+            primary_layout,
+            primary_h: ph,
+            secondary_layout,
+            box_w,
+            box_h,
+        });
+    }
+
+    let placed = solve_overhead_layout(&box_inputs, width, height, 10.0 * hud_scale);
+
+    // Draw pure text + soft dark outline/shadow ONLY (zero boxes, borders, or badges)
+    for p_box in placed {
+        let Some(item) = prepared
+            .iter()
+            .find(|p| p.caption.entity_id == p_box.entity_id)
+        else {
+            continue;
+        };
+
+        // Center the layout (which has max_box_w) over the solved rect
+        let draw_x = p_box.rect.x + (p_box.rect.w - max_box_w) * 0.5;
+        let draw_y = p_box.rect.y;
+        let outline_r = (item.font_px * 0.065).clamp(1.2, 2.4);
+        let shadow_y = (item.font_px * 0.08).clamp(1.2, 2.8);
+
+        text.draw_outlined_layout(
+            ctx,
+            &item.primary_layout,
+            draw_x,
+            draw_y,
+            display.hex(0xFAFAFA, item.alpha),
+            outline_color(display, 0.92 * item.alpha),
+            outline_r,
+            shadow_y,
+        )?;
+
+        if let Some(ref sl) = item.secondary_layout {
+            text.draw_outlined_layout(
+                ctx,
+                sl,
+                draw_x,
+                draw_y + item.primary_h + 3.0 * hud_scale,
+                display.hex(0xE2E2E6, 0.90 * item.alpha),
+                outline_color(display, 0.86 * item.alpha),
+                (outline_r * 0.85).max(1.0),
+                shadow_y * 0.75,
+            )?;
+        }
+
+        let _ = (item.box_w, item.box_h);
+    }
+
+    Ok(())
+}
+
+pub fn select_overhead_lines<'a>(
+    source: &'a str,
+    translated: &'a str,
+    mode: ChannelDisplayMode,
+) -> (&'a str, Option<&'a str>) {
+    let src = source.trim();
+    let tr = translated.trim();
+    match mode {
+        ChannelDisplayMode::Off => ("", None),
+        ChannelDisplayMode::SourceOnly => (if !src.is_empty() { src } else { tr }, None),
+        ChannelDisplayMode::TargetOnly => (if !tr.is_empty() { tr } else { src }, None),
+        ChannelDisplayMode::Bilingual => {
+            if !tr.is_empty() && !src.is_empty() && tr != src {
+                (tr, Some(src))
+            } else if !tr.is_empty() {
+                (tr, None)
+            } else {
+                (src, None)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_subtitle_size_scales_overhead_font() {
+        let cfg = NpcOverheadConfig::default();
+        let s = compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Small, &cfg, 1.0);
+        let m =
+            compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+        let l = compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Large, &cfg, 1.0);
+        assert!(s < m && m < l);
+        assert!((m - BASE_NATIVE_SUBTITLE_PX_1080P).abs() < 1e-4);
+        assert!((l / m - 1.22).abs() < 1e-4);
+
+        // 4K scales proportionally (2x)
+        let m_4k =
+            compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+        assert!((m_4k - m * 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn overlap_solver_separates_colliding_speakers_and_avoids_reticle() {
+        let inputs = vec![
+            OverheadBoxInput {
+                entity_id: 1,
+                anchor_x: 960.0,
+                anchor_y: 540.0, // Right on center reticle
+                width: 220.0,
+                height: 36.0,
+                distance_m: 6.0,
+            },
+            OverheadBoxInput {
+                entity_id: 2,
+                anchor_x: 965.0,
+                anchor_y: 535.0, // Collides with speaker 1
+                width: 220.0,
+                height: 36.0,
+                distance_m: 9.0,
+            },
+        ];
+
+        let placed = solve_overhead_layout(&inputs, 1920.0, 1080.0, 10.0);
+        assert_eq!(placed.len(), 2);
+
+        let r1 = placed[0].rect;
+        let r2 = placed[1].rect;
+        // Must not overlap each other
+        assert!(!r1.intersects(&r2, 0.0));
+
+        // Must not overlap center reticle
+        let reticle = ScreenRect {
+            x: 1920.0 * 0.44,
+            y: 1080.0 * 0.45,
+            w: 1920.0 * 0.12,
+            h: 1080.0 * 0.10,
+        };
+        assert!(!r1.intersects(&reticle, 0.0));
+        assert!(!r2.intersects(&reticle, 0.0));
+    }
+
+    #[test]
+    fn overlap_solver_respects_bottom_native_subtitle_band() {
+        let inputs = vec![OverheadBoxInput {
+            entity_id: 42,
+            anchor_x: 960.0,
+            anchor_y: 1020.0, // Inside bottom native subtitle area
+            width: 240.0,
+            height: 40.0,
+            distance_m: 5.0,
+        }];
+        let placed = solve_overhead_layout(&inputs, 1920.0, 1080.0, 10.0);
+        assert_eq!(placed.len(), 1);
+        assert!(placed[0].rect.y + placed[0].rect.h <= 1080.0 * 0.78 + 0.5);
+    }
+
+    #[test]
+    fn overhead_animator_fades_in_out_and_smooths_position() {
+        let cfg = NpcOverheadConfig {
+            fade_in_ms: 100,
+            fade_out_ms: 200,
+            ..Default::default()
+        };
+        let mut anim = OverheadAnimator::default();
+        let cap = OverheadCaption {
+            entity_id: 7,
+            screen_x: 0.40,
+            screen_y: 0.35,
+            distance_m: 6.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Hey!".to_string(),
+            translated: "喂！".to_string(),
+        };
+
+        // Halfway through fade-in (50ms / 100ms = 0.5)
+        anim.step(&[cap.clone()], &cfg, 0.05);
+        assert!(anim.is_animating());
+        let resolved = anim.resolved_captions();
+        assert_eq!(resolved.len(), 1);
+        assert!((resolved[0].alpha - 0.5).abs() < 1e-4);
+
+        // Complete fade-in
+        anim.step(&[cap.clone()], &cfg, 0.06);
+        let resolved = anim.resolved_captions();
+        assert!((resolved[0].alpha - 1.0).abs() < 1e-4);
+        assert!(!anim.is_animating());
+
+        // Tiny < 1.5px jitter stays locked inside deadzone
+        let mut jitter = cap.clone();
+        jitter.screen_x = 0.4002;
+        anim.step(&[jitter], &cfg, 0.016);
+        let resolved = anim.resolved_captions();
+        assert!((resolved[0].screen_x - 0.40).abs() < 1e-5);
+
+        // Real movement tracks target directly with zero lag
+        let mut moved = cap.clone();
+        moved.screen_x = 0.42;
+        anim.step(&[moved], &cfg, 0.016);
+        let resolved = anim.resolved_captions();
+        assert!((resolved[0].screen_x - 0.42).abs() < 1e-5);
+
+        // Speaker stops talking -> fades out smoothly then disappears
+        anim.step(&[], &cfg, 0.10);
+        assert!(anim.is_animating());
+        let resolved = anim.resolved_captions();
+        assert_eq!(resolved.len(), 1);
+        assert!((resolved[0].alpha - 0.5).abs() < 1e-4);
+
+        anim.step(&[], &cfg, 0.12);
+        assert!(anim.resolved_captions().is_empty());
+        assert!(!anim.is_animating());
+    }
+}

@@ -1,0 +1,87 @@
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, RECT};
+use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+};
+
+/// Resolve the directory containing this `.asi` module (fallback: current exe dir).
+pub fn resolve_module_dir(module: HMODULE) -> PathBuf {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(module, &mut buf) } as usize;
+    if len > 0 && len < buf.len() {
+        let path = PathBuf::from(OsString::from_wide(&buf[..len]));
+        if let Some(dir) = path.parent() {
+            return dir.to_path_buf();
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+struct EnumState {
+    pid: u32,
+    best_hwnd: usize,
+    best_area: i64,
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = &mut *(lparam.0 as *mut EnumState);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let mut win_pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+    if win_pid != state.pid {
+        return BOOL(1);
+    }
+
+    // Skip our own overlay window class
+    let mut cls = [0u16; 128];
+    let cls_len = GetClassNameW(hwnd, &mut cls) as usize;
+    if cls_len > 0 {
+        let cls_name = String::from_utf16_lossy(&cls[..cls_len]);
+        if cls_name == "LeonidaSubDCompOverlay"
+            || cls_name == "LeonidaSubInlineOverlay"
+            || cls_name.contains("ViceHook")
+        {
+            return BOOL(1);
+        }
+    }
+
+    let mut rect = RECT::default();
+    if GetClientRect(hwnd, &mut rect).is_ok() {
+        let w = (rect.right - rect.left) as i64;
+        let h = (rect.bottom - rect.top) as i64;
+        let area = w.saturating_mul(h);
+        if w >= 320 && h >= 200 && area > state.best_area {
+            state.best_area = area;
+            state.best_hwnd = hwnd.0 as usize;
+        }
+    }
+    BOOL(1)
+}
+
+/// Find the largest visible top-level window belonging to the current game process.
+pub fn find_game_window() -> Option<usize> {
+    let pid = unsafe { GetCurrentProcessId() };
+    let mut state = EnumState {
+        pid,
+        best_hwnd: 0,
+        best_area: 0,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut EnumState) as isize));
+    }
+    if state.best_hwnd != 0 {
+        Some(state.best_hwnd)
+    } else {
+        None
+    }
+}

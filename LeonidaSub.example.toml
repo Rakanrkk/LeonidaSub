@@ -1,0 +1,105 @@
+# LeonidaSub Configuration
+# Copy this file to `LeonidaSub.toml` next to `LeonidaSub.asi`.
+# Changes are hot-reloaded automatically without restarting the game.
+
+[general]
+# Target subtitle language code (matches `subtitles.<lang>.sqlite`, e.g. "zh-Hans", "zh-Hant", "en").
+language = "zh-Hans"
+
+# Optional explicit directory containing `music/`, `radio/`, `npc/`, `police/`.
+# When omitted, LeonidaSub searches `<asi_dir>/LeonidaSub/db`, `<asi_dir>/db`,
+# `<asi_dir>/../LeonidaSub/db`, and `<game_root>/tools/GameSubOverlay/db/GameSub`.
+# db_dir = "C:\\Games\\GTA6PC\\mods\\LeonidaSub\\db"
+
+# Enable live probe logging to `LeonidaSub.probe.log`.
+probe_mode = false
+
+# Hide overlay when the game window is not focused or visible.
+hide_when_unfocused = true
+
+[render]
+# HDR10 scRGB white level strategy:
+#   { mode = "auto" }                      -> follow Windows SDR white level
+#   { mode = "fixed_nits", nits = 500.0 }  -> fixed paper white in nits (e.g. match RenoDX)
+hdr_white_level = { mode = "auto" }
+
+# Global UI scale multiplier (1.0 = native 4K/DPI scaled reference).
+ui_scale = 1.0
+
+# Global overlay opacity multiplier (0.0..=1.0).
+opacity = 1.0
+
+# Optional custom font file (`.ttf`/`.otf`) for GTA VI native subtitle styling.
+# native_font_path = "C:\\Windows\\Fonts\\seguisb.ttf"
+
+# Preferred font family name for native GTA VI subtitle style (NPC overhead).
+# native_font_family = "Segoe UI"
+
+# Preferred font family name for HUD panels (radio lyrics / police card).
+# ui_font_family = "Microsoft YaHei UI"
+
+# Target max overlay refresh rate in Hz (0 = match DWM composition rate).
+max_fps = 0
+
+[music]
+# Display mode: "off" | "target_only" | "source_only" | "bilingual"
+display = "bilingual"
+max_visible_lines = 5
+right_margin_px = 36.0
+width_px = 440.0
+show_header_card = true
+
+[radio]
+# Display mode: "off" | "target_only" | "source_only" | "bilingual"
+display = "target_only"
+bottom_margin_px = 130.0
+max_width_px = 920.0
+
+[npc]
+# Display mode: "off" | "target_only" | "source_only" | "bilingual"
+display = "target_only"
+# Native GTA VI subtitle size preset: "small" | "medium" | "large"
+native_subtitle_size = "medium"
+# Automatically scale base font size from GTA VI native Subtitle Size preset.
+follow_native_subtitle_size = true
+# Additional user scale multiplier on top of native subtitle size.
+scale_multiplier = 1.0
+# Max world distance in meters to display overhead text.
+max_distance_m = 22.0
+# Distance at which fade-out begins in meters.
+fade_start_distance_m = 15.0
+# Hide overhead text when line-of-sight is blocked.
+require_line_of_sight = true
+# Maximum simultaneous overhead speakers shown on screen.
+max_simultaneous = 4
+# Fade-in / fade-out duration in milliseconds.
+fade_in_ms = 160
+fade_out_ms = 280
+# Vertical world offset above `SKEL_Head` bone in meters.
+head_z_offset_m = 0.34
+
+[police]
+# Display mode: "off" | "target_only" | "source_only" | "bilingual"
+display = "target_only"
+show_status_card = true
+show_major_event_banner = true
+# Anchor: "top_left" | "top_right" | "bottom_left" | "bottom_right" | "above_minimap" | "below_wanted"
+anchor = "top_left"
+fact_expire_sec = 45.0
+status_idle_timeout_sec = 30.0
+major_event_duration_sec = 6.5
+deployment_duration_sec = 20.0
+
+[hotkeys]
+# Require Alt modifier for hotkeys (false by default; Alt is RightStickMouse in VODKA).
+require_alt = false
+# Virtual-Key code to toggle entire overlay (0x21 = PageUp; avoids all F1-F12 VODKA/Kerosene keys).
+toggle_overlay_vk = 0x21
+# Virtual-Key code to cycle bilingual mode (0x22 = PageDown).
+cycle_bilingual_vk = 0x22
+# Virtual-Key code to toggle layout preview (0x23 = End).
+preview_vk = 0x23
+# Virtual-Key code to trigger a manual probe dump (0x13 = Pause).
+probe_dump_vk = 0x13
+# Virtual-Key code to force config reload (0 = disabled; automatic mtime reload is always active).
+reload_config_vk = 0

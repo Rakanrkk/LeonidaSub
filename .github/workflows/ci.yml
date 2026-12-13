@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release artifacts
+        run: cargo build --release -p leonida-asi -p leonida-pack -p leonida-render
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          $stage = "dist"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/LeonidaSub.dll" "$stage/LeonidaSub.asi"
+          Copy-Item "target/release/leonidasub-pack.exe" "$stage/leonidasub-pack.exe"
+          Copy-Item "LeonidaSub.example.toml" "$stage/LeonidaSub.toml"
+          Copy-Item "LeonidaSub.example.toml" "$stage/LeonidaSub.example.toml"
+          Copy-Item "scripts/install-subtitles.bat" "$stage/install-subtitles.bat"
+          Copy-Item "scripts/update-leonidasub.bat" "$stage/update-leonidasub.bat"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "NOTICE.md" "$stage/NOTICE.md"
+          Copy-Item "README.md" "$stage/README.md"
+          Copy-Item "README.zh-CN.md" "$stage/README.zh-CN.md"
+          Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "LeonidaSub-windows-x64.zip" -Force
+
+          $zipHash = (Get-FileHash -Algorithm SHA256 "LeonidaSub-windows-x64.zip").Hash.ToLowerInvariant()
+          "$zipHash  LeonidaSub-windows-x64.zip" | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeonidaSub-windows-x64
+          path: |
+            LeonidaSub-windows-x64.zip
+            SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            LeonidaSub-windows-x64.zip
+            SHA256SUMS.txt

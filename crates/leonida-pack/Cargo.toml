@@ -1,0 +1,19 @@
+[package]
+name = "leonida-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "leonidasub-pack"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+flate2 = "1"
+leonida-core = { path = "../leonida-core" }
+leonida-db = { path = "../leonida-db" }
+rusqlite.workspace = true
+ruzstd = "0.7"
+serde_json.workspace = true
+ureq = "2"

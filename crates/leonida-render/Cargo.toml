@@ -1,0 +1,16 @@
+[package]
+name = "leonida-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+leonida-core = { path = "../leonida-core" }
+parking_lot.workspace = true
+thiserror.workspace = true
+windows = { workspace = true, features = ["Foundation_Numerics"] }
+
+[[bin]]
+name = "leonida-preview"
+path = "src/bin/leonida-preview.rs"

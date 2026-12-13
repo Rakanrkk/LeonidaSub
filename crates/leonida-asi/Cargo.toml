@@ -1,0 +1,19 @@
+[package]
+name = "leonida-asi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "LeonidaSub"
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+leonida-core = { path = "../leonida-core" }
+leonida-db = { path = "../leonida-db" }
+leonida-render = { path = "../leonida-render" }
+leonida-vicehook = { path = "../leonida-vicehook" }
+parking_lot.workspace = true
+rustc-hash.workspace = true
+windows.workspace = true

@@ -121,6 +121,8 @@ pub struct DeploymentItem {
     pub unit_label: String,
     pub stage_label: String,
     pub direction: Option<String>,
+    #[serde(default)]
+    pub age_sec: f32,
     pub remaining_sec: f32,
     pub is_urgent: bool,
 }
@@ -155,6 +157,31 @@ pub struct PoliceHudState {
     pub caption_visible: bool,
     pub card_alpha: f32,
     pub caption_alpha: f32,
+}
+
+impl PoliceHudState {
+    pub fn has_sighting(&self) -> bool {
+        match self.visual_state {
+            PoliceVisualState::VisualConfirmed | PoliceVisualState::VisualLost => true,
+            PoliceVisualState::Searching => !self.visual_headline.trim().is_empty(),
+            PoliceVisualState::None => false,
+        }
+    }
+
+    pub fn has_dispatch_facts(&self) -> bool {
+        self.has_sighting()
+            || [
+                &self.location_text,
+                &self.mobility_text,
+                &self.tracker_text,
+                &self.suspects_count_label,
+            ]
+            .into_iter()
+            .any(|s| s.as_ref().is_some_and(|t| !t.trim().is_empty()))
+            || self.threat_tags.iter().any(|t| !t.trim().is_empty())
+            || !self.suspects.is_empty()
+            || !self.deployments.is_empty()
+    }
 }
 
 /// Frame shared by the live script loop and the standalone preview.

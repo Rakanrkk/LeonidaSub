@@ -1,17 +1,27 @@
-//! Bottom radio program caption strip (DJ / talk show / ads / news),
-//! styled to match GTA VI native bottom story subtitles (text-only, soft dark outline + shadow).
+//! Car radio and dispatch share the same centered DirectWrite caption renderer.
 
 use crate::hdr::DisplayColorInfo;
-use crate::overhead::BASE_NATIVE_SUBTITLE_PX_1080P;
+use crate::overhead::{
+    select_overhead_lines as select_caption_lines, BASE_NATIVE_SUBTITLE_PX_1080P,
+};
+use crate::police::PoliceView;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
-use leonida_core::config::{ChannelDisplayMode, RadioCaptionConfig};
+use leonida_core::config::RadioCaptionConfig;
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Direct2D::{
+    Common::D2D_RECT_F, ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_ALIASED,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteTextFormat, IDWriteTextLayout, DWRITE_LINE_SPACING_METHOD_UNIFORM,
+};
 
 /// Returns a clean human-readable speaker label, filtering out empty strings, `"OFF"`,
 /// `"ST#..."`, hex/0x identifiers, and internal code tokens like `"DJ_VROCK_01"`.
-pub fn sanitize_speaker_label<'a>(speaker: Option<&'a str>, _station_name: &'a str) -> Option<&'a str> {
+pub fn sanitize_speaker_label<'a>(
+    speaker: Option<&'a str>,
+    _station_name: &'a str,
+) -> Option<&'a str> {
     let raw = speaker?.trim();
     if raw.is_empty() {
         return None;
@@ -35,138 +45,200 @@ pub fn sanitize_speaker_label<'a>(speaker: Option<&'a str>, _station_name: &'a s
     Some(raw)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_radio_caption(
-    ctx: &ID2D1DeviceContext,
-    text: &TextEngine,
-    display: &DisplayColorInfo,
-    state: &RadioCaptionState,
-    native_size: NativeSubtitleSize,
-    cfg: &RadioCaptionConfig,
-    width: f32,
-    height: f32,
-    ui_scale: f32,
-    global_opacity: f32,
-) -> Result<()> {
-    if !state.visible || cfg.display == ChannelDisplayMode::Off {
-        return Ok(());
-    }
-    let alpha = (state.alpha * global_opacity).clamp(0.0, 1.0);
-    if alpha <= 0.01 {
-        return Ok(());
-    }
-
-    let (primary_raw, secondary_raw) =
-        select_radio_lines(&state.source, &state.translated, cfg.display);
-    if primary_raw.is_empty() {
-        return Ok(());
-    }
-
-    let hud_scale = (width / 1920.0).min(height / 1080.0) * ui_scale;
-    let max_w = (cfg.max_width_px * hud_scale).min(width * 0.80);
-    let primary_px = (BASE_NATIVE_SUBTITLE_PX_1080P * hud_scale * native_size.scale_factor())
-        .max(14.0 * hud_scale.max(0.5));
-    let secondary_px = (primary_px * 0.84).max(12.0 * hud_scale.max(0.5));
-
-    let clean_speaker = sanitize_speaker_label(state.speaker.as_deref(), &state.station_name);
-    let (prefix_len_utf16, full_primary) = if let Some(spk) = clean_speaker {
-        let prefix = format!("{spk}：");
-        let len = prefix.encode_utf16().count() as u32;
-        (len, format!("{prefix}{primary_raw}"))
-    } else {
-        (0, primary_raw.to_string())
-    };
-
-    let primary_fmt = text.create_format(
-        text.native_family(),
-        primary_px,
-        TextEngine::weight_normal(),
-        false,
-        TextAlign::Center,
-        true,
-        true,
-    )?;
-    let primary_layout = text.create_layout(&full_primary, &primary_fmt, max_w, primary_px * 3.0)?;
-    let (_, ph) = TextEngine::measure_layout(&primary_layout);
-
-    let (sec_layout, sh) = if let Some(sec) = secondary_raw {
-        let sec_fmt = text.create_format(
-            text.native_family(),
-            secondary_px,
-            TextEngine::weight_normal(),
-            false,
-            TextAlign::Center,
-            true,
-            true,
-        )?;
-        let sl = text.create_layout(sec, &sec_fmt, max_w, secondary_px * 2.2)?;
-        let (_, h) = TextEngine::measure_layout(&sl);
-        (Some(sl), h)
-    } else {
-        (None, 0.0)
-    };
-
-    let line_gap = if sec_layout.is_some() { 4.0 * hud_scale } else { 0.0 };
-    let block_h = ph + line_gap + sh;
-
-    let bottom_y = (height - cfg.bottom_margin_px * hud_scale).min(height * 0.95);
-    let top_y = (bottom_y - block_h).max(height * 0.76);
-    let block_x = (width - max_w) * 0.5;
-
-    let outline_r = (primary_px * 0.065).clamp(1.2, 2.4);
-    let shadow_y = (primary_px * 0.08).clamp(1.2, 2.8);
-
-    // Pure text + soft dark outline & native drop shadow; prefix tint (#EAE4D3) applied strictly
-    // to the foreground pass so speaker prefix keeps the exact same dark outline & shadow.
-    text.draw_outlined_layout_with_prefix_tint(
-        ctx,
-        &primary_layout,
-        block_x,
-        top_y,
-        display.hex(0xFAFAFA, alpha),
-        display.hex(0xEAE4D3, alpha),
-        prefix_len_utf16,
-        outline_color(display, 0.92 * alpha),
-        outline_r,
-        shadow_y,
-    )?;
-
-    if let Some(sl) = sec_layout {
-        text.draw_outlined_layout(
-            ctx,
-            &sl,
-            block_x,
-            top_y + ph + line_gap,
-            display.hex(0xE2E2E6, 0.92 * alpha),
-            outline_color(display, 0.86 * alpha),
-            (outline_r * 0.85).max(1.0),
-            shadow_y * 0.75,
-        )?;
-    }
-
-    Ok(())
+#[derive(Clone, Copy, Debug)]
+enum Position {
+    AboveDialogue(f32),
+    BelowDialogue(f32),
 }
 
-fn select_radio_lines<'a>(
-    source: &'a str,
-    translated: &'a str,
-    mode: ChannelDisplayMode,
-) -> (&'a str, Option<&'a str>) {
-    let src = source.trim();
-    let tr = translated.trim();
-    match mode {
-        ChannelDisplayMode::Off => ("", None),
-        ChannelDisplayMode::SourceOnly => (if !src.is_empty() { src } else { tr }, None),
-        ChannelDisplayMode::TargetOnly => (if !tr.is_empty() { tr } else { src }, None),
-        ChannelDisplayMode::Bilingual => {
-            if !tr.is_empty() && !src.is_empty() && tr != src {
-                (tr, Some(src))
-            } else if !tr.is_empty() {
-                (tr, None)
-            } else {
-                (src, None)
+impl Position {
+    // The two bands use screen height, unaffected by UI scale and text wrapping.
+    fn band(self, height: f32) -> (f32, f32) {
+        let px = height / 1080.0;
+        match self {
+            Self::AboveDialogue(margin) => {
+                (height * 0.70, height - margin.clamp(142.0, 238.0) * px)
+            }
+            Self::BelowDialogue(margin) => {
+                (height - 69.0 * px, height - margin.clamp(7.0, 32.0) * px)
             }
         }
+    }
+}
+
+struct Rows {
+    main: IDWriteTextLayout,
+    main_height: f32,
+    second: Option<IDWriteTextLayout>,
+    height: f32,
+}
+
+struct Line<'a> {
+    lines: (&'a str, Option<&'a str>),
+    speaker: Option<&'a str>,
+    opacity: f32,
+    position: Position,
+}
+
+pub(crate) struct Broadcasts<'a> {
+    pub ctx: &'a ID2D1DeviceContext,
+    pub text: &'a TextEngine,
+    pub display: &'a DisplayColorInfo,
+    pub width: f32,
+    pub height: f32,
+    pub ui_scale: f32,
+    pub native_size: NativeSubtitleSize,
+    pub cfg: &'a RadioCaptionConfig,
+}
+
+impl Broadcasts<'_> {
+    pub fn radio(&self, state: &RadioCaptionState, opacity: f32) -> Result<()> {
+        if !state.visible {
+            return Ok(());
+        }
+        self.draw(Line {
+            lines: select_caption_lines(&state.source, &state.translated, self.cfg.display),
+            speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
+            opacity: state.alpha * opacity,
+            position: Position::AboveDialogue(self.cfg.bottom_margin_px),
+        })
+    }
+
+    pub fn dispatch(&self, view: &PoliceView, margin: f32) -> Result<()> {
+        let (lines, opacity) = view.speech();
+        let speaker = if crate::text::has_cjk(lines.0) {
+            "警频"
+        } else {
+            "Dispatch"
+        };
+        self.draw(Line {
+            lines,
+            speaker: Some(speaker),
+            opacity,
+            position: Position::BelowDialogue(margin),
+        })
+    }
+
+    fn draw(&self, line: Line<'_>) -> Result<()> {
+        let (primary, secondary) = line.lines;
+        let alpha = line.opacity.clamp(0.0, 1.0);
+        if primary.is_empty() || alpha <= 0.01 {
+            return Ok(());
+        }
+        let (start, end) = line.position.band(self.height);
+        let available = end - start;
+        let reference = (self.width / 1920.0).min(self.height / 1080.0);
+        let mut scale = reference * self.ui_scale;
+        let max_w = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
+        let px = BASE_NATIVE_SUBTITLE_PX_1080P * self.native_size.scale_factor();
+        let prefix = match line.speaker {
+            Some(name) if crate::text::has_cjk(primary) => format!("{name}："),
+            Some(name) => format!("{name}: "),
+            None => String::new(),
+        };
+        let speaker_len = prefix.encode_utf16().count() as u32;
+        let main = format!("{prefix}{primary}");
+        let format = |size: f32| -> Result<IDWriteTextFormat> {
+            let format = self.text.create_format(
+                self.text.native_family(),
+                size,
+                TextEngine::weight_normal(),
+                false,
+                TextAlign::Center,
+                true,
+                true,
+            )?;
+            unsafe {
+                format.SetLineSpacing(
+                    DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                    1.115 * size,
+                    0.905 * size,
+                )?;
+            }
+            Ok(format)
+        };
+        let fmt = format(px)?;
+        let sub_fmt = secondary.map(|_| format(px * 0.84)).transpose()?;
+        let gap = if secondary.is_some() { 3.0 } else { 0.0 };
+        let layout = |w: f32| -> Result<Rows> {
+            let main = self.text.create_layout(&main, &fmt, w, f32::MAX)?;
+            let main_height = TextEngine::measure_layout(&main).1;
+            let second = secondary
+                .zip(sub_fmt.as_ref())
+                .map(|(s, f)| self.text.create_layout(s, f, w, f32::MAX))
+                .transpose()?;
+            let height = main_height
+                + gap
+                + second
+                    .as_ref()
+                    .map_or(0.0, |l| TextEngine::measure_layout(l).1);
+            Ok(Rows {
+                main,
+                main_height,
+                second,
+                height,
+            })
+        };
+        let mut rows = layout(max_w / scale)?;
+        if rows.height * scale > available {
+            scale *= (available / (rows.height * scale)).sqrt();
+            rows = layout(max_w / scale)?;
+        }
+        let width = max_w / scale;
+        scale = scale.min(available / rows.height);
+        let left = (self.width / scale - width) * 0.5;
+        let top = end / scale - rows.height;
+        let r = (px * 0.065).clamp(1.2, 2.4);
+        let shadow = (px * 0.08).clamp(1.2, 2.8);
+        let guard = match line.position {
+            Position::AboveDialogue(_) => D2D_RECT_F {
+                left: 0.0,
+                right: self.width,
+                top: start.ceil(),
+                bottom: (self.height * 942.0 / 1080.0).floor(),
+            },
+            Position::BelowDialogue(_) => D2D_RECT_F {
+                left: 0.0,
+                right: self.width,
+                top: start.ceil(),
+                bottom: self.height,
+            },
+        };
+        unsafe {
+            self.ctx
+                .PushAxisAlignedClip(&guard, D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        let draw = crate::text::with_scale(self.ctx, scale, || {
+            self.text.draw_outlined_layout_with_prefix_tint(
+                self.ctx,
+                &rows.main,
+                left,
+                top,
+                self.display.hex(0xfafafa, alpha),
+                self.display.hex(0xeae4d3, alpha),
+                speaker_len,
+                outline_color(self.display, 0.92 * alpha),
+                r,
+                shadow,
+            )?;
+            if let Some(sl) = rows.second {
+                self.text.draw_outlined_layout(
+                    self.ctx,
+                    &sl,
+                    left,
+                    top + rows.main_height + gap,
+                    self.display.hex(0xe2e2e6, 0.92 * alpha),
+                    outline_color(self.display, 0.86 * alpha),
+                    (r * 0.85).max(1.0),
+                    shadow * 0.75,
+                )?;
+            }
+            Ok(())
+        });
+        unsafe {
+            self.ctx.PopAxisAlignedClip();
+        }
+        draw
     }
 }
 

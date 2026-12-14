@@ -9,9 +9,26 @@ use std::collections::BTreeMap;
 struct DeploymentEntry {
     unit_label: String,
     stage: String,
+    detail: Option<String>,
+    age_sec: f32,
     direction: Option<String>,
     remaining_sec: f32,
     is_urgent: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ThreatEvidence {
+    Possible,
+    PossibleDetail,
+    Confirmed,
+    ConfirmedDetail,
+}
+
+#[derive(Debug, Clone)]
+struct ThreatTag {
+    text: String,
+    evidence: Option<ThreatEvidence>,
+    age_sec: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -37,7 +54,7 @@ pub struct PoliceDispatchFsm {
     location_text: Option<String>,
     location_age_sec: f32,
     tracker: Option<(String, f32)>,
-    threat_tags: Vec<(String, f32)>,
+    threat_tags: Vec<ThreatTag>,
     suspects_count_label: Option<String>,
     suspects: Vec<Suspect>,
     count_age_sec: f32,
@@ -121,11 +138,15 @@ impl PoliceDispatchFsm {
         self.deployments.clear();
     }
 
-    fn clear_tactical(&mut self) {
-        self.clear_status();
+    fn clear_event(&mut self) {
         self.major_event_title.clear();
         self.major_event_detail.clear();
         self.major_event_remaining_sec = 0.0;
+    }
+
+    fn clear_tactical(&mut self) {
+        self.clear_status();
+        self.clear_event();
     }
 
     pub fn clear(&mut self) {
@@ -176,9 +197,9 @@ impl PoliceDispatchFsm {
             }
         }
 
-        self.threat_tags.retain_mut(|(_, age)| {
-            *age += dt_sec;
-            *age < self.cfg.fact_expire_sec
+        self.threat_tags.retain_mut(|tag| {
+            tag.age_sec += dt_sec;
+            tag.age_sec < self.cfg.fact_expire_sec
         });
 
         self.suspects.retain_mut(|person| {
@@ -193,6 +214,7 @@ impl PoliceDispatchFsm {
         }
 
         self.deployments.retain_mut(|d| {
+            d.age_sec += dt_sec;
             d.remaining_sec -= dt_sec;
             d.remaining_sec > 0.0
         });
@@ -237,8 +259,6 @@ impl PoliceDispatchFsm {
         if self.wanted_level == 0 {
             return;
         }
-        self.idle_age_sec = 0.0;
-
         let Ok(v) = serde_json::from_str::<Value>(ui_annotation_json) else {
             return;
         };
@@ -248,17 +268,38 @@ impl PoliceDispatchFsm {
         let document = &v;
         let v = document.get("ui_annotation").unwrap_or(document);
         if let Some(effects) = v.get("effects").and_then(|x| x.as_array()) {
+            let report = VerifiedReport::new(document);
+            let effects = if effects.is_empty() {
+                report
+                    .and_then(VerifiedReport::contextual_effects)
+                    .unwrap_or_default()
+            } else {
+                effects
+            };
             if !effects.is_empty() {
-                self.apply_structured_effects(effects);
-            } else if let Some(context) = verified_context(document) {
-                self.apply_structured_effects(context);
+                self.apply_structured_effects(effects, report);
             }
             return;
         }
 
         if v.get("clear").and_then(|x| x.as_bool()) == Some(true) {
-            self.clear();
+            self.clear_tactical();
             return;
+        }
+        if [
+            "visual",
+            "location",
+            "mobility",
+            "threat_tags",
+            "suspects_count_label",
+            "suspects",
+            "deployments",
+            "major_event",
+        ]
+        .iter()
+        .any(|key| v.get(*key).is_some())
+        {
+            self.idle_age_sec = 0.0;
         }
 
         if let Some(vis) = v.get("visual") {
@@ -291,11 +332,7 @@ impl PoliceDispatchFsm {
 
         if let Some(tags) = v.get("threat_tags").and_then(|x| x.as_array()) {
             for t in tags.iter().filter_map(|x| x.as_str()) {
-                if let Some(existing) = self.threat_tags.iter_mut().find(|(name, _)| name == t) {
-                    existing.1 = 0.0;
-                } else {
-                    self.threat_tags.push((t.to_string(), 0.0));
-                }
+                self.record_threat(t.trim().to_owned(), None);
             }
         }
 
@@ -329,6 +366,9 @@ impl PoliceDispatchFsm {
                         ..Default::default()
                     }
                 })
+                .filter(|person| {
+                    !person.card.label.trim().is_empty() || !empty_suspect(&person.card)
+                })
                 .collect();
         }
 
@@ -353,24 +393,7 @@ impl PoliceDispatchFsm {
                     .and_then(|x| x.as_bool())
                     .unwrap_or(false);
 
-                if let Some(existing) = self.deployments.iter_mut().find(|e| e.unit_label == unit) {
-                    existing.stage = stage;
-                    if direction.is_some() {
-                        existing.direction = direction;
-                    }
-                    existing.is_urgent = is_urgent;
-                    // Extend same unit by 5s, capped at configured deployment_duration_sec
-                    existing.remaining_sec =
-                        (existing.remaining_sec + 5.0).min(self.cfg.deployment_duration_sec);
-                } else if !unit.is_empty() {
-                    self.deployments.push(DeploymentEntry {
-                        unit_label: unit,
-                        stage,
-                        direction,
-                        remaining_sec: self.cfg.deployment_duration_sec,
-                        is_urgent,
-                    });
-                }
+                self.record_deployment(unit, stage, None, direction, is_urgent);
             }
         }
 
@@ -380,15 +403,116 @@ impl PoliceDispatchFsm {
                 .get("detail")
                 .and_then(|x| x.as_str())
                 .unwrap_or_default();
-            if !title.is_empty() || !detail.is_empty() {
-                self.major_event_title = title.to_string();
-                self.major_event_detail = detail.to_string();
-                self.major_event_remaining_sec = self.cfg.major_event_duration_sec;
-            }
+            self.show_event(title, detail);
         }
     }
 
-    fn apply_structured_effects(&mut self, effects: &[Value]) {
+    fn show_event(&mut self, title: &str, detail: &str) {
+        let title = title.trim();
+        let detail = detail.trim();
+        let detail = if title == detail { "" } else { detail };
+        if (title.is_empty() && detail.is_empty())
+            || (self.major_event_remaining_sec > 0.0
+                && self.major_event_title == title
+                && self.major_event_detail == detail)
+        {
+            return;
+        }
+        self.major_event_title = title.to_owned();
+        self.major_event_detail = detail.to_owned();
+        self.major_event_remaining_sec = self.cfg.major_event_duration_sec;
+    }
+
+    fn record_threat(&mut self, text: String, evidence: Option<ThreatEvidence>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(rank) = evidence {
+            if self.threat_tags.iter().any(|tag| tag.evidence > Some(rank)) {
+                return;
+            }
+            self.threat_tags
+                .retain(|tag| tag.evidence.is_none_or(|level| level >= rank));
+        }
+        if let Some(old) = self.threat_tags.iter_mut().find(|tag| tag.text == text) {
+            old.age_sec = 0.0;
+            old.evidence = evidence.or(old.evidence);
+        } else {
+            self.threat_tags.push(ThreatTag {
+                text,
+                evidence,
+                age_sec: 0.0,
+            });
+        }
+    }
+
+    fn update_threat(&mut self, values: &Value, possible: bool) {
+        let possible = possible || values["certainty"] == "suspected";
+        let label = text_field(values, "label");
+        let general = matches!(label, "武装嫌犯" | "可能携带武器" | "确认持械" | "持械人员");
+        let class = text_field(values, "weaponClass");
+        let description = text_field(values, "description");
+        let details = [class, description];
+        if !general || details.iter().all(|d| d.is_empty() || *d == label) {
+            let rank = if possible {
+                ThreatEvidence::Possible
+            } else {
+                ThreatEvidence::Confirmed
+            };
+            self.record_threat(qualified(label, possible), general.then_some(rank));
+        }
+        for detail in details {
+            if detail.is_empty() || detail == label {
+                continue;
+            }
+            let rank = if possible {
+                ThreatEvidence::PossibleDetail
+            } else {
+                ThreatEvidence::ConfirmedDetail
+            };
+            self.record_threat(
+                qualified(detail, possible),
+                (general || !class.is_empty()).then_some(rank),
+            );
+        }
+    }
+
+    fn record_deployment(
+        &mut self,
+        unit: String,
+        stage: String,
+        detail: Option<String>,
+        direction: Option<String>,
+        is_urgent: bool,
+    ) {
+        if unit.trim().is_empty() {
+            return;
+        }
+        let lifetime = self.cfg.deployment_duration_sec;
+        if let Some(existing) = self.deployments.iter_mut().find(|e| e.unit_label == unit) {
+            if direction.is_some() || existing.stage != stage {
+                existing.direction = direction;
+            }
+            existing.detail = detail;
+            existing.stage = stage;
+            existing.is_urgent = is_urgent;
+            existing.age_sec = 0.0;
+            existing.remaining_sec = (existing.remaining_sec + 5.0).min(lifetime);
+        } else {
+            self.deployments.push(DeploymentEntry {
+                unit_label: unit,
+                stage,
+                detail,
+                direction,
+                age_sec: 0.0,
+                remaining_sec: lifetime,
+                is_urgent,
+            });
+        }
+    }
+
+    fn apply_structured_effects(&mut self, effects: &[Value], report: Option<VerifiedReport<'_>>) {
+        let assignment = assignment_place(effects);
         let mut movement = [""; 4];
         for eff in effects {
             let target = eff
@@ -404,20 +528,33 @@ impl PoliceDispatchFsm {
             let qualifiers = &eff["qualifiers"];
             let possible = qualifiers["certainty"] == "possible";
             let historical = qualifiers["time_scope"] == "historical";
-            if (op == "clear" && (historical || possible))
-                || (target == "visual" && historical)
-                || (target == "wantedPhase" && possible)
+            if ((op == "clear" || target == "wantedPhase") && (historical || possible))
+                || (matches!(target, "visual" | "majorEvent" | "threat") && historical)
             {
                 continue;
             }
+            if !matches!(target, "wantedPhase" | "search" | "clear" | "") && op != "clear" {
+                self.idle_age_sec = 0.0;
+            }
 
             match target {
-                "clear" if op == "clear" => self.retract(&eff["values"]),
+                "clear" if op == "clear" => {
+                    let scope = &eff["values"]["scope"];
+                    if scope == "all_police_hud"
+                        || scope
+                            .as_array()
+                            .is_some_and(|s| s.iter().any(|v| v == "all_police_hud"))
+                    {
+                        self.clear_tactical();
+                        return;
+                    }
+                    self.retract(&eff["values"]);
+                }
                 "tracker" => {
                     self.tracker = eff["values"]["label"]
                         .as_str()
                         .filter(|label| op != "clear" && !label.is_empty())
-                        .map(|label| (label.to_owned(), 0.0));
+                        .map(|label| (qualified(label, possible), 0.0));
                 }
                 "visual" => {
                     if op == "clear" {
@@ -425,7 +562,17 @@ impl PoliceDispatchFsm {
                     } else if let Some(st) =
                         vals.and_then(|v| v.get("state")).and_then(|x| x.as_str())
                     {
-                        let st = if possible && matches!(st, "visual" | "regained") {
+                        let st = if possible
+                            && matches!(
+                                st,
+                                "visual"
+                                    | "regained"
+                                    | "confirmed"
+                                    | "sighted"
+                                    | "visual_confirmed"
+                                    | "locked"
+                                    | "reported"
+                            ) {
                             "suspected"
                         } else {
                             st
@@ -443,16 +590,21 @@ impl PoliceDispatchFsm {
                         let (next_state, headline) = match st {
                             "visual" | "regained" | "confirmed" | "sighted"
                             | "visual_confirmed" | "locked" => {
-                                (PoliceVisualState::VisualConfirmed, "警方目击锁定")
+                                (PoliceVisualState::VisualConfirmed, "确认目击")
                             }
-                            "lost" | "visual_lost" => (PoliceVisualState::VisualLost, "目击丢失"),
-                            "searching" => (PoliceVisualState::Searching, "正在搜捕"),
+                            "lost" | "visual_lost" => (PoliceVisualState::VisualLost, "失去目视"),
                             "reported" => (PoliceVisualState::Searching, "目击通报"),
                             "suspected" => (PoliceVisualState::Searching, "疑似目击"),
-                            _ => (PoliceVisualState::Searching, "警情动态"),
+                            _ => (PoliceVisualState::Searching, ""),
                         };
                         self.visual_state = next_state;
-                        self.visual_headline = headline.to_string();
+                        self.visual_headline = if st == "suspected" {
+                            report
+                                .and_then(VerifiedReport::suspected_incident)
+                                .unwrap_or_else(|| headline.to_owned())
+                        } else {
+                            headline.to_owned()
+                        };
                         self.visual_age_sec = 0.0;
                     }
                 }
@@ -466,7 +618,7 @@ impl PoliceDispatchFsm {
                     {
                         self.candidate = false;
                         self.visual_state = PoliceVisualState::Searching;
-                        self.visual_headline = "正在搜捕".to_string();
+                        self.visual_headline.clear();
                         self.visual_age_sec = 0.0;
                     }
                 }
@@ -476,23 +628,8 @@ impl PoliceDispatchFsm {
                         .and_then(|x| x.as_str())
                         .unwrap_or_default();
                     if op == "clear" || matches!(st, "cleared" | "called_off" | "stand_down") {
-                        self.clear_status();
-                    } else if matches!(st, "visual_lost" | "heat") {
-                        self.candidate = false;
-                        self.visual_state = PoliceVisualState::VisualLost;
-                        self.visual_headline = "目击丢失".to_string();
-                        self.visual_age_sec = 0.0;
-                    } else if st == "pursuit"
-                        && self.visual_state != PoliceVisualState::VisualConfirmed
-                    {
-                        self.candidate = false;
-                        self.visual_state = PoliceVisualState::Searching;
-                        self.visual_headline = "正在追捕".to_owned();
-                        self.visual_age_sec = 0.0;
-                    } else if self.visual_state == PoliceVisualState::None {
-                        self.visual_state = PoliceVisualState::Searching;
-                        self.visual_headline = "接警通报".to_string();
-                        self.visual_age_sec = 0.0;
+                        self.clear_tactical();
+                        return;
                     }
                 }
                 "location" => {
@@ -500,13 +637,13 @@ impl PoliceDispatchFsm {
                         self.location_text = None;
                         self.location_age_sec = 0.0;
                     } else if let Some(v) = vals {
-                        let place = ["place", "direction"]
-                            .into_iter()
-                            .filter_map(|key| v.get(key).and_then(Value::as_str))
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        if !place.is_empty() {
+                        if (unit_location(v)
+                            && (assignment.is_some() || self.location_text.is_some()))
+                            || (historical && self.location_text.is_some())
+                        {
+                            continue;
+                        }
+                        if let Some(place) = location_report(v, possible, historical) {
                             self.location_text = Some(place);
                             self.location_age_sec = 0.0;
                         }
@@ -570,7 +707,7 @@ impl PoliceDispatchFsm {
                         let parts: Vec<&str> =
                             movement.into_iter().filter(|s| !s.is_empty()).collect();
                         if !parts.is_empty() {
-                            self.mobility_text = Some(parts.join(" · "));
+                            self.mobility_text = Some(qualified(&parts.join(" · "), possible));
                             self.candidate_vehicle = possible;
                             self.mobility_age_sec = 0.0;
                         } else if op == "replace" {
@@ -579,22 +716,10 @@ impl PoliceDispatchFsm {
                     }
                 }
                 "threat" => {
-                    if let Some(v) = vals {
-                        for key in ["label", "weaponClass", "description"] {
-                            if let Some(tag) = v
-                                .get(key)
-                                .and_then(|x| x.as_str())
-                                .filter(|s| !s.is_empty())
-                            {
-                                if let Some(existing) =
-                                    self.threat_tags.iter_mut().find(|(n, _)| n == tag)
-                                {
-                                    existing.1 = 0.0;
-                                } else {
-                                    self.threat_tags.push((tag.to_string(), 0.0));
-                                }
-                            }
-                        }
+                    if op == "clear" {
+                        self.threat_tags.clear();
+                    } else if let Some(v) = vals {
+                        self.update_threat(v, possible);
                     }
                 }
                 "suspects" => {
@@ -604,7 +729,7 @@ impl PoliceDispatchFsm {
                         vals.and_then(|v| v.get("label")).and_then(|x| x.as_str())
                     {
                         if !lbl.is_empty() {
-                            self.suspects_count_label = Some(lbl.to_string());
+                            self.suspects_count_label = Some(qualified(lbl, possible));
                             self.count_age_sec = 0.0;
                         }
                     }
@@ -613,6 +738,10 @@ impl PoliceDispatchFsm {
                     self.update_person(target, &eff["values"], op == "clear", possible);
                 }
                 "deployment" => {
+                    if op == "clear" && text_field(&eff["values"], "unit").is_empty() {
+                        self.deployments.clear();
+                        continue;
+                    }
                     if let Some(v) = vals {
                         let unit = v
                             .get("unit")
@@ -633,42 +762,62 @@ impl PoliceDispatchFsm {
                             || unit.contains("SWAT")
                             || unit.contains("特警")
                             || unit.contains("直升机");
-                        if !unit.is_empty() {
-                            if let Some(existing) =
-                                self.deployments.iter_mut().find(|e| e.unit_label == unit)
-                            {
-                                existing.stage = stage;
-                                if direction.is_some() {
-                                    existing.direction = direction;
-                                }
-                                existing.is_urgent = is_urgent;
-                                existing.remaining_sec = (existing.remaining_sec + 5.0)
-                                    .min(self.cfg.deployment_duration_sec);
-                            } else {
-                                self.deployments.push(DeploymentEntry {
-                                    unit_label: unit,
-                                    stage,
-                                    direction,
-                                    remaining_sec: self.cfg.deployment_duration_sec,
-                                    is_urgent,
-                                });
-                            }
+                        let mut detail = v
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|label| !label.is_empty() && *label != unit)
+                            .map(str::to_owned);
+                        if possible && !matches!(stage_raw, "expected" | "requested") {
+                            detail = Some(qualified(
+                                detail
+                                    .as_deref()
+                                    .unwrap_or_else(|| deployment_label(stage_raw)),
+                                true,
+                            ));
                         }
+                        self.record_deployment(
+                            unit,
+                            stage,
+                            detail,
+                            direction.or_else(|| assignment.clone()),
+                            is_urgent,
+                        );
                     }
                 }
                 "majorEvent" => {
-                    if let Some(v) = vals {
-                        let title = v
-                            .get("label")
-                            .and_then(|x| x.as_str())
-                            .or_else(|| v.get("kind").and_then(|x| x.as_str()))
+                    if op == "clear" {
+                        self.clear_event();
+                    } else if let Some(v) = vals {
+                        let kind = text_field(v, "kind");
+                        let title = match (kind, text_field(v, "label")) {
+                            ("officer_down", "" | "警员倒地")
+                                if report.and_then(VerifiedReport::rule)
+                                    == Some("dispatch: multiple officers down") =>
+                            {
+                                "多名警员倒地"
+                            }
+                            ("officer_down", "") => "警员倒地",
+                            ("officer_injured", "") => "警员受伤",
+                            ("officer_killed", "") => "警员阵亡",
+                            (_, title) => title,
+                        };
+                        let detail = [text_field(v, "detail"), text_field(v, "unit")]
+                            .into_iter()
+                            .find(|s| !s.is_empty() && *s != title)
                             .unwrap_or_default();
-                        let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or_default();
-                        if !title.is_empty() || !detail.is_empty() {
-                            self.major_event_title = title.to_string();
-                            self.major_event_detail = detail.to_string();
-                            self.major_event_remaining_sec = self.cfg.major_event_duration_sec;
-                        }
+                        let detail = if qualifiers["evidence_source"] == "witness"
+                            && !detail.contains("报警人")
+                        {
+                            if detail.is_empty() {
+                                "报警人报告".to_owned()
+                            } else {
+                                format!("报警人报告 · {detail}")
+                            }
+                        } else {
+                            detail.to_owned()
+                        };
+                        self.show_event(&qualified(title, possible), &detail);
                     }
                 }
                 _ => {}
@@ -678,16 +827,13 @@ impl PoliceDispatchFsm {
 
     fn retract(&mut self, values: &Value) {
         let scope = &values["scope"];
-        if scope == "all_police_hud" {
-            self.clear_tactical();
-            return;
-        }
-        let Some(scopes) = scope.as_array() else {
-            return;
-        };
+        let scopes = scope
+            .as_array()
+            .map_or(std::slice::from_ref(scope), Vec::as_slice);
         for name in scopes.iter().filter_map(Value::as_str) {
             match name {
                 "threat" => self.threat_tags.clear(),
+                "majorEvent" => self.clear_event(),
                 "visual"
                     if self.visual_state != PoliceVisualState::VisualConfirmed
                         || values["reference"].is_string() =>
@@ -699,9 +845,11 @@ impl PoliceDispatchFsm {
                 }
                 "vehicle" | "suspect_vehicle" => {
                     self.mobility_text = None;
+                    self.candidate_vehicle = false;
                 }
                 "mobility.candidate_vehicle_match" if self.candidate_vehicle => {
                     self.mobility_text = None;
+                    self.candidate_vehicle = false;
                 }
                 "appearance.name" | "appearance.identityConfirmed" => {
                     let subject = subject_id(values);
@@ -757,14 +905,11 @@ impl PoliceDispatchFsm {
     pub fn snapshot(&self) -> PoliceHudState {
         let enabled = self.cfg.display != ChannelDisplayMode::Off;
         let wanted = enabled && self.wanted_level > 0;
-        let card_visible = wanted && self.cfg.show_status_card;
         let major_visible =
             wanted && self.cfg.show_major_event_banner && self.major_event_remaining_sec > 0.0;
         let caption_visible = enabled && self.cfg.show_caption && self.caption_remaining_sec > 0.0;
-        let visible = card_visible || major_visible || caption_visible;
-
-        PoliceHudState {
-            visible,
+        let mut state = PoliceHudState {
+            visible: major_visible || caption_visible,
             wanted_level: self.wanted_level,
             visual_state: self.visual_state,
             visual_headline: self.visual_headline.clone(),
@@ -773,7 +918,11 @@ impl PoliceDispatchFsm {
             location_text: self.location_text.clone(),
             location_age_sec: self.location_age_sec,
             tracker_text: self.tracker.as_ref().map(|(label, _)| label.clone()),
-            threat_tags: self.threat_tags.iter().map(|(t, _)| t.clone()).collect(),
+            threat_tags: self
+                .threat_tags
+                .iter()
+                .map(|tag| tag.text.clone())
+                .collect(),
             suspects_count_label: self.suspects_count_label.clone(),
             suspects: self
                 .suspects
@@ -785,7 +934,12 @@ impl PoliceDispatchFsm {
                 .iter()
                 .map(|d| DeploymentItem {
                     unit_label: d.unit_label.clone(),
-                    stage_label: deployment_label(&d.stage).to_owned(),
+                    stage_label: d
+                        .detail
+                        .as_deref()
+                        .unwrap_or_else(|| deployment_label(&d.stage))
+                        .to_owned(),
+                    age_sec: d.age_sec,
                     direction: d.direction.clone(),
                     remaining_sec: d.remaining_sec,
                     is_urgent: d.is_urgent,
@@ -800,42 +954,194 @@ impl PoliceDispatchFsm {
             caption_source: self.caption_source.clone(),
             caption_translated: self.caption_translated.clone(),
             caption_visible,
-            card_alpha: if card_visible { 1.0 } else { 0.0 },
+            card_alpha: 0.0,
             caption_alpha: if caption_visible { 1.0 } else { 0.0 },
+        };
+        if wanted && self.cfg.show_status_card && state.has_dispatch_facts() {
+            state.card_alpha = 1.0;
+            state.visible = true;
         }
+        state
     }
 }
 
-fn verified_context(document: &Value) -> Option<&[Value]> {
-    let ui = &document["ui_annotation"];
-    let effects = ui["contextual_effects"].as_array()?;
-    if document["metadata_status"] != "verified_event"
-        || ui["schema_version"] != 1
-        || ui["application_scope"] != "composed_only"
-        || ui["ui_relevance"] != "update"
-        || ui["review_status"] != "accepted"
-        || ui["native_association_verified"] != true
-        || !ui["issues"].as_array()?.is_empty()
-        || document["confirmed"]["events"].as_array()?.is_empty()
+fn unit_location(values: &Value) -> bool {
+    matches!(
+        values["role"].as_str(),
+        Some("police_destination" | "unit_destination" | "police_origin" | "roadblock_site")
+    )
+}
+
+fn place_text(values: &Value) -> String {
+    let direction = values["direction"].as_str().unwrap_or_default().trim();
+    let direction = match direction {
+        "east" => "向东",
+        "south" => "向南",
+        "west" => "向西",
+        "north" => "向北",
+        "near" => "附近",
+        "past" => "途经",
+        other => other,
+    };
+    let place = values["place"].as_str().unwrap_or_default().trim();
+    [place, direction]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn location_report(values: &Value, possible: bool, historical: bool) -> Option<String> {
+    let place = place_text(values);
+    if place.is_empty() {
+        return None;
+    }
+    let role = match values["role"].as_str().unwrap_or_default() {
+        "possible_incident_site" => "疑似案发地",
+        "possible_sighting" => "疑似目击",
+        "last_seen" | "last_reported_vicinity" | "recorded_sighting" => "最后目击",
+        "passed_landmark" => "途经",
+        "departed_from" => "离开",
+        "suspect_destination" => "前往",
+        "camera_sighting" => "监控目击",
+        "last_seen_vehicle_site" => "车辆目击",
+        "abandoned_vehicle_site" => "弃车点",
+        "incident" | "incident_site" => "案发地",
+        "officer_casualty_site" => "事发地",
+        "police_origin" => "警力出发点",
+        "police_destination" | "unit_destination" => "出警地点",
+        "roadblock_site" => "路障",
+        _ if possible => "可能在",
+        _ if historical => "此前",
+        _ => "",
+    };
+    Some(if role.is_empty() {
+        place
+    } else {
+        format!(
+            "{} {}",
+            qualified(role, possible),
+            place.strip_prefix('在').unwrap_or(&place)
+        )
+    })
+}
+
+fn assignment_place(effects: &[Value]) -> Option<String> {
+    let mut deployments = effects
+        .iter()
+        .filter(|e| e["target"] == "deployment" && e["operation"] != "clear");
+    deployments.next()?;
+    if deployments.next().is_some() {
+        return None;
+    }
+    let mut places = effects.iter().filter(|e| {
+        e["target"] == "location" && e["operation"] != "clear" && unit_location(&e["values"])
+    });
+    let values = &places.next()?["values"];
+    if places.next().is_some() {
+        return None;
+    }
+    let place = place_text(values);
+    if place.is_empty() {
+        return None;
+    }
+    Some(if values["role"] == "police_origin" {
+        format!("从{place}出发")
+    } else {
+        place
+    })
+}
+
+fn text_field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default().trim()
+}
+
+fn qualified(text: &str, possible: bool) -> String {
+    let text = text.trim();
+    if possible
+        && !text.is_empty()
+        && !["疑似", "可能", "预计", "或为"]
+            .iter()
+            .any(|word| text.contains(word))
     {
-        return None;
+        format!("疑似{text}")
+    } else {
+        text.to_owned()
     }
-    let [review] = ui["review_refs"].as_array()?.as_slice() else {
-        return None;
-    };
-    let [rule] = document["confirmed"]["native_rule_hashes"]
-        .as_array()?
-        .as_slice()
-    else {
-        return None;
-    };
-    let (source, branch) = review.as_str()?.strip_prefix("native:")?.rsplit_once(':')?;
-    branch.parse::<u32>().ok()?;
-    let (_, reviewed_rule) = source.rsplit_once(':')?;
-    if reviewed_rule != rule.as_str()? || !effects.iter().all(|e| bound_value(&e["values"])) {
-        return None;
+}
+
+#[derive(Clone, Copy)]
+struct VerifiedReport<'a> {
+    ui: &'a Value,
+    confirmed: &'a Value,
+}
+
+impl<'a> VerifiedReport<'a> {
+    fn new(document: &'a Value) -> Option<Self> {
+        let ui = &document["ui_annotation"];
+        if document["metadata_status"] != "verified_event"
+            || ui["schema_version"] != 1
+            || ui["ui_relevance"] != "update"
+            || ui["review_status"] != "accepted"
+            || ui["native_association_verified"] != true
+            || !ui["issues"].as_array()?.is_empty()
+            || document["confirmed"]["events"].as_array()?.is_empty()
+        {
+            return None;
+        }
+        let [review] = ui["review_refs"].as_array()?.as_slice() else {
+            return None;
+        };
+        let [rule] = document["confirmed"]["native_rule_hashes"]
+            .as_array()?
+            .as_slice()
+        else {
+            return None;
+        };
+        let (source, branch) = review.as_str()?.strip_prefix("native:")?.rsplit_once(':')?;
+        branch.parse::<u32>().ok()?;
+        let (_, reviewed_rule) = source.rsplit_once(':')?;
+        if reviewed_rule != rule.as_str()? {
+            return None;
+        }
+        Some(Self {
+            ui,
+            confirmed: &document["confirmed"],
+        })
     }
-    Some(effects)
+
+    fn contextual_effects(self) -> Option<&'a [Value]> {
+        let effects = self.ui["contextual_effects"].as_array()?;
+        (self.ui["application_scope"] == "composed_only"
+            && effects.iter().all(|e| bound_value(&e["values"])))
+        .then_some(effects.as_slice())
+    }
+
+    fn rule(self) -> Option<&'a str> {
+        let [event] = self.confirmed["events"].as_array()?.as_slice() else {
+            return None;
+        };
+        event["native_rule_name"].as_str()
+    }
+
+    fn suspected_incident(self) -> Option<String> {
+        if self.rule()? != "dispatch: receiving new reports - could be our suspect" {
+            return None;
+        }
+        let mut crimes = self.confirmed["parameters"]
+            .as_array()?
+            .iter()
+            .filter(|p| p["slot_name"] == "a crime");
+        let crime = crimes.next()?;
+        let name = text_field(crime, "value_zh");
+        if crimes.next().is_some()
+            || crime["value_basis"] != "verified_original_grammar_expansion"
+            || name.is_empty()
+        {
+            return None;
+        }
+        Some(format!("疑似关联 · {name}"))
+    }
 }
 
 fn bound_value(value: &Value) -> bool {
@@ -972,7 +1278,8 @@ fn empty_suspect(card: &PoliceSuspectCard) -> bool {
 
 fn deployment_label(stage_raw: &str) -> &str {
     match stage_raw {
-        "ordered" | "dispatched" => "已派遣",
+        "ordered" => "已下令响应",
+        "dispatched" => "已派遣",
         "requested" => "已请求",
         "expected" => "预计增援",
         "deploying" => "部署中",
@@ -1109,19 +1416,183 @@ fn color_key_to_hex(key: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn wanted_stars_survive_missing_reports_and_expired_facts() {
+    fn phase_changes_without_new_intel_neither_show_nor_extend_the_panel() {
+        let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
+            status_idle_timeout_sec: 3.0,
+            ..Default::default()
+        });
+        fsm.set_wanted_level(3);
+        for phase in ["reported", "pursuit", "heat", "visual_lost"] {
+            let report = json!({"effects":[{"target":"wantedPhase","values":{"state":phase}}]});
+            fsm.apply_annotation(&report.to_string(), None, None, 0.0);
+            assert!(!fsm.snapshot().visible, "{phase}");
+        }
+        fsm.apply_annotation(
+            r#"{"suspects":[{}],"threat_tags":[" "],"deployments":[{}]}"#,
+            None,
+            None,
+            0.0,
+        );
+        assert!(!fsm.snapshot().visible);
+        fsm.apply_annotation(r#"{"location":"海湾"}"#, None, None, 0.0);
+        fsm.tick(2.0);
+        for report in [
+            r#"{"effects":[{"target":"wantedPhase","values":{"state":"heat"}}]}"#,
+            r#"{"effects":[]}"#,
+            "{}",
+            "invalid",
+        ] {
+            fsm.apply_annotation(report, None, None, 0.0);
+        }
+        fsm.tick(1.0);
+        assert!(!fsm.snapshot().visible);
+    }
+
+    #[test]
+    fn verified_incident_context_is_narrower_than_a_possible_sighting() {
+        let mut fsm = PoliceDispatchFsm::default();
+        fsm.set_wanted_level(1);
+        let report = json!({
+            "metadata_status":"verified_event",
+            "confirmed":{
+                "events":[{"native_rule_name":"dispatch: receiving new reports - could be our suspect"}],
+                "native_rule_hashes":["abcd"],
+                "parameters":[{"slot_name":"a crime","value_basis":"verified_original_grammar_expansion","value_zh":"案件甲"}]
+            },
+            "ui_annotation":{
+                "schema_version":1,"review_status":"accepted","ui_relevance":"update",
+                "native_association_verified":true,"issues":[],"review_refs":["native:test:abcd:0"],
+                "effects":[{"target":"visual","values":{"state":"suspected"},"qualifiers":{"certainty":"possible"}}]
+            }
+        });
+        fsm.apply_annotation(&report.to_string(), None, None, 0.0);
+        assert_eq!(fsm.snapshot().visual_headline, "疑似关联 · 案件甲");
+        for (path, replacement) in [
+            ("/confirmed/events/0/native_rule_name", json!("unrelated")),
+            ("/confirmed/parameters/0/value_basis", json!("guessed")),
+            ("/confirmed/parameters/0/slot_name", json!("area")),
+            (
+                "/ui_annotation/review_refs",
+                json!(["native:test:abcd:0", "native:test:abcd:1"]),
+            ),
+            ("/ui_annotation/native_association_verified", json!(false)),
+        ] {
+            let mut other = report.clone();
+            *other.pointer_mut(path).unwrap() = replacement;
+            fsm.apply_annotation(&other.to_string(), None, None, 0.0);
+            assert_eq!(fsm.snapshot().visual_headline, "疑似目击", "{path}");
+        }
+    }
+
+    #[test]
+    fn repeated_or_weaker_reports_do_not_duplicate_tags_or_restart_alerts() {
+        let mut fsm = PoliceDispatchFsm::default();
+        fsm.set_wanted_level(2);
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"threat","values":{"label":"危险"}},
+            {"target":"threat","values":{"label":"武装嫌犯"}}
+        ]}"#,
+            None,
+            None,
+            0.0,
+        );
+        let report = r#"{"effects":[
+            {"target":"threat","values":{"label":"武装嫌犯","weaponClass":"类别甲"}},
+            {"target":"majorEvent","values":{"kind":"officer_injured","label":"警员可能受伤"},
+             "qualifiers":{"certainty":"possible","evidence_source":"witness"}}
+        ]}"#;
+        fsm.apply_annotation(report, None, None, 0.0);
+        fsm.tick(4.0);
+        fsm.apply_annotation(report, None, None, 0.0);
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"threat","values":{"label":"武装嫌犯"}},
+            {"target":"threat","values":{"label":"可能携带武器","certainty":"suspected"}}
+        ]}"#,
+            None,
+            None,
+            0.0,
+        );
+        let state = fsm.snapshot();
+        assert_eq!(state.threat_tags, ["危险", "类别甲"]);
+        assert_eq!(state.major_event.title, "警员可能受伤");
+        assert_eq!(state.major_event.detail, "报警人报告");
+        fsm.tick(3.0);
+        assert!(!fsm.snapshot().major_event.visible);
+        fsm.apply_annotation(report, None, None, 0.0);
+        assert!(fsm.snapshot().major_event.visible);
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"majorEvent","operation":"clear"},
+            {"target":"threat","operation":"clear"}
+        ]}"#,
+            Some("Final"),
+            None,
+            2.0,
+        );
+        let state = fsm.snapshot();
+        assert!(!state.major_event.visible && !state.has_dispatch_facts());
+        assert!(state.caption_visible);
+    }
+
+    #[test]
+    fn orders_and_possible_facts_are_distinct_from_confirmed_reports() {
+        let mut fsm = PoliceDispatchFsm::default();
+        fsm.set_wanted_level(3);
+        fsm.apply_annotation(r#"{"effects":[
+            {"target":"deployment","values":{"unit":"增援","stage":"ordered"}},
+            {"target":"location","values":{"role":"incident_site","place":"北桥"},"qualifiers":{"certainty":"possible"}},
+            {"target":"majorEvent","values":{"kind":"officer_down"},"qualifiers":{"certainty":"possible"}},
+            {"target":"visual","values":{"state":"confirmed"},"qualifiers":{"certainty":"possible"}}
+        ]}"#,None,None,0.0);
+        let s = fsm.snapshot();
+        assert_eq!(s.deployments[0].stage_label, "已下令响应");
+        assert_eq!(s.major_event.title, "疑似警员倒地");
+        assert_eq!(s.location_text.as_deref(), Some("疑似案发地 北桥"));
+        assert_eq!(s.visual_headline, "疑似目击");
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"deployment","values":{"unit":"增援","stage":"dispatched"}},
+            {"target":"clear","operation":"clear","values":{"scope":"deployment.ordered"}}
+        ]}"#,
+            None,
+            None,
+            0.0,
+        );
+        let s = fsm.snapshot();
+        assert_eq!(s.deployments.len(), 1);
+        assert_eq!(s.deployments[0].stage_label, "已派遣");
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"clear","operation":"clear","values":{"scope":"all_police_hud"}},
+            {"target":"deployment","values":{"unit":"增援","stage":"ordered"}}
+        ]}"#,
+            Some("Final"),
+            None,
+            2.0,
+        );
+        let s = fsm.snapshot();
+        assert!(s.caption_visible && !s.has_dispatch_facts() && !s.major_event.visible);
+        fsm.apply_annotation(r#"{"clear":true}"#, Some("End"), None, 2.0);
+        assert_eq!(fsm.snapshot().caption_source, "End");
+    }
+
+    #[test]
+    fn native_wanted_levels_do_not_keep_an_empty_board_on_screen() {
         let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
             fact_expire_sec: 5.0,
             status_idle_timeout_sec: 3.0,
             ..Default::default()
         });
         assert!(!fsm.snapshot().visible);
-        for level in 1..=5 {
+        for level in 1..=6 {
             fsm.set_wanted_level(level);
             let s = fsm.snapshot();
-            assert!(s.visible && s.card_alpha > 0.0);
+            assert!(!s.visible && s.card_alpha == 0.0);
             assert_eq!(s.wanted_level, level);
             assert_eq!(s.visual_state, PoliceVisualState::None);
             assert!(!s.caption_visible);
@@ -1143,9 +1614,10 @@ mod tests {
         assert_eq!(s.visual_state, PoliceVisualState::None);
         assert_eq!(s.visual_age_sec, 0.0);
         assert!(s.mobility_text.is_some());
+        assert!(s.visible && s.card_alpha > 0.0);
         fsm.tick(2.0);
         let s = fsm.snapshot();
-        assert!(s.visible && s.card_alpha > 0.0);
+        assert!(!s.visible && s.card_alpha == 0.0);
         assert!(s.mobility_text.is_none() && s.deployments.is_empty());
         fsm.apply_annotation("{}", Some("Update"), None, 2.0);
         assert!(fsm.snapshot().deployments.is_empty());
@@ -1214,7 +1686,7 @@ mod tests {
         assert!(!fsm.snapshot().visible);
         fsm.set_wanted_level(1);
         let s = fsm.snapshot();
-        assert!(s.visible && !s.caption_visible && !s.major_event.visible);
+        assert!(!s.visible && !s.caption_visible && !s.major_event.visible);
         assert!(s.location_text.is_none());
     }
 
@@ -1395,6 +1867,66 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_destination_does_not_replace_a_sighting_or_turn_a_breached_roadblock_into_a_request()
+    {
+        let mut fsm = PoliceDispatchFsm::default();
+        fsm.set_wanted_level(4);
+        fsm.apply_annotation(r#"{"effects":[
+            {"target":"location","values":{"role":"passed_landmark","place":"海湾码头"}},
+            {"target":"deployment","values":{"unit":"路障","stage":"reported","label":"路障已被突破"}}
+        ]}"#,None,None,0.0);
+        fsm.tick(2.0);
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"location","values":{"role":"police_destination","place":"北桥"}},
+            {"target":"deployment","values":{"unit":"巡逻车","stage":"ordered"}}
+        ]}"#,
+            None,
+            None,
+            0.0,
+        );
+        let s = fsm.snapshot();
+        assert_eq!(s.location_text.as_deref(), Some("途经 海湾码头"));
+        assert_eq!(s.location_age_sec, 2.0);
+        assert_eq!(s.deployments[0].stage_label, "路障已被突破");
+        assert_eq!(s.deployments[0].age_sec, 2.0);
+        assert_eq!(s.deployments[1].age_sec, 0.0);
+        assert_eq!(s.deployments[1].direction.as_deref(), Some("北桥"));
+        fsm.apply_annotation(
+            r#"{"effects":[{"target":"deployment","values":{"unit":"路障","stage":"deploying"}}]}"#,
+            None,
+            None,
+            0.0,
+        );
+        assert_eq!(fsm.snapshot().deployments[0].stage_label, "部署中");
+    }
+
+    #[test]
+    fn localizes_location_roles_and_ignores_stale_sightings() {
+        let mut fsm = PoliceDispatchFsm::default();
+        fsm.set_wanted_level(3);
+        fsm.apply_annotation(
+            r#"{"effects":[
+            {"target":"location","values":{"role":"last_seen","place":"河畔","direction":"west"}}
+        ]}"#,
+            None,
+            None,
+            0.0,
+        );
+        assert_eq!(
+            fsm.snapshot().location_text.as_deref(),
+            Some("最后目击 河畔 · 向西")
+        );
+        fsm.apply_annotation(r#"{"effects":[
+            {"target":"location","values":{"role":"reported","place":"北岸"},"qualifiers":{"time_scope":"historical"}}
+        ]}"#,None,None,0.0);
+        assert_eq!(
+            fsm.snapshot().location_text.as_deref(),
+            Some("最后目击 河畔 · 向西")
+        );
+    }
+
+    #[test]
     fn live_dispatch_stages_have_localized_labels() {
         let mut fsm = PoliceDispatchFsm::default();
         fsm.set_wanted_level(3);
@@ -1411,7 +1943,7 @@ mod tests {
             0.0,
         );
         let s = fsm.snapshot();
-        assert_eq!(s.visual_headline, "正在追捕");
+        assert!(s.visual_headline.is_empty());
         assert_eq!(s.mobility_text.as_deref(), Some("游泳"));
         assert_eq!(s.deployments[0].stage_label, "即将抵达");
         assert_eq!(s.deployments[1].stage_label, "返回中");
@@ -1466,7 +1998,7 @@ mod tests {
             Some("Clear"), None, 2.0,
         );
         let s = fsm.snapshot();
-        assert!(s.visible && s.card_alpha > 0.0 && s.caption_visible);
+        assert!(s.visible && s.card_alpha == 0.0 && s.caption_visible);
         assert!(s.location_text.is_none() && s.tracker_text.is_none() && !s.major_event.visible);
         assert!(s.suspects.is_empty() && s.deployments.is_empty());
     }
@@ -1541,7 +2073,7 @@ mod tests {
         assert!((fsm.snapshot().deployments[0].remaining_sec - 15.0).abs() < 0.01);
 
         fsm.tick(31.0);
-        assert_eq!(fsm.snapshot().card_alpha, 1.0);
+        assert_eq!(fsm.snapshot().card_alpha, 0.0);
         assert!(fsm.snapshot().suspects.is_empty());
 
         // Wanted level 0 clears immediately

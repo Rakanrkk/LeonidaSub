@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod police_tests;
+#[cfg(test)]
+mod radio_tests;
 
 const VERIFIED_SKEL_HEAD_BONE_IDX: u32 = 218;
 
@@ -83,6 +85,46 @@ impl ProbeLogger {
             let _ = f.flush();
         }
     }
+
+    fn inspect_radio_subobject(&mut self, db: &SubtitleDatabase, ptr: usize) {
+        let mut buf = [0; 0x40];
+        if ptr <= 0x1_0000_0000 || !read_bytes(ptr, &mut buf) {
+            return;
+        }
+        self.hex_dump("slot.p2F8", ptr, &buf);
+        for (i, &word) in buf.as_chunks::<4>().0.iter().enumerate() {
+            let val = u32::from_le_bytes(word);
+            if val == 0 || val == u32::MAX {
+                continue;
+            }
+            let off = i * 4;
+            if let Some((kind, _, tr)) = db.music.lookup_any_u32(val) {
+                self.line(&format!(
+                    "[RADIO_CANDIDATE] music slot.p2F8+0x{off:02X}:{kind}=0x{val:08X} -> \"{}\" ({})",
+                    tr.title, tr.artists
+                ));
+            } else if let Some((kind, _, tr)) = db.radio.lookup_any_u32(val) {
+                self.line(&format!(
+                    "[RADIO_CANDIDATE] radio slot.p2F8+0x{off:02X}:{kind}=0x{val:08X} -> \"{}\"",
+                    tr.title
+                ));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RadioTrackKey {
+    station_idx: i32,
+    station: usize,
+    station_hash: u32,
+    tracklist: usize,
+    slot: usize,
+    slot_meta: usize,
+    duration_ms: u32,
+    stream: usize,
+    entry_hash: u32,
+    stream_id: u32,
 }
 
 pub struct LiveProbeEngine {
@@ -97,13 +139,7 @@ pub struct LiveProbeEngine {
     db_was_ready: bool,
 
     // M1 Radio / Lyrics state
-    last_station_idx: i32,
-    last_station_ptr: usize,
-    last_track_meta_ptr: usize,
-    last_slot_track_meta: usize,
-    last_slot0_ptr: usize,
-    last_slot_dur_ms: u32,
-    last_slot_stream_ptr: usize,
+    last_radio_track: Option<RadioTrackKey>,
     resolved_station_name: Option<String>,
     station_name_cache: FxHashMap<u32, String>,
     active_music: Option<(usize, String)>,
@@ -160,13 +196,7 @@ impl LiveProbeEngine {
             head_bone_probed: false,
             head_bone_idx: None,
             db_was_ready: false,
-            last_station_idx: -2,
-            last_station_ptr: 0,
-            last_track_meta_ptr: 0,
-            last_slot_track_meta: 0,
-            last_slot0_ptr: 0,
-            last_slot_dur_ms: 0,
-            last_slot_stream_ptr: 0,
+            last_radio_track: None,
             resolved_station_name: None,
             station_name_cache,
             active_music: None,
@@ -227,7 +257,7 @@ impl LiveProbeEngine {
         let player = natives::player_ped_id().unwrap_or(Entity::NONE);
         if !player.is_valid() {
             self.last_slow_poll = None;
-            self.last_station_idx = -2;
+            self.last_radio_track = None;
             self.active_music = None;
             self.active_radio = None;
             self.npc.clear();
@@ -244,15 +274,6 @@ impl LiveProbeEngine {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
             }
             return;
-        }
-
-        // Re-trigger station/track resolution immediately when the background DB loader finishes
-        if db.is_some() && !self.db_was_ready {
-            self.db_was_ready = true;
-            self.last_station_idx = -2;
-            self.last_station_ptr = 0;
-            self.last_slot0_ptr = 0;
-            self.last_slot_dur_ms = 0;
         }
 
         // 1. One-time real GTA VI head bone discovery
@@ -465,7 +486,6 @@ impl LiveProbeEngine {
         let mut active_slot_track_meta: usize = 0;
         let mut active_slot_stream: usize = 0;
         let mut track_meta_ptr: usize = 0;
-        let mut slot_ptrs = [0usize; 4];
 
         if let Some(mgr_slot) = self.anchors.g_radio_manager_slot {
             if let Some(mgr) = read_ptr(mgr_slot) {
@@ -526,9 +546,8 @@ impl LiveProbeEngine {
                         let mut best_score: i32 = -1;
                         let mut slot_diag: [(usize, u32, f64, f64, f64, usize); 4] =
                             [(0, 0, -1.0, 0.0, 0.0, 0); 4];
-                        for (i, slot) in slot_ptrs.iter_mut().enumerate() {
+                        for (i, diagnostic) in slot_diag.iter_mut().enumerate() {
                             let sp = read_ptr(station_ptr + 0x020 + i * 8).unwrap_or(0);
-                            *slot = sp;
                             if sp > 0x1_0000_0000 && is_readable(sp, 0x360) {
                                 let st_state = read_copy::<u32>(sp + 0x94).unwrap_or(0);
                                 let t80 = read_copy::<f64>(sp + 0x80).unwrap_or(0.0);
@@ -541,7 +560,7 @@ impl LiveProbeEngine {
                                     dur_legacy
                                 };
                                 let play_t = self.read_slot_play_time_sec(sp);
-                                slot_diag[i] =
+                                *diagnostic =
                                     (sp, st_state, play_t.unwrap_or(-1.0), dur, t80, stream318);
 
                                 // Exact active-slot identification: station+0x398 (play_b) equals the
@@ -579,10 +598,12 @@ impl LiveProbeEngine {
                             }
                         }
                         if (cfg.general.probe_mode || force_dump)
-                            && (st_idx != self.last_station_idx
-                                || station_ptr != self.last_station_ptr
-                                || active_slot_ptr != self.last_slot0_ptr
-                                || force_dump)
+                            && (force_dump
+                                || self.last_radio_track.is_none_or(|last| {
+                                    st_idx != last.station_idx
+                                        || station_ptr != last.station
+                                        || active_slot_ptr != last.slot
+                                }))
                             && db.is_some()
                         {
                             let mut s =
@@ -610,26 +631,38 @@ impl LiveProbeEngine {
         } else {
             0
         };
-        let stream_became_ready = self.active_music.is_none()
-            && self.active_radio.is_none()
-            && active_slot_stream > 0x1_0000_0000
-            && active_slot_stream != self.last_slot_stream_ptr;
-        let changed = st_idx != self.last_station_idx
-            || station_ptr != self.last_station_ptr
-            || track_meta_ptr != self.last_track_meta_ptr
-            || active_slot_track_meta != self.last_slot_track_meta
-            || active_slot_ptr != self.last_slot0_ptr
-            || cur_dur_ms != self.last_slot_dur_ms
-            || stream_became_ready;
-
-        if changed || (force_dump && station_ptr != 0) {
-            self.last_station_idx = st_idx;
-            self.last_station_ptr = station_ptr;
-            self.last_track_meta_ptr = track_meta_ptr;
-            self.last_slot_track_meta = active_slot_track_meta;
-            self.last_slot0_ptr = active_slot_ptr;
-            self.last_slot_dur_ms = cur_dur_ms;
-            self.last_slot_stream_ptr = active_slot_stream;
+        // Ring slots and wave players can survive a track change. Sample both IDs
+        // on every radio poll, even after a match based on duration.
+        let pointer_at = |base: usize, offset: usize| {
+            if base <= 0x1_0000_0000 {
+                return None;
+            }
+            read_ptr(base.checked_add(offset)?).filter(|&p| p > 0x1_0000_0000)
+        };
+        let entry = pointer_at(active_slot_ptr, 0x2F8);
+        let entry_hash = entry
+            .and_then(|p| read_copy::<u32>(p.checked_add(8)?))
+            .unwrap_or(0);
+        let stream_id_raw = pointer_at(active_slot_stream, 0x48)
+            .and_then(|p| pointer_at(p, 0xC0))
+            .and_then(|p| read_copy::<u32>(p.checked_add(4)?))
+            .unwrap_or(0);
+        let key = RadioTrackKey {
+            station_idx: st_idx,
+            station: station_ptr,
+            station_hash: st_native_hash,
+            tracklist: track_meta_ptr,
+            slot: active_slot_ptr,
+            slot_meta: active_slot_track_meta,
+            duration_ms: cur_dur_ms,
+            stream: active_slot_stream,
+            entry_hash,
+            stream_id: stream_id_raw,
+        };
+        let changed = self.last_radio_track != Some(key) || self.db_was_ready != db.is_some();
+        if changed {
+            self.last_radio_track = Some(key);
+            self.db_was_ready = db.is_some();
             self.active_music = None;
             self.active_radio = None;
             self.resolved_station_name = db.and_then(|d| {
@@ -642,112 +675,59 @@ impl LiveProbeEngine {
             });
 
             if station_ptr != 0 {
-                let dump_hex = cfg.general.probe_mode || force_dump;
                 let st_disp = self
                     .resolved_station_name
                     .clone()
                     .unwrap_or_else(|| fallback_label.clone());
-                let p2f8 = if active_slot_ptr != 0 {
-                    read_ptr(active_slot_ptr + 0x2F8).unwrap_or(0)
-                } else {
-                    0
-                };
-                let entry_hash = if p2f8 > 0x1_0000_0000 {
-                    read_copy::<u32>(p2f8 + 0x08).unwrap_or(0)
-                } else {
-                    0
-                };
-                // Active stream ID from audStreamingWavePlayer (stream318 -> +0x48 -> +0xC0 -> +0x04)
-                let stream_id_raw = if active_slot_stream > 0x1_0000_0000 {
-                    read_ptr(active_slot_stream + 0x48)
-                        .filter(|&p| p > 0x1_0000_0000)
-                        .and_then(|p48| read_ptr(p48 + 0xC0))
-                        .filter(|&p| p > 0x1_0000_0000)
-                        .and_then(|pc0| read_copy::<u32>(pc0 + 0x04))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-
                 if let Some(db) = db {
-                    // 1. Primary deterministic O(1) lookup: *(u32*)(*(usize*)(active_slot + 0x2F8) + 0x08)
-                    if entry_hash != 0 && entry_hash != 0xFFFF_FFFF {
-                        if let Some((kind, idx, tr)) = db.music.lookup_any_u32(entry_hash) {
-                            let dur_ok = slot_duration <= 1.0
-                                || (slot_duration as f32 - tr.duration_sec).abs() <= 6.0;
-                            if dur_ok {
-                                let src = format!("p2F8+0x08:{kind}=0x{entry_hash:08X}");
+                    let masked = if stream_id_raw != u32::MAX && stream_id_raw > 0x1FFF_FFFF {
+                        stream_id_raw & 0x1FFF_FFFF
+                    } else {
+                        0
+                    };
+                    for (hash, field) in [
+                        (entry_hash, "p2F8+0x08"),
+                        (stream_id_raw, "stream.pC0+0x04"),
+                        (masked, "stream.pC0+0x04"),
+                    ] {
+                        if hash == 0 || hash == u32::MAX {
+                            continue;
+                        }
+                        if let Some((kind, idx, tr)) = db.music.lookup_any_u32(hash) {
+                            if slot_duration <= 1.0
+                                || (slot_duration as f32 - tr.duration_sec).abs() <= 6.0
+                            {
+                                let src = format!("{field}:{kind}=0x{hash:08X}");
                                 self.logger.line(&format!(
                                     "[M1_MUSIC_HIT] st=\"{st_disp}\" pos={slot_play_pos:.2}s/{slot_duration:.3}s {src} -> \"{}\" ({})",
                                     tr.title, tr.artists
                                 ));
                                 self.active_music = Some((idx, src));
-                            }
-                        }
-                        if self.active_music.is_none() {
-                            if let Some((kind, idx, tr)) = db.radio.lookup_any_u32(entry_hash) {
-                                let src = format!("p2F8+0x08:{kind}=0x{entry_hash:08X}");
-                                if tr.is_station_specific && st_native_hash != 0 {
-                                    self.station_name_cache
-                                        .entry(st_native_hash)
-                                        .or_insert_with(|| tr.station_name.clone());
-                                    self.resolved_station_name = Some(tr.station_name.clone());
-                                }
-                                self.logger.line(&format!(
-                                    "[M1_RADIO_HIT] st=\"{st_disp}\" pos={slot_play_pos:.2}s/{slot_duration:.3}s {src} -> \"{}\"",
-                                    tr.title
-                                ));
-                                self.active_radio = Some((idx, src));
-                            }
-                        }
-                    }
-                    // 2. Streaming Wave/Stream ID O(1) lookup: stream318 -> +0x48 -> +0xC0 -> +0x04 (32-bit & 29-bit)
-                    if self.active_music.is_none()
-                        && self.active_radio.is_none()
-                        && stream_id_raw != 0
-                        && stream_id_raw != 0xFFFF_FFFF
-                    {
-                        for cand in [stream_id_raw, stream_id_raw & 0x1FFF_FFFF] {
-                            if cand == 0 {
-                                continue;
-                            }
-                            if let Some((kind, idx, tr)) = db.music.lookup_any_u32(cand) {
-                                let dur_ok = slot_duration <= 1.0
-                                    || (slot_duration as f32 - tr.duration_sec).abs() <= 6.0;
-                                if dur_ok {
-                                    let src = format!("stream.pC0+0x04:{kind}=0x{cand:08X}");
-                                    self.logger.line(&format!(
-                                        "[M1_MUSIC_HIT] st=\"{st_disp}\" pos={slot_play_pos:.2}s/{slot_duration:.3}s {src} -> \"{}\" ({})",
-                                        tr.title, tr.artists
-                                    ));
-                                    self.active_music = Some((idx, src));
-                                    break;
-                                }
-                            }
-                            if let Some((kind, idx, tr)) = db.radio.lookup_any_u32(cand) {
-                                let src = format!("stream.pC0+0x04:{kind}=0x{cand:08X}");
-                                if tr.is_station_specific && st_native_hash != 0 {
-                                    self.station_name_cache
-                                        .entry(st_native_hash)
-                                        .or_insert_with(|| tr.station_name.clone());
-                                    self.resolved_station_name = Some(tr.station_name.clone());
-                                }
-                                self.logger.line(&format!(
-                                    "[M1_RADIO_HIT] st=\"{st_disp}\" pos={slot_play_pos:.2}s/{slot_duration:.3}s {src} -> \"{}\"",
-                                    tr.title
-                                ));
-                                self.active_radio = Some((idx, src));
                                 break;
                             }
                         }
+                        if let Some((kind, idx, tr)) = db.radio.lookup_any_u32(hash) {
+                            let src = format!("{field}:{kind}=0x{hash:08X}");
+                            if tr.is_station_specific && st_native_hash != 0 {
+                                self.station_name_cache
+                                    .entry(st_native_hash)
+                                    .or_insert_with(|| tr.station_name.clone());
+                                self.resolved_station_name = Some(tr.station_name.clone());
+                            }
+                            self.logger.line(&format!(
+                                "[M1_RADIO_HIT] st=\"{st_disp}\" pos={slot_play_pos:.2}s/{slot_duration:.3}s {src} -> \"{}\"",
+                                tr.title
+                            ));
+                            self.active_radio = Some((idx, src));
+                            break;
+                        }
                     }
-                    // 3. Unique duration fallback (794/798 music tracks exact-ms; unique >=25s radio shows/news/ads)
                     if self.active_music.is_none()
                         && self.active_radio.is_none()
                         && slot_duration > 10.0
                         && slot_duration < 3600.0
                     {
-                        let dur_ms = (slot_duration * 1000.0).round() as u32;
+                        let dur_ms = cur_dur_ms;
                         if let Some((idx, tr)) = db.music.get_by_unique_duration_ms(dur_ms) {
                             let src = format!("slot+0x350:dur_ms={dur_ms}");
                             self.logger.line(&format!(
@@ -772,24 +752,29 @@ impl LiveProbeEngine {
                             self.active_radio = Some((idx, src));
                         }
                     }
-                    // Optional detailed diagnostics only when user enables probe_mode or presses Pause
-                    if dump_hex {
-                        self.logger.line(&format!(
-                            "[RADIO] idx={st_idx} name=\"{st_disp}\" hash=0x{st_native_hash:08X} st=0x{station_ptr:X} activeSlot=0x{active_slot_ptr:X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8=0x{p2f8:X}(h=0x{entry_hash:08X}) stream318=0x{active_slot_stream:X}(sid=0x{stream_id_raw:08X})"
-                        ));
-                        if p2f8 > 0x1_0000_0000 {
-                            self.inspect_radio_subobject(db, "slot.p2F8", p2f8, 0x40, true);
-                        }
-                    } else if self.active_music.is_none() && self.active_radio.is_none() {
-                        self.logger.line(&format!(
-                            "[RADIO] idx={st_idx} name=\"{st_disp}\" hash=0x{st_native_hash:08X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8_h=0x{entry_hash:08X} sid=0x{stream_id_raw:08X} (unmatched)"
-                        ));
-                    }
                 }
             }
         }
 
-        let st_log_label = self.resolved_station_name.clone().unwrap_or(fallback_label);
+        let st_log_label = self
+            .resolved_station_name
+            .as_deref()
+            .unwrap_or(&fallback_label);
+        if let Some(db) = db.filter(|_| station_ptr != 0 && (changed || force_dump)) {
+            if cfg.general.probe_mode || force_dump {
+                let p2f8 = entry.unwrap_or(0);
+                self.logger.line(&format!(
+                    "[RADIO] idx={st_idx} name=\"{st_log_label}\" hash=0x{st_native_hash:08X} st=0x{station_ptr:X} activeSlot=0x{active_slot_ptr:X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8=0x{p2f8:X}(h=0x{entry_hash:08X}) stream318=0x{active_slot_stream:X}(sid=0x{stream_id_raw:08X})"
+                ));
+                if let Some(ptr) = entry {
+                    self.logger.inspect_radio_subobject(db, ptr);
+                }
+            } else if self.active_music.is_none() && self.active_radio.is_none() {
+                self.logger.line(&format!(
+                    "[RADIO] idx={st_idx} name=\"{st_log_label}\" hash=0x{st_native_hash:08X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8_h=0x{entry_hash:08X} sid=0x{stream_id_raw:08X} (unmatched)"
+                ));
+            }
+        }
         let ui_station_name = self.resolved_station_name.as_deref().unwrap_or("");
 
         let pos_sec = if (0.0..7200.0).contains(&slot_play_pos) {
@@ -840,49 +825,6 @@ impl LiveProbeEngine {
         }
 
         format!("Radio:{st_log_label} t={pos_sec:.1}s")
-    }
-
-    fn inspect_radio_subobject(
-        &mut self,
-        db: &SubtitleDatabase,
-        label: &str,
-        ptr: usize,
-        size: usize,
-        dump_hex: bool,
-    ) {
-        if ptr < 0x1_0000_0000 || !is_readable(ptr, size) {
-            return;
-        }
-        let mut buf = vec![0u8; size];
-        if !read_bytes(ptr, &mut buf) {
-            return;
-        }
-        if dump_hex {
-            self.logger.hex_dump(label, ptr, &buf);
-        }
-        for off in (0..buf.len().saturating_sub(3)).step_by(4) {
-            let val = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
-            if val == 0 || val == 0xFFFF_FFFF {
-                continue;
-            }
-            if let Some((kind, idx, tr)) = db.music.lookup_any_u32(val) {
-                let src = format!("{label}+0x{off:02X}:{kind}=0x{val:08X}");
-                self.logger.line(&format!(
-                    "[M1_MUSIC_HIT!!] {src} -> \"{}\" ({})",
-                    tr.title, tr.artists
-                ));
-                if self.active_music.is_none() {
-                    self.active_music = Some((idx, src));
-                }
-            } else if let Some((kind, idx, tr)) = db.radio.lookup_any_u32(val) {
-                let src = format!("{label}+0x{off:02X}:{kind}=0x{val:08X}");
-                self.logger
-                    .line(&format!("[M1_RADIO_HIT!!] {src} -> \"{}\"", tr.title));
-                if self.active_radio.is_none() {
-                    self.active_radio = Some((idx, src));
-                }
-            }
-        }
     }
 }
 
@@ -959,7 +901,7 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         visible: true,
         wanted_level: 2,
         visual_state: PoliceVisualState::VisualConfirmed,
-        visual_headline: "目视追捕".to_string(),
+        visual_headline: "确认目击".to_string(),
         visual_age_sec: 2.0,
         mobility_text: Some("向北步行".to_string()),
         location_text: Some("罪恶海滩 · 海洋大道".to_string()),
@@ -982,7 +924,8 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
             unit_label: "巡逻车".to_string(),
             stage_label: "正在接近".to_string(),
             direction: Some("北侧".to_string()),
-            remaining_sec: 18.0,
+            age_sec: 3.0,
+            remaining_sec: 17.0,
             is_urgent: false,
         }],
         major_event: MajorEventBanner {

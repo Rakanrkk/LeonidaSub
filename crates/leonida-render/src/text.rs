@@ -21,10 +21,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 /// Helper to create a solid color brush from an `ID2D1DeviceContext`.
 #[inline]
-pub fn solid_brush(
-    ctx: &ID2D1DeviceContext,
-    color: D2D1_COLOR_F,
-) -> Result<ID2D1SolidColorBrush> {
+pub fn solid_brush(ctx: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush> {
     let rt: ID2D1RenderTarget = ctx.cast()?;
     let brush = unsafe { rt.CreateSolidColorBrush(&color, None) }?;
     Ok(brush)
@@ -115,6 +112,7 @@ impl TextEngine {
         &self.english_family
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_format(
         &self,
         family: &str,
@@ -211,62 +209,18 @@ impl TextEngine {
         outline_radius: f32,
         shadow_offset_y: f32,
     ) -> Result<()> {
-        let fg_brush = solid_brush(ctx, fg_color)?;
-        let outline_brush = solid_brush(ctx, outline_color)?;
-
-        // Subtle drop shadow slightly below for GTA VI native subtitle depth
-        if shadow_offset_y > 0.0 {
-            let mut shadow_col = outline_color;
-            shadow_col.a *= 0.55;
-            let shadow_brush = solid_brush(ctx, shadow_col)?;
-            unsafe {
-                ctx.DrawTextLayout(
-                    D2D_POINT_2F {
-                        x,
-                        y: y + shadow_offset_y,
-                    },
-                    layout,
-                    &shadow_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                );
-            }
-        }
-
-        // 8-direction soft outline ring
-        if outline_radius > 0.0 {
-            let r = outline_radius;
-            let d = r * std::f32::consts::FRAC_1_SQRT_2;
-            let offsets = [
-                (-r, 0.0),
-                (r, 0.0),
-                (0.0, -r),
-                (0.0, r),
-                (-d, -d),
-                (d, -d),
-                (-d, d),
-                (d, d),
-            ];
-            for (ox, oy) in offsets {
-                unsafe {
-                    ctx.DrawTextLayout(
-                        D2D_POINT_2F { x: x + ox, y: y + oy },
-                        layout,
-                        &outline_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    );
-                }
-            }
-        }
-
-        unsafe {
-            ctx.DrawTextLayout(
-                D2D_POINT_2F { x, y },
-                layout,
-                &fg_brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            );
-        }
-        Ok(())
+        self.draw_outlined_layout_with_prefix_tint(
+            ctx,
+            layout,
+            x,
+            y,
+            fg_color,
+            fg_color,
+            0,
+            outline_color,
+            outline_radius,
+            shadow_offset_y,
+        )
     }
 
     /// Same as `draw_outlined_layout`, but applies `prefix_color` strictly to the top foreground
@@ -321,7 +275,10 @@ impl TextEngine {
             for (ox, oy) in offsets {
                 unsafe {
                     ctx.DrawTextLayout(
-                        D2D_POINT_2F { x: x + ox, y: y + oy },
+                        D2D_POINT_2F {
+                            x: x + ox,
+                            y: y + oy,
+                        },
                         layout,
                         &outline_brush,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -408,7 +365,10 @@ pub fn has_cjk(text: &str) -> bool {
 
 /// Helper to create the standard dark outline color (`#141418`) in the active HDR/SDR space.
 #[inline]
-pub fn outline_color(display: &DisplayColorInfo, alpha: f32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+pub fn outline_color(
+    display: &DisplayColorInfo,
+    alpha: f32,
+) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
     display.hex(0x141418, alpha)
 }
 
@@ -442,15 +402,14 @@ fn load_custom_font_file(
     let font_file = unsafe { factory5.CreateFontFileReference(PCWSTR(path_h.as_ptr()), None) }
         .context("CreateFontFileReference failed")?;
 
-    let builder = unsafe { factory5.CreateFontSetBuilder() }
-        .context("CreateFontSetBuilder failed")?;
+    let builder =
+        unsafe { factory5.CreateFontSetBuilder() }.context("CreateFontSetBuilder failed")?;
     unsafe { builder.AddFontFile(&font_file) }.context("AddFontFile failed")?;
 
     let font_set = unsafe { builder.CreateFontSet() }.context("CreateFontSet failed")?;
-    let collection1: IDWriteFontCollection1 = unsafe {
-        factory5.CreateFontCollectionFromFontSet(&font_set)
-    }
-    .context("CreateFontCollectionFromFontSet failed")?;
+    let collection1: IDWriteFontCollection1 =
+        unsafe { factory5.CreateFontCollectionFromFontSet(&font_set) }
+            .context("CreateFontCollectionFromFontSet failed")?;
 
     let family_name = extract_first_family_name(&collection1);
     let collection: IDWriteFontCollection = collection1.cast()?;
@@ -468,4 +427,24 @@ fn extract_first_family_name(coll: &IDWriteFontCollection1) -> Option<String> {
     let mut buf = vec![0u16; (len + 1) as usize];
     unsafe { names.GetString(0, &mut buf) }.ok()?;
     Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+pub(crate) fn with_scale(
+    ctx: &ID2D1DeviceContext,
+    scale: f32,
+    draw: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use windows::Foundation::Numerics::Matrix3x2;
+    let mut old = Matrix3x2::identity();
+    unsafe {
+        ctx.GetTransform(&mut old);
+        ctx.SetTransform(&Matrix3x2 {
+            M11: scale,
+            M22: scale,
+            ..Matrix3x2::identity()
+        });
+    }
+    let result = draw();
+    unsafe { ctx.SetTransform(&old) };
+    result
 }

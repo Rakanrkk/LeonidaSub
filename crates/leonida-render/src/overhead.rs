@@ -219,8 +219,10 @@ pub fn solve_overhead_layout(
 
     for idx in order {
         let item = &inputs[idx];
-        let x = (item.anchor_x - item.width * 0.5)
-            .clamp(safe_margin_x, (screen_w - safe_margin_x - item.width).max(safe_margin_x));
+        let x = (item.anchor_x - item.width * 0.5).clamp(
+            safe_margin_x,
+            (screen_w - safe_margin_x - item.width).max(safe_margin_x),
+        );
         let mut y = (item.anchor_y - item.height)
             .clamp(safe_top, (safe_bottom - item.height).max(safe_top));
 
@@ -333,7 +335,8 @@ pub fn draw_overhead_captions(
             true,
             true, // Use runtime-loaded GTA VI native font if configured
         )?;
-        let primary_layout = text.create_layout(primary_str, &primary_fmt, max_box_w, font_px * 3.0)?;
+        let primary_layout =
+            text.create_layout(primary_str, &primary_fmt, max_box_w, font_px * 3.0)?;
         let (pw, ph) = TextEngine::measure_layout(&primary_layout);
 
         let (secondary_layout, sw, sh) = if let Some(sec) = secondary_str {
@@ -549,14 +552,14 @@ mod tests {
         };
 
         // Halfway through fade-in (50ms / 100ms = 0.5)
-        anim.step(&[cap.clone()], &cfg, 0.05);
+        anim.step(std::slice::from_ref(&cap), &cfg, 0.05);
         assert!(anim.is_animating());
         let resolved = anim.resolved_captions();
         assert_eq!(resolved.len(), 1);
         assert!((resolved[0].alpha - 0.5).abs() < 1e-4);
 
         // Complete fade-in
-        anim.step(&[cap.clone()], &cfg, 0.06);
+        anim.step(std::slice::from_ref(&cap), &cfg, 0.06);
         let resolved = anim.resolved_captions();
         assert!((resolved[0].alpha - 1.0).abs() < 1e-4);
         assert!(!anim.is_animating());

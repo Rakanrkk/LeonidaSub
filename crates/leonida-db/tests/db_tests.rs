@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn temp_db_root(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("leonida_db_test_{tag}_{nanos}"));
     fs::create_dir_all(&p).unwrap();
     p
@@ -38,8 +41,12 @@ fn synthetic_multilang_and_all_key_lookups() {
              INSERT INTO subtitle_cue VALUES ('019de834', 10.0, 14.0, 'Line 3', '第三句', NULL);",
         )
         .unwrap();
-        // Also add zh-Hant to test discovery
-        fs::write(root.join("music/subtitles.zh-Hant.sqlite"), b"").unwrap();
+        drop(s);
+        fs::copy(
+            root.join("music/subtitles.zh-Hans.sqlite"),
+            root.join("music/subtitles.zh-Hant.sqlite"),
+        )
+        .unwrap();
     }
 
     // Radio
@@ -92,8 +99,20 @@ fn synthetic_multilang_and_all_key_lookups() {
     // Music lookups + lyrics panel
     let (m_idx, _) = db.music.get_by_game_recording_hash(0x019de834).unwrap();
     assert_eq!(db.music.get_by_sound_hash(0x4ecc4f4e).unwrap().0, m_idx);
-    assert_eq!(db.music.get_by_bank_stream("304ac3000", 0x004229c6).unwrap().0, m_idx);
-    assert_eq!(db.music.get_by_container_wave(0x11223344, 0x55667788).unwrap().0, m_idx);
+    assert_eq!(
+        db.music
+            .get_by_bank_stream("304ac3000", 0x004229c6)
+            .unwrap()
+            .0,
+        m_idx
+    );
+    assert_eq!(
+        db.music
+            .get_by_container_wave(0x11223344, 0x55667788)
+            .unwrap()
+            .0,
+        m_idx
+    );
     assert_eq!(db.music.get_by_track_id("019de834").unwrap().0, m_idx);
 
     let panel = db.music.build_lyrics_panel(m_idx, "Vice FM", 7.0, 2);
@@ -104,20 +123,38 @@ fn synthetic_multilang_and_all_key_lookups() {
     assert!((active_line.progress - 0.5).abs() < 0.01);
 
     // Radio lookups
-    let (r_idx, _) = db.radio.get_by_bank_stream("1d154d000", 0x18c39e4a).unwrap();
+    let (r_idx, _) = db
+        .radio
+        .get_by_bank_stream("1d154d000", 0x18c39e4a)
+        .unwrap();
     assert_eq!(db.radio.get_by_audio_id("audio_radio_1").unwrap().0, r_idx);
     assert_eq!(db.radio.get_by_wave_hash(0xaabbccdd).unwrap().0, r_idx);
     assert_eq!(db.radio.get_by_wave_name("RADIO_DK_01").unwrap().0, r_idx);
     assert_eq!(db.radio.get_by_trackid(10001).unwrap().0, r_idx);
-    assert_eq!(db.radio.lookup_cue_at(r_idx, 3.0).unwrap().translated, "欢迎回来！");
+    assert_eq!(
+        db.radio.lookup_cue_at(r_idx, 3.0).unwrap().translated,
+        "欢迎回来！"
+    );
     assert!(db.radio.lookup_cue_at(r_idx, 6.0).is_none());
 
     // NPC lookups
     let (n_idx, n_track) = db.npc.get_by_bank_stream("306966000", 0x008ad557).unwrap();
     assert_eq!(db.npc.get_by_container_hash(0x12345678).unwrap().0, n_idx);
     assert_eq!(db.npc.get_by_context_hash(0xedf87aed).unwrap().0, n_idx);
-    assert_eq!(db.npc.get_by_voice_context(0xdeadc0de, 0xedf87aed).unwrap().0, n_idx);
-    assert_eq!(db.npc.get_by_original_name("crime_scene_hamlet_riff_low_02").unwrap().0, n_idx);
+    assert_eq!(
+        db.npc
+            .get_by_voice_context(0xdeadc0de, 0xedf87aed)
+            .unwrap()
+            .0,
+        n_idx
+    );
+    assert_eq!(
+        db.npc
+            .get_by_original_name("crime_scene_hamlet_riff_low_02")
+            .unwrap()
+            .0,
+        n_idx
+    );
     assert_eq!(db.npc.get_by_audio_id("audio_npc_1").unwrap().0, n_idx);
     assert_eq!(db.npc.track_cues(n_track)[0].translated, "小心！");
 
@@ -178,9 +215,18 @@ fn radio_station_resolve_npc_cue_at_and_police_metadata() {
     }
 
     let db = SubtitleDatabase::open(&root, "zh-Hans").unwrap();
-    assert_eq!(db.radio.resolve_station_name_by_bank_hash(0x06600681), Some("Afrobank FM"));
-    assert_eq!(db.radio.resolve_station_name_by_bank_hash(0xE78E777C), Some("Afrobank FM"));
-    assert_eq!(db.radio.resolve_station_name_by_wave_hash(0xDEADBEEF), Some("Afrobank FM"));
+    assert_eq!(
+        db.radio.resolve_station_name_by_bank_hash(0x06600681),
+        Some("Afrobank FM")
+    );
+    assert_eq!(
+        db.radio.resolve_station_name_by_bank_hash(0xE78E777C),
+        Some("Afrobank FM")
+    );
+    assert_eq!(
+        db.radio.resolve_station_name_by_wave_hash(0xDEADBEEF),
+        Some("Afrobank FM")
+    );
 
     let (_, npc_track) = db.npc.get_by_audio_id("npc_multi").unwrap();
     assert_eq!(db.npc.cue_at(npc_track, 1.0).unwrap().translated, "第一句");
@@ -190,16 +236,114 @@ fn radio_station_resolve_npc_cue_at_and_police_metadata() {
     assert!(db.police.loaded);
     let (kind, pol_track) = db.police.lookup_any_u32(0x0BADF00D).unwrap();
     assert_eq!(kind, "wave_hash");
-    assert_eq!(pol_track.ui_annotation.as_deref(), Some("{\"location\":\"Downtown\"}"));
+    assert_eq!(
+        pol_track.ui_annotation.as_deref(),
+        Some("{\"location\":\"Downtown\"}")
+    );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn partial_translations_ignore_unusable_files_and_fall_back_per_channel() {
+    let root = temp_db_root("fallback");
+    for channel in ["music", "police", "npc", "radio"] {
+        fs::create_dir(root.join(channel)).unwrap();
+    }
+    let music = root.join("music");
+    let police = root.join("police");
+    fs::write(root.join("npc/subtitles.zh.sqlite"), []).unwrap();
+    fs::write(root.join("radio/subtitles.en.sqlite"), b"not a database").unwrap();
+    Connection::open(music.join("subtitles.it.sqlite")).unwrap().execute_batch(
+        "CREATE TABLE subtitle_cue (audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);"
+    ).unwrap();
+    Connection::open(music.join("subtitles.fr.sqlite")).unwrap().execute_batch(
+        "CREATE TABLE subtitle_cue (audio_id TEXT); INSERT INTO subtitle_cue VALUES ('partial');"
+    ).unwrap();
+    Connection::open(police.join("unified.subtitles.zh-Hant.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE subtitle_cue (audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
+         INSERT INTO subtitle_cue VALUES ('missing-source-index',0,1,'partial','',NULL);",
+        )
+        .unwrap();
+    Connection::open(music.join("tracks.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE tracks (n INTEGER,id TEXT,title TEXT,duration REAL,info TEXT);
+         INSERT INTO tracks VALUES (1,'t1','sample',10,'{}');",
+        )
+        .unwrap();
+    for (lang, line) in [("de", "Andere"), ("zh-Hans", "测试"), ("zh-Hant", "測試")] {
+        let db = Connection::open(music.join(format!("subtitles.{lang}.sqlite"))).unwrap();
+        db.execute_batch("CREATE TABLE subtitle_cue (audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);").unwrap();
+        db.execute(
+            "INSERT INTO subtitle_cue VALUES ('t1',0,5,'test',?1,NULL)",
+            [line],
+        )
+        .unwrap();
+    }
+    Connection::open(police.join("unified.subtitles.zh-Hans.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+         INSERT INTO subtitle_sources VALUES ('audio_22222222_00000333');
+         CREATE TABLE subtitle_cue (audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+         INSERT INTO subtitle_cue VALUES ('audio_22222222_00000333',0,2,'test','警频',NULL);",
+        )
+        .unwrap();
+    assert_eq!(discover_languages(&root), ["de", "zh-Hans", "zh-Hant"]);
+    {
+        let db = SubtitleDatabase::open(&root, "zh-Hant").unwrap();
+        assert_eq!(db.stats.active_language, "zh-Hant");
+        assert_eq!(db.stats.channel_languages["music"], "zh-Hant");
+        assert_eq!(db.stats.channel_languages["police"], "zh-Hans");
+        assert_eq!(
+            db.music.build_lyrics_panel(0, "radio", 1.0, 3).lines[0].translated,
+            "測試"
+        );
+        assert_eq!(
+            db.police.resolve_dispatch(0x333, None).unwrap().cues[0].translated,
+            "警频"
+        );
+        assert_eq!(
+            SubtitleDatabase::open(&root, "missing")
+                .unwrap()
+                .stats
+                .active_language,
+            "zh-Hans"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn modern_tracks_without_valid_translations_never_use_the_legacy_scan() {
+    let dir = temp_db_root("incomplete");
+    Connection::open(dir.join("unified.tracks.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE reference_sources(n INTEGER PRIMARY KEY, canonical_source_id TEXT);
+         CREATE TABLE tracks (n INTEGER,id TEXT,title TEXT,duration REAL,info TEXT);
+         INSERT INTO tracks VALUES (1,'legacy','never read',1,'{}');",
+        )
+        .unwrap();
+    for data in [&b""[..], b"invalid"] {
+        fs::write(dir.join("unified.subtitles.zh-Hans.sqlite"), data).unwrap();
+        let index = leonida_db::PoliceIndex::load(&dir, "zh-Hans").unwrap();
+        assert!(!index.loaded);
+        assert!(index.tracks.is_empty());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
     let root = temp_db_root("dispatch");
     let sources = Connection::open(root.join("unified.subtitles.zh-Hans.sqlite")).unwrap();
-    sources.execute_batch("
+    sources
+        .execute_batch(
+            "
         CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
         CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
         INSERT INTO subtitle_cue VALUES
@@ -213,21 +357,32 @@ fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
             ('audio_77777777_00000050_s00011',0,1,'seven','',null);
         INSERT INTO subtitle_sources SELECT audio_id FROM subtitle_cue;
         INSERT INTO subtitle_sources VALUES ('audio_88888888_00000060');
-    ").unwrap();
+    ",
+        )
+        .unwrap();
     drop(sources);
     let meta = Connection::open(root.join("police-metadata.sqlite")).unwrap();
-    meta.execute_batch(r#"
+    meta.execute_batch(
+        r#"
         CREATE TABLE audio_metadata(asset_id TEXT PRIMARY KEY, metadata_json TEXT);
         INSERT INTO audio_metadata VALUES
             ('audio_22222222_00000010','{ "category": "dispatch_central" }'),
             ('audio_66666666_00000040','{"notes":"DispatchEvent"}');
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     drop(meta);
     let police = leonida_db::PoliceIndex::load(&root, "zh-Hans").unwrap();
     assert_eq!(police.track_count(), 9);
     assert!(police.resolve_u32(0x10).is_none());
-    for (wave, ms) in [(0x11111111, None), (0x10, None), (0x10, Some(3001)),
-                       (0x20, None), (0x30, Some(2000)), (0x60, None)] {
+    for (wave, ms) in [
+        (0x11111111, None),
+        (0x10, None),
+        (0x10, Some(3001)),
+        (0x20, None),
+        (0x30, Some(2000)),
+        (0x60, None),
+    ] {
         assert!(police.resolve_dispatch(wave, ms).is_none());
     }
     let first = police.resolve_dispatch(0x10, Some(3000)).unwrap();
@@ -245,9 +400,101 @@ fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
 }
 
 #[test]
+fn real_dispatch_facts_follow_verified_rules_across_recordings() {
+    let Some(dir) = std::env::var_os("LEONIDASUB_TEST_DB_DIR") else {
+        return;
+    };
+    let path = Path::new(&dir).join("police/police-metadata.sqlite");
+    if !path.is_file() {
+        return;
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut stmt = db
+        .prepare("SELECT metadata_json FROM audio_metadata")
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    let (mut incident, mut multiple, mut specific, mut ordered) = (false, false, false, false);
+    while let Some(row) = rows.next().unwrap() {
+        let raw = row.get_ref(0).unwrap().as_str().unwrap();
+        let data: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let ui = &data["ui_annotation"];
+        if data["metadata_status"] != "verified_event"
+            || ui["ui_relevance"] != "update"
+            || ui["native_association_verified"] != true
+            || ui["review_status"] != "accepted"
+        {
+            continue;
+        }
+        let mut fsm = leonida_db::PoliceDispatchFsm::default();
+        fsm.set_wanted_level(2);
+        fsm.apply_annotation(raw, None, None, 0.0);
+        let state = fsm.snapshot();
+        let rule = &data["confirmed"]["events"][0]["native_rule_name"];
+        let effects = if ui["application_scope"] == "composed_only" {
+            &ui["contextual_effects"]
+        } else {
+            &ui["effects"]
+        };
+        for effect in effects.as_array().into_iter().flatten() {
+            let values = &effect["values"];
+            if !ordered
+                && effect["target"] == "deployment"
+                && values["stage"] == "ordered"
+                && values["label"].is_null()
+            {
+                assert!(state
+                    .deployments
+                    .iter()
+                    .any(|unit| unit.stage_label == "已下令响应"));
+                ordered = true;
+            }
+            if !multiple
+                && rule == "dispatch: multiple officers down"
+                && values["kind"] == "officer_down"
+            {
+                assert!(state.major_event.visible);
+                assert_eq!(state.major_event.title, "多名警员倒地");
+                multiple = true;
+            }
+            if !specific && effect["target"] == "threat" && values["label"] == "武装嫌犯" {
+                if let Some(class) = values["weaponClass"].as_str() {
+                    assert!(state.threat_tags.iter().any(|tag| tag == class));
+                    assert!(!state.threat_tags.iter().any(|tag| tag == "武装嫌犯"));
+                    specific = true;
+                }
+            }
+            if !incident
+                && rule == "dispatch: receiving new reports - could be our suspect"
+                && values["state"] == "suspected"
+            {
+                if let Some(crime) = data["confirmed"]["parameters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|param| {
+                        param["slot_name"] == "a crime"
+                            && param["value_basis"] == "verified_original_grammar_expansion"
+                    })
+                    .and_then(|param| param["value_zh"].as_str())
+                {
+                    assert_eq!(state.visual_headline, format!("疑似关联 · {crime}"));
+                    incident = true;
+                }
+            }
+        }
+        if incident && multiple && specific && ordered {
+            return;
+        }
+    }
+    panic!("Missing dispatch fixtures: incident={incident}, multiple={multiple}, specific={specific}, ordered={ordered}");
+}
+
+#[test]
 fn real_gamesub_db_benchmark_and_coverage() {
     let Ok(real_env) = std::env::var("LEONIDASUB_TEST_DB_DIR") else {
-        eprintln!("Skipping real_gamesub_db_benchmark_and_coverage: set LEONIDASUB_TEST_DB_DIR to run");
+        eprintln!(
+            "Skipping real_gamesub_db_benchmark_and_coverage: set LEONIDASUB_TEST_DB_DIR to run"
+        );
         return;
     };
     let real_path = Path::new(&real_env);
@@ -288,7 +535,10 @@ fn real_gamesub_db_benchmark_and_coverage() {
             assert_eq!(track.id, id);
             assert!(track.is_dispatch());
         }
-        let (kind, tr) = db.police.resolve_u32(0x0001_94E5).expect("real police wave lookup");
+        let (kind, tr) = db
+            .police
+            .resolve_u32(0x0001_94E5)
+            .expect("real police wave lookup");
         assert_eq!(kind, "wave_hash");
         assert_eq!(tr.id, "audio_f2ee000_000194e5");
         assert!(!tr.cues.is_empty());
@@ -304,11 +554,15 @@ fn real_gamesub_db_benchmark_and_coverage() {
         );
         let snap = fsm.snapshot();
         assert!(snap.visible);
-        assert_eq!(snap.location_text.as_deref(), Some("大鹅礁岛"));
+        assert_eq!(snap.location_text, None);
         assert_eq!(snap.deployments.len(), 1);
         assert_eq!(snap.deployments[0].unit_label, "6-2-9");
+        assert_eq!(snap.deployments[0].direction.as_deref(), Some("大鹅礁岛"));
 
-        let (_, tr2) = db.police.resolve_u32(0x0003_EC4E).expect("real police clothing lookup");
+        let (_, tr2) = db
+            .police
+            .resolve_u32(0x0003_EC4E)
+            .expect("real police clothing lookup");
         fsm.apply_annotation(
             tr2.ui_annotation.as_deref().unwrap(),
             Some(&tr2.cues[0].source),
@@ -316,7 +570,10 @@ fn real_gamesub_db_benchmark_and_coverage() {
             tr2.duration_sec,
         );
         let snap2 = fsm.snapshot();
-        assert_eq!(snap2.suspects[0].clothing.top.as_deref(), Some("棕色 · 开衫"));
+        assert_eq!(
+            snap2.suspects[0].clothing.top.as_deref(),
+            Some("棕色 · 开衫")
+        );
         assert_eq!(snap2.suspects[0].clothing.top_color_hex, Some(0x7A4B2A));
     }
 
@@ -329,6 +586,46 @@ fn real_gamesub_db_benchmark_and_coverage() {
         }
     }
     let lookup_us = t0.elapsed().as_micros();
-    println!("NPC 10k lookups: {} hits in {} us ({:.3} us/op)", hits, lookup_us, lookup_us as f64 / 10_000.0);
+    println!(
+        "NPC 10k lookups: {} hits in {} us ({:.3} us/op)",
+        hits,
+        lookup_us,
+        lookup_us as f64 / 10_000.0
+    );
     assert_eq!(hits, 10_000);
+}
+
+#[test]
+fn real_zh_hant_uses_the_available_pack_for_each_channel() {
+    let Some(dir) = std::env::var_os("LEONIDASUB_TEST_DB_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    if !dir.join("music/subtitles.zh-Hant.sqlite").is_file()
+        || !dir
+            .join("police/unified.subtitles.zh-Hans.sqlite")
+            .is_file()
+    {
+        return;
+    }
+    let db = SubtitleDatabase::open(dir, "zh-Hant").unwrap();
+    eprintln!(
+        "Channel languages {:?} ({} ms)",
+        db.stats.channel_languages, db.stats.load_ms
+    );
+    assert_eq!(db.stats.channel_languages["music"], "zh-Hant");
+    if !dir
+        .join("police/unified.subtitles.zh-Hant.sqlite")
+        .is_file()
+    {
+        assert_eq!(db.stats.channel_languages["police"], "zh-Hans");
+    }
+    assert!(db.stats.police_loaded);
+    assert!(db.police.tracks.is_empty());
+    assert!(!db
+        .police
+        .resolve_dispatch(0xa978ff02, Some(2940))
+        .unwrap()
+        .cues
+        .is_empty());
 }

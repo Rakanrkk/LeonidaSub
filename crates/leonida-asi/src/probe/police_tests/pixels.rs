@@ -1,8 +1,8 @@
 use super::{database, put, Scanner};
 use anyhow::{Context, Result};
-use leonida_core::{ChannelDisplayMode, PoliceHudState, PoliceLayoutConfig};
+use leonida_core::{ChannelDisplayMode, HudSnapshot, LeonidaConfig, PoliceHudState};
 use leonida_db::PoliceIndex;
-use leonida_render::{police::draw_police_hud, text::TextEngine, DisplayColorInfo};
+use leonida_render::{dcomp::draw_hud_layers, text::TextEngine, DisplayColorInfo};
 use std::path::Path;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -22,19 +22,93 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 #[derive(Default, Debug)]
 struct Ink {
     nontransparent: usize,
-    title: usize,
-    stars: usize,
-    caption: usize,
+    board_right: usize,
+    board_top: usize,
+    board_bottom: usize,
+    board_text: Vec<usize>,
+    radio_rows: usize,
+    police_rows: usize,
+    radio: usize,
+    police: usize,
+    dialogue: usize,
+    radio_x: Option<(usize, usize)>,
+    police_x: Option<(usize, usize)>,
 }
 
-fn offscreen_hud() -> Result<impl Fn(&PoliceHudState, &PoliceLayoutConfig) -> Result<Ink>> {
+fn include(bounds: &mut Option<(usize, usize)>, start: usize, end: usize) {
+    let (min, max) = bounds.get_or_insert((start, end));
+    *min = (*min).min(start);
+    *max = (*max).max(end);
+}
+fn save_crop(
+    file: &Path,
+    rgba: &[u8],
+    stride: usize,
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+) -> Result<()> {
+    let width = x.len();
+    let height = y.len();
+    let data: Vec<_> = rgba
+        .as_chunks::<4>()
+        .0
+        .chunks_exact(stride)
+        .skip(y.start)
+        .take(height)
+        .flat_map(|row| row[x.clone()].as_flattened())
+        .copied()
+        .collect();
+    save_rgba(file, &data, width, height)
+}
+
+fn save_rgba(file: &Path, data: &[u8], width: usize, height: usize) -> Result<()> {
+    let mut writer = png::Encoder::new(std::fs::File::create(file)?, width as u32, height as u32);
+    writer.set_color(png::ColorType::Rgba);
+    writer.set_depth(png::BitDepth::Eight);
+    writer.write_header()?.write_image_data(data)?;
+    Ok(())
+}
+
+// Present two crops at the same scale, with the native dialogue band left empty.
+fn save_gallery(file: &Path, rgba: &[u8], w: usize, h: usize, ink: &Ink) -> Result<()> {
+    let px = |v: usize| v * h / 1080;
+    let width = px(1016);
+    let height = px(296);
+    let split = px(420);
+    let top = ink
+        .board_top
+        .saturating_sub((height - (ink.board_bottom - ink.board_top)) / 2);
+    let mut data = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let (sx, sy) = if x < split {
+                (x, top + y)
+            } else {
+                (w / 2 - (width - split) / 2 + x - split, h + y - px(252))
+            };
+            let [r, g, b, a] = rgba
+                .as_chunks::<4>()
+                .0
+                .get(sy * w + sx)
+                .copied()
+                .unwrap_or_default();
+            let fg = u32::from(a);
+            let tint = (x * 24 / width) as u32;
+            let bg = [29 + tint, 38 - tint / 2, 62];
+            for (v, c) in [r, g, b].into_iter().zip(bg) {
+                data.push(((u32::from(v) * fg + c * (255 - fg) + 127) / 255) as u8);
+            }
+            data.push(255);
+        }
+    }
+    save_rgba(file, &data, width, height)
+}
+
+type Draw<'a> = dyn Fn(&HudSnapshot, &LeonidaConfig, &str) -> Result<Ink> + 'a;
+fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
     let text = TextEngine::new(None, None, None)?;
     let display = DisplayColorInfo::sdr();
-    // Only the top-left crop of the virtual 1080p viewport is needed.
-    let size = D2D_SIZE_U {
-        width: 416,
-        height: 256,
-    };
+    let size = D2D_SIZE_U { width, height };
     let (ctx, target, readback) = unsafe {
         let mut device = None;
         D3D11CreateDevice(
@@ -67,83 +141,367 @@ fn offscreen_hud() -> Result<impl Fn(&PoliceHudState, &PoliceLayoutConfig) -> Re
         (ctx, target, readback)
     };
 
-    Ok(
-        move |state: &PoliceHudState, cfg: &PoliceLayoutConfig| unsafe {
+    Ok(Box::new(
+        move |snap: &HudSnapshot, cfg: &LeonidaConfig, sample: &str| unsafe {
             ctx.SetTarget(&target);
             ctx.BeginDraw();
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
-            let drawn = draw_police_hud(
-                &ctx, &text, &display, state, cfg, 1920.0, 1080.0, 1.0, 1.0, 0.0,
+            let drawn = draw_hud_layers(
+                &ctx,
+                &text,
+                &display,
+                snap,
+                cfg,
+                width as f32,
+                height as f32,
+                0.0,
             );
             ctx.EndDraw(None, None)?;
             ctx.SetTarget(None);
             drawn?;
             readback.CopyFromBitmap(None, &target, None)?;
             let mapped = readback.Map(D2D1_MAP_OPTIONS_READ)?;
-            let mut ink = Ink::default();
-            for y in 0..size.height as usize {
+            let mut ink = Ink {
+                board_top: height as usize,
+                ..Default::default()
+            };
+            let (w, h) = (width as usize, height as usize);
+            let mut in_board = false;
+            let export = std::env::var_os("LEONIDASUB_PREVIEW_DIR").filter(|_| !sample.is_empty());
+            let mut rgba = if export.is_some() {
+                vec![0u8; w * h * 4]
+            } else {
+                Vec::new()
+            };
+            let ref_y = |y: usize| y * h / 1080;
+            for y in 0..h {
                 let row = std::slice::from_raw_parts(
-                    mapped.bits.add(y * mapped.pitch as usize),
-                    size.width as usize * 4,
+                    mapped.bits.add(y * mapped.pitch as usize).cast::<[u8; 4]>(),
+                    w,
                 );
-                for (x, bgra) in row.chunks_exact(4).enumerate() {
-                    ink.nontransparent += usize::from(bgra[3] != 0);
-                    // Exclude the border and rail, and require bright glyphs, not just a dark plate.
-                    if bgra[1] < 128 || !(40..388).contains(&x) {
+                let Some(left) = row.iter().position(|p| p[3] != 0) else {
+                    in_board = false;
+                    continue;
+                };
+                let right = row.iter().rposition(|p| p[3] != 0).unwrap();
+                let activity = if right < w / 3 || left >= w * 2 / 3 {
+                    if !in_board {
+                        ink.board_text.push(0);
+                    }
+                    in_board = true;
+                    ink.board_right = ink.board_right.max(right + 1);
+                    ink.board_bottom = y + 1;
+                    ink.board_top = ink.board_top.min(y);
+                    ink.board_text.last_mut().unwrap()
+                } else if y < ref_y(942) {
+                    ink.radio_rows += 1;
+                    include(&mut ink.radio_x, left, right);
+                    &mut ink.radio
+                } else if y > ref_y(1009) {
+                    ink.police_rows += 1;
+                    include(&mut ink.police_x, left, right);
+                    &mut ink.police
+                } else {
+                    ink.dialogue += 1;
+                    &mut ink.dialogue
+                };
+                for (x, [b, g, r, a]) in row.iter().copied().enumerate().take(right + 1).skip(left)
+                {
+                    if a == 0 {
                         continue;
                     }
-                    match y {
-                        32..=69 if x < 310 => ink.title += 1,
-                        32..=69 => ink.stars += 1,
-                        85.. => ink.caption += 1,
-                        _ => {}
+                    ink.nontransparent += 1;
+                    if r > 156 && g > 156 && b > 156 {
+                        *activity += 1;
+                    }
+                    if export.is_some() {
+                        let straight = |c: u8| ((u32::from(c) * 255) / u32::from(a)).min(255) as u8;
+                        let offset = (y * w + x) * 4;
+                        rgba[offset..offset + 4].copy_from_slice(&[
+                            straight(r),
+                            straight(g),
+                            straight(b),
+                            a,
+                        ]);
                     }
                 }
             }
             readback.Unmap()?;
+            if let Some(dir) = export {
+                let dir = Path::new(&dir);
+                std::fs::create_dir_all(dir)?;
+                if sample == "dispatch-dual"
+                    && ink.board_right > 0
+                    && ink.board_bottom - ink.board_top < ref_y(296)
+                {
+                    save_gallery(&dir.join(format!("gallery-{h}p.png")), &rgba, w, h, &ink)?;
+                }
+                let board = dir.join(format!("{sample}-{h}p.png"));
+                let padding = ref_y(14);
+                if ink.board_right > 0 {
+                    save_crop(
+                        &board,
+                        &rgba,
+                        w,
+                        ref_y(14)..(ink.board_right + padding).min(w),
+                        ink.board_top.saturating_sub(padding)..ink.board_bottom + padding,
+                    )?;
+                }
+                if ink.police > 0 {
+                    save_crop(
+                        &dir.join(format!("{sample}-captions-{h}p.png")),
+                        &rgba,
+                        w,
+                        w / 5..w * 4 / 5,
+                        ref_y(814)..h,
+                    )?;
+                    save_crop(
+                        &dir.join(format!("{sample}-screen-{h}p.png")),
+                        &rgba,
+                        w,
+                        0..w,
+                        0..h,
+                    )?;
+                }
+            }
             Ok(ink)
         },
-    )
+    ))
+}
+
+fn settings() -> LeonidaConfig {
+    LeonidaConfig::default()
+}
+
+fn preview() -> HudSnapshot {
+    let mut frame = HudSnapshot {
+        visible: true,
+        ..Default::default()
+    };
+    super::fill_smoke_preview_snapshot(&mut frame, super::NativeSubtitleSize::Medium);
+    frame
+}
+
+fn frame(state: &PoliceHudState) -> HudSnapshot {
+    HudSnapshot {
+        visible: true,
+        police: state.clone(),
+        ..Default::default()
+    }
 }
 
 #[test]
 fn police_wanted_and_scanner_frames_draw_and_clear() -> Result<()> {
-    let render = offscreen_hud()?;
-    let mut cfg = PoliceLayoutConfig::default();
+    let render = offscreen_hud(1920, 1080)?;
+    let mut cfg = settings();
     let mut scanner = Scanner::new();
-    let card = render(scanner.tick(2, None, 0.08), &cfg)?;
-    assert!(
-        card.title > 0 && card.stars > 0 && card.caption == 0,
-        "{card:?}"
-    );
-
+    let idle = render(&frame(scanner.tick(2, None, 0.08)), &cfg, "")?;
+    assert_eq!(idle.nontransparent, 0, "{idle:?}");
     let mut db = database();
     db.police.tracks[0].ui_annotation = None;
     if let Some(root) = std::env::var_os("LEONIDASUB_TEST_DB_DIR") {
         db.police = PoliceIndex::load(&Path::new(&root).join("police"), "zh-Hans")?;
     }
-    let snap = scanner.tick(2, Some(&db), 0.08);
-    assert!(!snap.caption_translated.trim().is_empty());
-    let combined = render(snap, &cfg)?;
+    let snap = frame(scanner.tick(2, Some(&db), 0.08));
+    assert!(!snap.police.caption_translated.trim().is_empty());
+    let combined = render(&snap, &cfg, "")?;
+    assert!(combined.board_text.is_empty(), "{combined:?}");
     assert!(
-        combined.title > 0 && combined.stars > 0 && combined.caption > 0,
+        combined.police > 0 && combined.radio == 0 && combined.dialogue == 0,
         "{combined:?}"
     );
-
     assert_eq!(
-        render(scanner.tick(0, Some(&db), 0.08), &cfg)?.nontransparent,
+        render(&frame(scanner.tick(0, Some(&db), 0.08)), &cfg, "")?.nontransparent,
         0
     );
     put(&mut scanner.player, 0x1c8, 2_169_256u32.to_le_bytes());
-    let snap = scanner.tick(0, Some(&db), 0.08);
-    assert!(snap.visible && snap.caption_visible && snap.card_alpha == 0.0);
-    let standalone = render(snap, &cfg)?;
-    assert!(
-        standalone.title > 0 && standalone.caption == 0,
-        "{standalone:?}"
-    );
-    cfg.display = ChannelDisplayMode::Off;
-    assert_eq!(render(snap, &cfg)?.nontransparent, 0);
-    println!("card={card:?} combined={combined:?} standalone={standalone:?}");
+    let snap = frame(scanner.tick(0, Some(&db), 0.08));
+    let standalone = render(&snap, &cfg, "")?;
+    assert!(standalone.police > 0 && standalone.board_text.is_empty() && standalone.radio == 0);
+    cfg.police.display = ChannelDisplayMode::Off;
+    assert_eq!(render(&snap, &cfg, "")?.nontransparent, 0);
+    Ok(())
+}
+
+#[test]
+fn radio_and_dispatch_surround_dialogue_while_the_board_stays_clear_of_native_bars() -> Result<()> {
+    let snap = preview();
+    for (w, h) in [(1920, 1080), (3840, 2160)] {
+        let render = offscreen_hud(w, h)?;
+        let mut cfg = settings();
+        let single = render(&snap, &cfg, "dispatch")?;
+        cfg.police.display = ChannelDisplayMode::Bilingual;
+        cfg.radio.display = ChannelDisplayMode::Bilingual;
+        let dual = render(&snap, &cfg, "dispatch-dual")?;
+        for ink in [&single, &dual] {
+            assert_eq!(ink.board_text.len(), 2, "{ink:?}");
+            assert!(ink.board_text.iter().all(|n| *n > 0));
+            assert!(
+                ink.board_top > h as usize * 14 / 100 && ink.board_bottom < h as usize * 7 / 10
+            );
+            assert!(
+                ink.radio > 0 && ink.police > 0 && ink.dialogue == 0,
+                "{ink:?}"
+            );
+            for (x0, x1) in [ink.radio_x.unwrap(), ink.police_x.unwrap()] {
+                assert!((x0 + x1).abs_diff(w as usize) < w as usize / 50, "{ink:?}");
+            }
+        }
+        assert_eq!(single.board_text, dual.board_text);
+        assert!(
+            dual.radio_rows > single.radio_rows && dual.police_rows > single.police_rows,
+            "{single:?} {dual:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn car_radio_and_dispatch_use_the_same_type_size_for_matching_lines() -> Result<()> {
+    let mut snap = preview();
+    let mut cfg = settings();
+    snap.radio_caption.speaker = Some("警频".into());
+    snap.radio_caption.translated = snap.police.caption_translated.clone();
+    snap.radio_caption.source = snap.police.caption_source.clone();
+    let render = offscreen_hud(1920, 1080)?;
+    for mode in [
+        ChannelDisplayMode::TargetOnly,
+        ChannelDisplayMode::Bilingual,
+    ] {
+        cfg.radio.display = mode;
+        cfg.police.display = mode;
+        let ink = render(&snap, &cfg, "")?;
+        assert_eq!(ink.dialogue, 0);
+        assert!(
+            ink.radio_rows.abs_diff(ink.police_rows) <= 2,
+            "{mode:?}: {ink:?}"
+        );
+        let (l1, r1) = ink.radio_x.unwrap();
+        let (l2, r2) = ink.police_x.unwrap();
+        assert!(
+            l1.abs_diff(l2) <= 1 && r1.abs_diff(r2) <= 1,
+            "{mode:?}: {ink:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn dense_dispatch_respects_safe_areas_and_yields_to_lyrics() -> Result<()> {
+    use leonida_core::config::OverlayAnchor::*;
+    let mut snap = preview();
+    snap.police.suspects.push(snap.police.suspects[0].clone());
+    snap.police.suspects[1].label = "嫌疑人 B".into();
+    snap.police.suspects_count_label = Some("2 名嫌疑人".into());
+    snap.police.deployments = vec![snap.police.deployments[0].clone(); 5];
+    snap.police.location_text = Some("海滨大道 · 北段交叉口 · 追踪信号中断".repeat(2));
+    let mut cfg = settings();
+    cfg.radio.display = ChannelDisplayMode::Off;
+    cfg.police.show_caption = false;
+    let (width, height) = (1366, 768);
+    let render = offscreen_hud(width, height)?;
+    for anchor in [
+        TopLeft,
+        BottomLeft,
+        TopRight,
+        BottomRight,
+        AboveMinimap,
+        BelowWanted,
+    ] {
+        cfg.police.anchor = anchor;
+        for side_busy in [false, true] {
+            snap.lyrics.visible = side_busy;
+            for scale in [0.5, 1.0, 2.5] {
+                cfg.render.ui_scale = scale;
+                let ink = render(&snap, &cfg, "")?;
+                let right = !side_busy && matches!(anchor, TopRight | BottomRight | BelowWanted);
+                assert_eq!(
+                    ink.board_right > width as usize / 2,
+                    right,
+                    "{anchor:?} {side_busy} {ink:?}"
+                );
+                assert_eq!(ink.board_text.len(), 2, "{anchor:?} {ink:?}");
+                let min_top = if right { 0.26 } else { 0.155 };
+                let limit = if anchor == AboveMinimap { 0.655 } else { 0.69 };
+                assert!(
+                    ink.board_top + 1 >= (min_top * height as f32) as usize,
+                    "{anchor:?} {ink:?}"
+                );
+                assert!(
+                    ink.board_bottom <= (limit * height as f32) as usize + 1,
+                    "{anchor:?} {ink:?}"
+                );
+                assert!(ink.radio == 0 && ink.police == 0 && ink.dialogue == 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn board_banner_and_dispatch_visibility_are_independent() -> Result<()> {
+    let render = offscreen_hud(1280, 720)?;
+    let frame = preview();
+    let mut cfg = settings();
+    cfg.police.show_caption = false;
+    let ink = render(&frame, &cfg, "")?;
+    assert_eq!(ink.board_text.len(), 2);
+    assert!(ink.police == 0 && ink.radio > 0);
+    cfg.police.show_caption = true;
+    cfg.police.show_status_card = false;
+    cfg.police.show_major_event_banner = false;
+    cfg.radio.display = ChannelDisplayMode::Off;
+    let ink = render(&frame, &cfg, "")?;
+    assert!(ink.police > 0 && ink.board_text.is_empty() && ink.radio == 0);
+    Ok(())
+}
+
+#[test]
+fn long_bilingual_lines_leave_story_subtitles_unpainted() -> Result<()> {
+    let mut snap = preview();
+    let mut cfg = settings();
+    cfg.police.display = ChannelDisplayMode::Bilingual;
+    cfg.radio.display = ChannelDisplayMode::Bilingual;
+    snap.native_subtitle_size = super::NativeSubtitleSize::Large;
+    snap.police.caption_translated = snap.police.caption_translated.repeat(4);
+    snap.police.caption_source = snap.police.caption_source.repeat(3);
+    snap.radio_caption.translated = snap.radio_caption.translated.repeat(4);
+    snap.radio_caption.source = snap.radio_caption.source.repeat(4);
+    for (w, h) in [(1280, 720), (1024, 768), (2560, 1080)] {
+        let render = offscreen_hud(w, h)?;
+        for scale in [0.5, 1.0, 2.5] {
+            cfg.render.ui_scale = scale;
+            let ink = render(&snap, &cfg, "")?;
+            assert_eq!(ink.dialogue, 0, "{w}x{h} at {scale}: {ink:?}");
+            assert!(ink.radio > 0 && ink.police > 0, "{ink:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_wanted_levels_never_draw_or_change_the_board() -> Result<()> {
+    let render = offscreen_hud(1920, 1080)?;
+    let cfg = settings();
+    let mut state = PoliceHudState {
+        visible: true,
+        card_alpha: 1.0,
+        ..Default::default()
+    };
+    let mut reference = None;
+    for level in 1..=6 {
+        state.wanted_level = level;
+        state.location_text = None;
+        let ink = render(&frame(&state), &cfg, "")?;
+        assert_eq!(ink.nontransparent, 0, "{ink:?}");
+        state.location_text = Some("Pier".into());
+        let report = render(&frame(&state), &cfg, "")?;
+        assert_eq!(report.board_text.len(), 1);
+        assert!(report.board_text[0] > 0);
+        assert_eq!(
+            reference.get_or_insert(report.board_text.clone()),
+            &report.board_text
+        );
+    }
     Ok(())
 }

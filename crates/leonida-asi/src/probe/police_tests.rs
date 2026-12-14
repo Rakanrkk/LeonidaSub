@@ -103,7 +103,7 @@ fn playing_dispatch_survives_late_database_and_masks_the_stream_id() {
     let mut s = Scanner::new();
     let db = database();
     let waiting = s.tick(2, None, 0.08);
-    assert!(waiting.visible && waiting.card_alpha > 0.0 && !waiting.caption_visible);
+    assert!(!waiting.visible && waiting.card_alpha == 0.0 && !waiting.caption_visible);
     let live = s.tick(2, Some(&db), 0.08);
     assert!(live.caption_visible);
     assert_eq!(live.caption_translated, "调度");
@@ -185,7 +185,7 @@ fn a_new_pursuit_does_not_restore_a_suppressed_clip() {
         assert!(!s.tick(0, Some(&db), 0.08).visible);
         s.cfg.police.display = leonida_core::ChannelDisplayMode::TargetOnly;
         let live = s.tick(1, Some(&db), 0.08);
-        assert!(live.card_alpha > 0.0);
+        assert!(!live.visible && live.card_alpha == 0.0);
         assert!(!live.caption_visible && live.location_text.is_none());
         put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
         assert!(s.tick(1, Some(&db), 0.08).caption_visible);
@@ -216,7 +216,7 @@ fn a_wave_flag_change_is_not_a_new_line() {
 fn late_loaded_database_does_not_resurrect_pre_clear_audio() {
     let mut s = Scanner::new();
     let db = database();
-    assert!(s.tick(2, None, 0.08).visible);
+    assert!(!s.tick(2, None, 0.08).visible);
     assert!(!s.tick(0, None, 0.08).visible);
     assert!(!s.tick(0, Some(&db), 0.08).visible);
     put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
@@ -390,15 +390,17 @@ fn real_scanner_wave_lookup_and_hud() {
     assert!(db.police.loaded);
     let mut s = Scanner::new();
     let live = s.tick(2, Some(&db), 0.08);
-    assert!(live.visible && live.caption_visible && live.card_alpha > 0.0);
+    assert!(live.visible && live.caption_visible && live.card_alpha == 0.0);
     assert!(!live.caption_source.is_empty() && !live.caption_translated.is_empty());
-    assert_eq!(live.visual_state, PoliceVisualState::Searching);
+    assert_eq!(live.visual_state, PoliceVisualState::None);
+    assert!(!live.has_dispatch_facts() && !live.major_event.visible);
     let (_, track) = db.police.resolve_u32(WAVE).unwrap();
     assert_eq!(track.id, "audio_68c21000_0978ff02");
     assert_eq!(live.caption_translated, track.cues[0].translated);
 
     put(&mut s.player, 0xa38, 0x9ce7_0da3u32.to_le_bytes());
     let vehicle = s.tick(2, Some(&db), 0.08);
+    assert!(vehicle.card_alpha > 0.0);
     assert!(vehicle.caption_translated.contains("肌肉车"));
     assert_eq!(vehicle.mobility_text.as_deref(), Some("驾车 · 肌肉车"));
     put(&mut s.player, 0xa38, 0x81ab_c8fcu32.to_le_bytes());

@@ -1,6 +1,6 @@
 //! Standalone offline DirectComposition HDR10/SDR overlay preview & smoke test.
 
-use anyhow::Result;
+use anyhow::{bail, ensure, Context, Result};
 use leonida_core::config::{ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig};
 use leonida_core::snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,
@@ -21,8 +21,7 @@ struct CliArgs {
     force_sdr: bool,
 }
 
-fn parse_args() -> CliArgs {
-    let mut args = std::env::args().skip(1);
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
     let mut out = CliArgs {
         smoke: false,
         duration_sec: None,
@@ -36,20 +35,27 @@ fn parse_args() -> CliArgs {
                 out.duration_sec = Some(1.0);
             }
             "--sdr" => out.force_sdr = true,
-            "--duration-sec" => {
-                if let Some(v) = args.next() {
-                    out.duration_sec = v.parse::<f32>().ok();
+            "--duration-sec" | "--hdr-nits" => {
+                let value = args
+                    .next()
+                    .with_context(|| format!("Missing value for {arg}"))?;
+                let number = value
+                    .parse::<f32>()
+                    .with_context(|| format!("Invalid value for {arg}"))?;
+                ensure!(
+                    number.is_finite() && number > 0.0,
+                    "{arg} requires a positive finite value"
+                );
+                if arg == "--duration-sec" {
+                    out.duration_sec = Some(number);
+                } else {
+                    out.hdr_nits = Some(number);
                 }
             }
-            "--hdr-nits" => {
-                if let Some(v) = args.next() {
-                    out.hdr_nits = v.parse::<f32>().ok();
-                }
-            }
-            _ => {}
+            _ => bail!("Unknown option {arg}. Use --help for usage."),
         }
     }
-    out
+    Ok(out)
 }
 
 fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -> HudSnapshot {
@@ -68,7 +74,7 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         ("We own the highway till the morning light arrives", "直到晨曦降临前，这条公路都属于我们"),
         ("Shadows fading fast in the rearview mirror glow", "后视镜微光里的暗影正飞速退去"),
     ];
-    let active_idx = ((t / 0.45) as usize) % lyric_entries.len();
+    let active_idx = ((t / 2.2) as usize) % lyric_entries.len();
     let lines: Vec<LyricsLine> = lyric_entries
         .iter()
         .enumerate()
@@ -79,7 +85,11 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
             source: (*en).to_string(),
             translated: (*zh).to_string(),
             is_active: i == active_idx,
-            progress: if i == active_idx { (t % 2.2) / 2.2 } else { 0.0 },
+            progress: if i == active_idx {
+                (t % 2.2) / 2.2
+            } else {
+                0.0
+            },
         })
         .collect();
 
@@ -88,7 +98,7 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         station_name: "Vice FM 104.5".to_string(),
         track_title: "Midnight Leonida".to_string(),
         artist: "The Flamingo Syndicate".to_string(),
-        position_sec: t,
+        position_sec: t % (lyric_entries.len() as f32 * 2.2),
         duration_sec: lyric_entries.len() as f32 * 2.2,
         active_index: Some(active_idx),
         lines,
@@ -118,12 +128,12 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
             distance_m: 6.5,
             distance_scale: scale_wave,
             alpha: 1.0,
-            source: if ((t / 0.5) as u32) % 2 == 0 {
+            source: if ((t / 3.5) as u32).is_multiple_of(2) {
                 "Hey! Watch where you're driving that thing!".to_string()
             } else {
                 "Whoa, slow down! You almost clipped me!".to_string()
             },
-            translated: if ((t / 0.5) as u32) % 2 == 0 {
+            translated: if ((t / 3.5) as u32).is_multiple_of(2) {
                 "喂！开这破车看点路行不行！".to_string()
             } else {
                 "慢点开！差点就擦到我了！".to_string()
@@ -151,40 +161,53 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         },
     ];
 
-    // 4. Top-left 3-part police dispatch HUD
+    // Dispatch board and lower radio line
     let police = PoliceHudState {
         visible: true,
         wanted_level: 3,
-        visual_state: if ((t as u32) / 4) % 2 == 0 {
+        visual_state: if ((t as u32) / 4).is_multiple_of(2) {
             PoliceVisualState::VisualConfirmed
         } else {
             PoliceVisualState::VisualLost
         },
-        visual_headline: "目视追捕".to_string(),
-        visual_age_sec: t % 12.0,
+        visual_headline: String::new(),
+        visual_age_sec: t % 4.0,
         mobility_text: Some("银色双门跑车".to_string()),
         location_text: Some("海滨大道北段".to_string()),
         location_age_sec: t % 8.0,
         tracker_text: Some("收到追踪器通报".to_string()),
         threat_tags: vec!["持械".to_string(), "高速逃逸".to_string()],
-        suspects_count_label: Some("2名嫌犯".to_string()),
-        suspects: vec![PoliceSuspectCard {
-            label: "嫌犯 A".to_string(),
-            appearance: "短发 · 墨镜".to_string(),
-            clothing: ClothingSnapshot {
-                top: Some("白衬衫".to_string()),
-                top_color_hex: Some(0xEAEAEA),
-                bottom: Some("深蓝牛仔".to_string()),
-                bottom_color_hex: Some(0x28456E),
-                full_body: None,
-                headgear: None,
+        suspects_count_label: Some("2 名嫌疑人".to_string()),
+        suspects: vec![
+            PoliceSuspectCard {
+                label: "嫌疑人 A".to_string(),
+                appearance: "短发 · 墨镜".to_string(),
+                clothing: ClothingSnapshot {
+                    top: Some("白衬衫".to_string()),
+                    top_color_hex: Some(0xEAEAEA),
+                    bottom: Some("深蓝牛仔裤".to_string()),
+                    bottom_color_hex: Some(0x28456E),
+                    full_body: None,
+                    headgear: None,
+                },
             },
-        }],
+            PoliceSuspectCard {
+                label: "嫌疑人 B".to_string(),
+                appearance: "长发 · 中等身材".to_string(),
+                clothing: ClothingSnapshot {
+                    top: Some("灰色夹克".to_string()),
+                    top_color_hex: Some(0x979997),
+                    headgear: Some("棒球帽".to_string()),
+                    ..Default::default()
+                },
+            },
+        ],
         deployments: vec![
             DeploymentItem {
                 unit_label: "空中支援 1 号".to_string(),
                 stage_label: "已就位".to_string(),
                 direction: Some("东南方向".to_string()),
+                age_sec: t % 18.0,
                 remaining_sec: (18.0 - (t % 18.0)).max(1.0),
                 is_urgent: true,
             },
@@ -192,6 +215,7 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
                 unit_label: "路障拦截组".to_string(),
                 stage_label: "正在部署".to_string(),
                 direction: Some("主桥出口".to_string()),
+                age_sec: t % 12.0,
                 remaining_sec: (12.0 - (t % 12.0)).max(1.0),
                 is_urgent: false,
             },
@@ -202,7 +226,8 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
             detail: "海滨大道北段空中锁定中".to_string(),
             alpha: 1.0,
         },
-        caption_source: "All units, suspect heading north on Ocean Drive at high speed.".to_string(),
+        caption_source: "All units, suspect heading north on Ocean Drive at high speed."
+            .to_string(),
         caption_translated: "各单位注意，嫌犯正沿海洋大道向北高速逃窜。".to_string(),
         caption_visible: true,
         card_alpha: 1.0,
@@ -226,7 +251,11 @@ fn is_key_pressed(vk: i32) -> bool {
 }
 
 fn main() -> Result<()> {
-    let args = parse_args();
+    if std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("leonida-preview [--smoke] [--duration-sec SECONDS] [--sdr] [--hdr-nits NITS]");
+        return Ok(());
+    }
+    let args = parse_args(std::env::args().skip(1))?;
 
     let mut cfg = LeonidaConfig::default();
     if let Some(nits) = args.hdr_nits {
@@ -337,6 +366,34 @@ fn main() -> Result<()> {
     }
 
     host.stop();
-    println!("[leonida-preview] Clean exit after {:.2}s ({} ticks).", start.elapsed().as_secs_f32(), revision);
+    println!(
+        "[leonida-preview] Clean exit after {:.2}s ({} ticks).",
+        start.elapsed().as_secs_f32(),
+        revision
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_preview_arguments_cannot_start_an_unbounded_test() {
+        for bad in [
+            "--smok",
+            "--duration-sec",
+            "--hdr-nits -20",
+            "--duration-sec nan",
+            "--duration-sec inf",
+        ] {
+            assert!(parse_args(bad.split_whitespace().map(String::from)).is_err());
+        }
+    }
+    #[test]
+    fn sample_timing_and_suspect_count_agree_with_the_panel() {
+        let snap = build_demo_snapshot(3.2, NativeSubtitleSize::Medium, 1);
+        assert_eq!(snap.lyrics.active_index, Some(1));
+        assert_eq!(snap.police.suspects.len(), 2);
+        assert!(snap.police.suspects_count_label.unwrap().starts_with('2'));
+    }
 }

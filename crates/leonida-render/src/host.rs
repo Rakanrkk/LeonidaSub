@@ -2,6 +2,7 @@
 
 use crate::dcomp::DCompRenderer;
 use crate::hdr::DisplayColorInfo;
+use crate::inline::{compute_hud_content_hash, resolve_target_rect};
 use anyhow::{Context, Result};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::snapshot::HudSnapshot;
@@ -12,38 +13,27 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, GetSystemMetrics, IsIconic, IsWindow, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+    IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OverlayHostOptions {
     /// Target game window handle (`0` = cover primary monitor).
     pub target_hwnd: usize,
     /// Force SDR `B8G8R8A8_UNORM` mode even on HDR10 displays.
     pub force_sdr: bool,
-}
-
-impl Default for OverlayHostOptions {
-    fn default() -> Self {
-        Self {
-            target_hwnd: 0,
-            force_sdr: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -162,14 +152,17 @@ fn run_overlay_thread(
     }
 
     let result = (|| -> Result<(HWND, DCompRenderer, RECT)> {
-        let rect = resolve_target_rect(options.target_hwnd);
+        let rect = resolve_target_rect(options.target_hwnd).context("No drawable client area")?;
         let hwnd = create_overlay_window(rect)?;
         let initial_cfg = config.read().clone();
-        let renderer = DCompRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr)?;
+        let renderer = DCompRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr)
+            .inspect_err(|_| unsafe {
+                let _ = DestroyWindow(hwnd);
+            })?;
         Ok((hwnd, renderer, rect))
     })();
 
-    let (hwnd, mut renderer, mut last_rect) = match result {
+    let (hwnd, renderer, mut last_rect) = match result {
         Ok(ok) => {
             overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
             let report = OverlayInitReport {
@@ -180,7 +173,9 @@ fn run_overlay_thread(
                 native_font_family: ok.1.native_font_family().to_string(),
                 ui_font_family: ok.1.ui_font_family().to_string(),
             };
-            let _ = init_tx.send(Ok(report));
+            if init_tx.send(Ok(report)).is_err() {
+                stop_flag.store(true, Ordering::Release);
+            }
             ok
         }
         Err(err) => {
@@ -192,19 +187,14 @@ fn run_overlay_thread(
 
     let start_time = Instant::now();
     let mut last_frame = start_time;
-    let mut is_shown = options.target_hwnd == 0;
+    let mut current = Some(renderer);
+    let mut next_retry = start_time;
+    let mut last_display_check = start_time;
+    let mut is_shown = false;
     let mut target_eligible = options.target_hwnd == 0;
     let mut last_rendered_rev: u64 = u64::MAX;
-    let mut last_rendered_visible = false;
-    let mut last_had_content = false;
+    let mut last_hud_content = None;
     let mut last_rect_check = start_time - Duration::from_secs(1);
-
-    // Keep HWND hidden whenever empty so DWM preserves Hardware Independent Flip for 4x MFG.
-    if options.target_hwnd != 0 {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-    }
 
     while !stop_flag.load(Ordering::Relaxed) {
         // Pump Win32 messages without blocking
@@ -216,58 +206,83 @@ fn run_overlay_thread(
             }
         }
 
+        if !unsafe { IsWindow(hwnd).as_bool() } {
+            break;
+        }
         let cfg = config.read().clone();
-
-        // Track target game window geometry and focus visibility at ~4 Hz (zero spam)
-        if options.target_hwnd != 0 && last_rect_check.elapsed() >= Duration::from_millis(250) {
-            last_rect_check = Instant::now();
+        let now = Instant::now();
+        if last_rect_check.elapsed() >= Duration::from_millis(250) {
+            last_rect_check = now;
             let target = HWND(options.target_hwnd as *mut _);
-            let valid = unsafe { IsWindow(target).as_bool() };
-            let minimized = valid && unsafe { IsIconic(target).as_bool() };
-            let focused = !cfg.general.hide_when_unfocused
-                || (valid && unsafe { GetForegroundWindow() } == target);
-            target_eligible = valid && !minimized && focused;
-
-            if target_eligible {
-                let cur_rect = resolve_target_rect(options.target_hwnd);
-                if cur_rect != last_rect {
-                    let w = (cur_rect.right - cur_rect.left).max(1);
-                    let h = (cur_rect.bottom - cur_rect.top).max(1);
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            cur_rect.left,
-                            cur_rect.top,
-                            w,
-                            h,
-                            SWP_NOACTIVATE,
-                        );
+            let visible = options.target_hwnd == 0
+                || unsafe {
+                    IsWindowVisible(target).as_bool()
+                        && !IsIconic(target).as_bool()
+                        && (!cfg.general.hide_when_unfocused || GetForegroundWindow() == target)
+                };
+            let rect = visible
+                .then(|| resolve_target_rect(options.target_hwnd))
+                .flatten();
+            target_eligible = rect.is_some();
+            if let Some(rect) = rect {
+                let moved = rect != last_rect;
+                if moved || last_display_check.elapsed() >= Duration::from_secs(3) {
+                    let width = rect.right - rect.left;
+                    let height = rect.bottom - rect.top;
+                    if moved {
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                rect.left,
+                                rect.top,
+                                width,
+                                height,
+                                SWP_NOACTIVATE,
+                            );
+                        }
+                        last_rect = rect;
+                        last_rendered_rev = u64::MAX;
                     }
-                    let _ = renderer.resize(w as u32, h as u32);
-                    renderer.refresh_display_info(cur_rect, &cfg);
-                    last_rect = cur_rect;
-                    last_rendered_rev = u64::MAX;
+                    if current.as_mut().is_some_and(|r| {
+                        !r.refresh_display_info(rect, &cfg)
+                            || (moved && r.resize(width as u32, height as u32).is_err())
+                    }) {
+                        current = None;
+                    }
+                    last_display_check = now;
                 }
             }
         }
-
-        let now = Instant::now();
+        if current.is_none() {
+            if is_shown {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                is_shown = false;
+            }
+            if target_eligible && now >= next_retry {
+                current = DCompRenderer::new(hwnd, last_rect, &cfg, options.force_sdr).ok();
+                next_retry = now + Duration::from_secs(3);
+            }
+        }
+        let Some(renderer) = current.as_mut() else {
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        };
         let dt_sec = (now - last_frame).as_secs_f32().clamp(0.001, 0.1);
         let elapsed_sec = (now - start_time).as_secs_f32();
 
         let snap = snapshot.read().clone();
-        let has_content = snap.visible
-            && (snap.lyrics.visible
-                || snap.radio_caption.visible
-                || !snap.overhead_captions.is_empty()
-                || snap.police.visible
-                || snap.police.caption_visible
-                || snap.probe_status.as_ref().is_some_and(|s| !s.is_empty()));
+        let hud_content = compute_hud_content_hash(&snap, &cfg);
         let animating = renderer.has_active_animations(&snap, &cfg);
-
-        // Hide overlay HWND whenever completely idle so 4x MFG keeps unobstructed Independent Flip.
-        let want_window_visible = target_eligible && (has_content || animating);
+        let want_window_visible = target_eligible
+            && snap.visible
+            && cfg.render.opacity > 0.01
+            && (hud_content.is_some()
+                || renderer.has_active_lyrics(&snap, &cfg)
+                || renderer.has_active_overhead(&snap, &cfg)
+                || animating);
         if want_window_visible != is_shown {
             unsafe {
                 let _ = ShowWindow(
@@ -284,17 +299,19 @@ fn run_overlay_thread(
         }
 
         if is_shown {
-            let needs_draw = snap.revision != last_rendered_rev
-                || snap.visible != last_rendered_visible
-                || has_content != last_had_content
-                || animating;
+            let needs_draw =
+                snap.revision != last_rendered_rev || hud_content != last_hud_content || animating;
 
             if needs_draw {
                 last_frame = now;
-                let _ = renderer.render_frame(&snap, &cfg, dt_sec, elapsed_sec);
-                last_rendered_rev = snap.revision;
-                last_rendered_visible = snap.visible;
-                last_had_content = has_content;
+                match renderer.render_frame(&snap, &cfg, dt_sec, elapsed_sec) {
+                    Ok(true) => {
+                        last_rendered_rev = snap.revision;
+                        last_hud_content = hud_content;
+                    }
+                    Err(err) if DCompRenderer::device_lost(&err) => current = None,
+                    _ => last_rendered_rev = u64::MAX,
+                }
                 // Cap active overlay animations at 30 Hz default (or user max_fps) to leave 4x MFG pacer untouched
                 let cap_fps = if cfg.render.max_fps > 0 {
                     cfg.render.max_fps.min(120)
@@ -317,47 +334,10 @@ fn run_overlay_thread(
     }
 
     overlay_hwnd_slot.store(0, Ordering::Release);
-    drop(renderer);
+    drop(current);
     unsafe {
         let _ = DestroyWindow(hwnd);
         CoUninitialize();
-    }
-}
-
-fn resolve_target_rect(target_hwnd: usize) -> RECT {
-    if target_hwnd != 0 {
-        let target = HWND(target_hwnd as *mut _);
-        let mut client = RECT::default();
-        if unsafe { GetClientRect(target, &mut client) }.is_ok() {
-            let mut tl = POINT {
-                x: client.left,
-                y: client.top,
-            };
-            let mut br = POINT {
-                x: client.right,
-                y: client.bottom,
-            };
-            unsafe {
-                let _ = ClientToScreen(target, &mut tl);
-                let _ = ClientToScreen(target, &mut br);
-            }
-            if br.x > tl.x && br.y > tl.y {
-                return RECT {
-                    left: tl.x,
-                    top: tl.y,
-                    right: br.x,
-                    bottom: br.y,
-                };
-            }
-        }
-    }
-    let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1280);
-    let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(720);
-    RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
     }
 }
 
@@ -403,9 +383,11 @@ fn create_overlay_window(rect: RECT) -> Result<HWND> {
     }
     .context("CreateWindowExW for DirectComposition overlay failed")?;
 
-    unsafe {
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return Err(err).context("SetLayeredWindowAttributes failed");
     }
     Ok(hwnd)
 }

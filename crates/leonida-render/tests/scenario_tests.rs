@@ -21,13 +21,31 @@ fn lyrics_layout_multi_resolution_and_dpi_zero_overlap() {
     ];
 
     // Consecutive 2-line and 3-line wrapped EN+ZH stanzas
-    let items = vec![
-        LyricMeasureInput { index: 0, height: 64.0 },
-        LyricMeasureInput { index: 1, height: 96.0 },
-        LyricMeasureInput { index: 2, height: 72.0 },
-        LyricMeasureInput { index: 3, height: 108.0 },
-        LyricMeasureInput { index: 4, height: 68.0 },
-        LyricMeasureInput { index: 5, height: 92.0 },
+    let items = [
+        LyricMeasureInput {
+            index: 0,
+            height: 64.0,
+        },
+        LyricMeasureInput {
+            index: 1,
+            height: 96.0,
+        },
+        LyricMeasureInput {
+            index: 2,
+            height: 72.0,
+        },
+        LyricMeasureInput {
+            index: 3,
+            height: 108.0,
+        },
+        LyricMeasureInput {
+            index: 4,
+            height: 68.0,
+        },
+        LyricMeasureInput {
+            index: 5,
+            height: 92.0,
+        },
     ];
 
     for (w, h, dpi) in viewports {
@@ -43,7 +61,8 @@ fn lyrics_layout_multi_resolution_and_dpi_zero_overlap() {
             .collect();
 
         for active_idx in [0usize, 2, 5] {
-            let placed = solve_lyrics_layout(&scaled_items, active_idx, h, active_gap, inactive_gap);
+            let placed =
+                solve_lyrics_layout(&scaled_items, active_idx, h, active_gap, inactive_gap);
             assert_eq!(placed.len(), scaled_items.len());
 
             // Active line centered on 0.46 * viewport_h anchor
@@ -95,10 +114,23 @@ fn lyrics_layout_multi_resolution_and_dpi_zero_overlap() {
 #[test]
 fn lyrics_layout_edge_cases_empty_and_single_line() {
     assert!(solve_lyrics_layout(&[], 0, 1080.0, 22.0, 14.0).is_empty());
-    assert!(solve_lyrics_layout(&[LyricMeasureInput { index: 0, height: 40.0 }], 0, 0.0, 22.0, 14.0).is_empty());
+    assert!(solve_lyrics_layout(
+        &[LyricMeasureInput {
+            index: 0,
+            height: 40.0
+        }],
+        0,
+        0.0,
+        22.0,
+        14.0
+    )
+    .is_empty());
 
     let single = solve_lyrics_layout(
-        &[LyricMeasureInput { index: 0, height: 50.0 }],
+        &[LyricMeasureInput {
+            index: 0,
+            height: 50.0,
+        }],
         0,
         1080.0,
         22.0,
@@ -206,7 +238,7 @@ fn overhead_animator_fade_and_deadzone_stability() {
     };
 
     // Frame 1: fade-in starts
-    anim.step(&[cap.clone()], &cfg, 0.05);
+    anim.step(std::slice::from_ref(&cap), &cfg, 0.05);
     assert!(anim.has_any());
     assert!(anim.is_animating());
 
@@ -230,14 +262,19 @@ fn overhead_animator_fade_and_deadzone_stability() {
     assert!(!anim.has_any());
 
     // Font scale sanity check
-    let px_1080 = compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
-    let px_4k = compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+    let px_1080 =
+        compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+    let px_4k =
+        compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
     assert!((px_4k - px_1080 * 2.0).abs() < 0.5);
 }
 
 #[test]
 fn radio_speaker_label_sanitization() {
-    assert_eq!(sanitize_speaker_label(Some("Lazlow"), "V-Rock"), Some("Lazlow"));
+    assert_eq!(
+        sanitize_speaker_label(Some("Lazlow"), "V-Rock"),
+        Some("Lazlow")
+    );
     assert_eq!(sanitize_speaker_label(Some("  "), "V-Rock"), None);
     assert_eq!(sanitize_speaker_label(Some("OFF"), "V-Rock"), None);
     assert_eq!(sanitize_speaker_label(Some("ST#1234"), "V-Rock"), None);
@@ -263,7 +300,9 @@ fn hdr_and_sdr_display_color_invariants() {
     assert_eq!(hdr.swapchain_format, DXGI_FORMAT_R16G16B16A16_FLOAT);
     assert!((compute_white_scale(240.0) - 3.0).abs() < 1e-5);
     assert!((resolve_paper_white_nits(HdrWhiteLevelMode::Auto, 200.0) - 200.0).abs() < 1e-5);
-    assert!((resolve_paper_white_nits(HdrWhiteLevelMode::FixedNits(320.0), 200.0) - 320.0).abs() < 1e-5);
+    assert!(
+        (resolve_paper_white_nits(HdrWhiteLevelMode::FixedNits(320.0), 200.0) - 320.0).abs() < 1e-5
+    );
     let hdr_white = hdr.hex(0xFFFFFF, 0.8);
     assert!((hdr_white.r - 3.0).abs() < 1e-4);
     assert!((hdr_white.a - 0.8).abs() < 1e-5);

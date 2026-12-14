@@ -29,7 +29,7 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 | 路人对话 | 字幕跟随说话人，随距离淡出，多人同时开口时错开排列。 |
 | 歌词 | 在画面右侧滚动，当前句可同时显示原文和译文。 |
 
-**战术板只展示警频补充的情报。** 追捕期间，目击位置、行进方向、载具、衣着和增援会随通报更新。时间表示距上次通报过了多久。警星沿用游戏原有显示，单纯升星不会弹板。情报过期后板面收起，警频字幕仍可独立显示。
+**战术板只展示警频补充的情报。** 追捕中，目击位置、行进方向、车辆、衣着和增援会随通报更新。电台安静下来后，最近的情报仍留在板上，时钟图标标出较早的通报。撤回时清掉对应内容，消星时清空整板。单纯升星不会弹板，也不会重复显示警星。
 
 ## 安装
 
@@ -66,6 +66,8 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 <summary><b>语言、位置和独立开关</b></summary>
 
 `music`、`radio`、`npc` 和 `police` 都有各自的 `display` 选项。可填 `target_only`（译文）、`source_only`（原文）、`bilingual`（双语）或 `off`（关闭）。缺少其中一种文本时会尝试使用另一种。
+
+已有配置也会保留本轮追捕的情报。喜欢旧版自动收起的方式，可在 `[police]` 中设置 `keep_intel_until_clear = false`。
 
 只想看警频字幕时，修改现有的 `[police]` 段。
 

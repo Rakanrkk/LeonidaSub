@@ -29,7 +29,7 @@ LeonidaSub builds on [GameSub / LocalizationPlus](https://github.com/liusihang/V
 | Pedestrians | Short lines follow the person speaking, with distance fading and overlap handling. |
 | Music | Lyrics scroll on the right. The current line can show both languages. |
 
-**Dispatch board.** During a pursuit, the board shows additional details reported over the radio. Sightings, locations, vehicle descriptions, outfits and responding units have separate lifetimes. Times are report ages. The board leaves wanted stars to the game and disappears when its information expires. A call can show a subtitle with no board at all.
+**Dispatch board.** Sightings, locations, vehicle descriptions, clothing and unit reports stay on screen during a pursuit, even when the radio goes quiet. A clock marks older reports. Corrections and withdrawals update the relevant details. The board clears when the pursuit ends. A change in wanted level alone leaves it hidden, and the game draws the stars.
 
 ## Installation
 
@@ -66,6 +66,8 @@ Hotkey changes last for the session. Edit [LeonidaSub.toml](LeonidaSub.example.t
 <summary><b>Languages, placement and independent switches</b></summary>
 
 Each of `music`, `radio`, `npc` and `police` has a `display` option. Choose `target_only`, `source_only`, `bilingual` or `off`. Missing text falls back to the other available line.
+
+Existing configurations also keep the latest reports. For the previous timeout behavior, set `keep_intel_until_clear = false` in `[police]`.
 
 To keep police speech alone, edit the existing section.
 

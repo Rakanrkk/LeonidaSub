@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- | --- |
 | [Car radio](../crates/leonida-asi/src/probe.rs) | Station, current slot, entry hash or stream ID. A unique duration can resolve some remaining tracks. | The playing cue or the active song's lyric window. A late ID invalidates the previous match even when the player object is reused. |
 | [Ambient speech](../crates/leonida-asi/src/probe/npc.rs) | Match the active sound instance and its audio identifiers. Ignore ambiguous tracks. | Time the cue and project the speaker each frame. The nearby-pedestrian fallback can check line of sight when a native entity handle exists. The spatial grid alone cannot. |
-| [Dispatch](../crates/leonida-asi/src/probe/police.rs) | Resolve the playing scanner phrase and validate the speech slot. Disambiguate shared IDs by duration when possible. | One timed caption plus [expiring dispatch facts](../crates/leonida-db/src/police_fsm.rs). A report can supply one without the other. |
+| [Dispatch](../crates/leonida-asi/src/probe/police.rs) | Match the scanner phrase and sound instance, then wait for playback to advance. Use duration to resolve shared IDs. | Audio progress selects the caption. A report updates [pursuit details](../crates/leonida-db/src/police_fsm.rs) once. Major events have their own timer. |
 
 ## Display rules
 

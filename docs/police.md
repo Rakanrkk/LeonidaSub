@@ -4,7 +4,7 @@
 
 [安装](../README.zh-CN.md#安装) · [播放与渲染](design.zh-CN.md) · [字幕库与警情面板来源](../NOTICE.md#简体中文)
 
-警频语音和战术情报分别计时。追捕期间收到补充情报才显示战术板，情报过期或追捕结束时收起。仅通缉等级变化不会弹板，无通缉时收到新呼叫仍可显示字幕。`[M3_HIT]` 记录匹配到的语音，`[M3_DRAW]` 记录实际画出的图层。
+警频字幕跟随语音进度。战术板在追捕中收到补充情报才出现，电台安静时保留最近通报。单纯升星不会弹板，无通缉时的新呼叫也可以显示字幕。
 
 ## 游戏内检查
 
@@ -15,6 +15,7 @@
 | 切换插件后没有反应 | 看最新的 `ViceHook: hook=` 启动行。1.0.2.1 完整匹配时有 `anchors=19/19` 和插件版本。 |
 | 预览或字幕不可见 | 找 `Overlay: InlineDComp OK` 和 `[OVERLAY_ERR]`。确认游戏在前台，`render.opacity` 大于 0.01。 |
 | 警频无字幕 | 看 `DB Ready` 是否有 `police=true`，`[M3]` 是否有活动语音，`[M3_HIT]` 是否命中。检查 `police.display` 和 `show_caption`。 |
+| 字幕时机异常 | `[M3_WAIT]` 表示等待起播。看 `[M3_START]` 里的 `clock`、`elapsed_ms` 和 `wait_s`，再比对同一 `wave` 的 `[M3_HIT]` 和 `[M3_DRAW]`。`sound_ms` 是录音总长。 |
 | 听到播报却没有战术板 | `W` 表示原生通缉等级。仅阶段变化或普通呼叫时，`card=false` 正常。收到额外情报且仍在通缉时检查 `show_status_card`。 |
 | 画面和日志看似对不上 | `[M3_DRAW]` 在图层组合变化或手动诊断时记录。预览带 `preview=true`，退出后再核实实况。 |
 
@@ -22,7 +23,10 @@
 
 - 车台和警频都按实际播报出字幕，分别位于原生对白的上方和下方。切到双语时，译文在上，原文在下。
 - 目击、失去目视、最后位置、载具和人员描述来自警频标注。待核实的消息保留来源或不确定性。单位目的地与嫌疑人位置分别记录。
-- 警星由游戏显示。调度阶段不生成空板。时间表示消息距今多久。默认单条情报保留 45 秒，整板无新情报 30 秒后收起，部署消息保留 20 秒，事件提示 6.5 秒。
+- 警星由游戏显示。单纯的调度阶段变化不会生成空板。时间表示消息距今多久，超过一分钟按分钟显示。地点和行进情况来自不同通报时，分行显示各自的时间。
+- `[police]` 中的 `keep_intel_until_clear` 默认为 `true`。位置、车辆、人员、风险和每个单位的最近通报一直保留，直到有新消息更正、明确撤回或追捕结束。旧配置会自动采用这个默认值。
+- 默认 30 秒没有新目击时，彩色信号会换成时钟。收到新的衣着或车辆描述不会让旧目击重新高亮。单位通报 20 秒后也换成时钟。重大事件横幅独立显示 6.5 秒（`major_event_duration_sec`）。
+- 设 `keep_intel_until_clear = false` 恢复定时清除。单条情报默认保留 45 秒（`fact_expire_sec`），整板无新情报 30 秒后收起（`status_idle_timeout_sec`），单位通报保留 20 秒（`deployment_duration_sec`）。保留情报时，前两项中较短的时限控制目击高亮，第三项控制单位高亮。
 - 消星会清除本轮追捕信息并阻止旧语音再次出现。之后收到的新呼叫仍可在无通缉时出字幕。
 - `show_caption`、`show_status_card` 和 `show_major_event_banner` 各自控制字幕、状态板和事件提示。设 `display = "off"` 可关闭整个警频频道。
 
@@ -39,6 +43,8 @@
 
 同时检查 Scanner 的 `+0x248` 和 `+0x55C0` 两组语音实体。队列与实体都没有可用语音，且有星或存在报告时，再查活动语音池。辅助来源需要警频说话人或结构化标注。按语音实例、播放器、代次和编号去重。
 
+短语和活动语音都进入状态 5 后，录音仍可能排队。完整匹配声音池时，插件等待同一代声音实例的已播时间大于零，跳过无效值。字幕按当前进度进入和退出对应的时间段，句间留白。进度停住时保持当前句，向前跳时直接取对应句。每段录音只提交一次情报。游戏版本缺少声音池定位点时才用本地计时，日志标为 `clock=local`。
+
 现场样本的当前索引为 1，共 2 个短语。播放器和请求都给出 `A978FF02`，声音槽 582、请求 15、进度 882/2940 ms。低 29 位 `0978ff02` 对应 `audio_68c21000_0978ff02`，标注为 `wantedPhase=reported`。同号音频按时长区分，无法唯一确定时跳过。回归样本覆盖跨库重号 `193af0ca` 和同库后缀变体 `0d94db51`。
 
 ## 本地回归
@@ -51,8 +57,8 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 6 个音频地址，覆盖纯字幕、车辆情报、消星清理、预览、暂停、重载和卸载。
+额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 6 个音频地址，覆盖排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。
 
-`python scripts/probe_rvas.py --exe <game-exe> verify-all` 用于静态检查，依赖 Capstone。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 19 个定位点。命中真实语音和画面位置需另外核对。
+`python scripts/probe_rvas.py --exe <game-exe> verify-all` 用于静态检查，依赖 Capstone。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 19 个定位点。有播报后加 `--require-dispatch`，检查最近一次启动后的语音进度、同一音频的字幕匹配和非预览字幕图层。日志无法衡量扬声器的延迟，声画同步和位置还需在游戏里核对。
 
 [原始采集与字段说明](m0-analysis.md) · [备份、安装和回退](releasing.zh-CN.md)

@@ -16,7 +16,7 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606036.json disasm GET_PLAYER_WANTED_LEVEL --depth 0 --max-insns 12
 ```
 
-`sections`、`search-strings` 和 `verify-all` 只需游戏文件和仓库源码。`list-natives` 和 `disasm` 还会打开 [ViceHook 收录的 NativeDB](https://github.com/0x000NULL/vicehook/blob/main/data/natives-1794606036.json)。此表有 6,829 条记录，下文摘录其名称、ID、RVA、声明和可信度。来源及 CC BY 4.0 署名见 [NOTICE.md](../NOTICE.md)。这些声明中含有推断结果，尤其要留意 `GET_AMBIENT_VOICE_NAME_HASH` 的返回值。
+`sections`、`search-strings` 和 `verify-all` 只需游戏文件和仓库源码。`list-natives` 和 `disasm` 还会打开 [ViceHook 收录的 NativeDB](https://github.com/0x000NULL/vicehook/blob/496b2150291f2bfaa74271e2d0c8d391a270cc79/data/natives-1794606036.json)。此表有 6,829 条记录，下文摘录其名称、ID、RVA、声明和可信度。原表由 [ScriptHook VI 贡献者](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md)以 CC BY 4.0 发布，详见[上游署名](../NOTICE.md#简体中文)。这些声明中含有推断结果，尤其要留意 `GET_AMBIENT_VOICE_NAME_HASH` 的返回值。
 
 | 检查位置 | 计数的含义 |
 | --- | --- |

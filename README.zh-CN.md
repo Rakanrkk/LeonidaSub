@@ -1,155 +1,103 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/cover.svg" alt="LeonidaSub" width="100%">
+</p>
 
-# LeonidaSub
+<p align="center">
+  <a href="README.md">English</a> · <b>简体中文</b> &nbsp;·&nbsp;
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip"><b>下载 Windows x64</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest">版本说明与校验值</a>
+</p>
 
-**GTA VI PC 原生内存直读四路字幕 & 144 Hz 路人头顶 3D 浮字 `.asi` Mod**
+<p align="center">
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?color=ce5578&amp;label=LeonidaSub"></a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml"><img alt="Windows CI" src="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5466a4"></a>
+</p>
 
-零声纹识别 · 亚毫秒无锁直读 · 144 Hz 硬件 GPU 插值 · 4K HDR10 & DLSS 4x MFG 兼容
+**LeonidaSub** 为《侠盗猎车手 VI》的汽车电台、警用电台、路人对话和歌曲加上字幕。插件按游戏实际播放进度查找本地字幕，装好字幕库后可以离线使用。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg)](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?include_prereleases)](https://github.com/Rakanrkk/LeonidaSub/releases)
-[![Game Build](https://img.shields.io/badge/GTA%20VI-1.0.2.1%20(1794606036)-green.svg)](#兼容矩阵)
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](Cargo.toml)
+![左侧为调度情报，右侧车台字幕在上、警频字幕在下，中间留给游戏原生对白](docs/assets/dispatch.png)
 
-[English](README.md) | **简体中文**
+*两处画面均取自插件的布局预览。右图两路字幕之间的空白留给游戏原生对白。*
 
-</div>
+| 频道 | 显示位置 |
+| --- | --- |
+| 汽车电台 | 主持人、新闻、广告等节目字幕居中显示在原生对白上方。 |
+| 警用电台 | 居中显示在原生对白下方，与汽车电台共用字体、描边和说话人样式。 |
+| 路人对话 | 字幕跟随说话人，随距离淡出，多人同时开口时错开排列。 |
+| 歌词 | 在画面右侧滚动，当前句可同时显示原文和译文。 |
 
----
+**战术板只展示警频补充的情报。** 追捕期间，目击位置、行进方向、载具、衣着和增援会随通报更新。时间表示距上次通报过了多久。警星沿用游戏原有显示，单纯升星不会弹板。情报过期后板面收起，警频字幕仍可独立显示。
 
-## 为什么选择 LeonidaSub？
+## 安装
 
-传统外置字幕叠加层需要持续录屏/抓桌面音频，再对数 GB 声纹库做实时检索——不仅存在 1–3 秒延迟、占用大量 CPU，在枪战、爆炸或引擎轰鸣时也极易误判或漏检。
+实测环境为 Windows x64、GTA VI 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`）、Larp 和 ViceHook `0.3.4`。其他游戏版本和兼容层仍需实机验证。游戏、加载器和字幕库均需单独准备。
 
-**LeonidaSub** 以纯 Rust 单文件 `.asi` 插件形式直接运行在游戏进程内，通过 14 组唯一 AOB 内存锚点无锁直读电台曲目、精确播放时钟、说话路人的 3D 头骨坐标与警用调度队列，彻底告别声纹识别。
+1. 按所用兼容层的说明安装 [ViceHook](https://github.com/0x000NULL/vicehook#install)。找到正在生效的 `ViceHook.dll`，插件只装在它所在的目录。
+2. 下载 [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip)，解压到临时文件夹。初次安装时，将下面六个文件复制到插件目录。
+   ```text
+   LeonidaSub.asi
+   LeonidaSub.toml
+   LeonidaSub.example.toml
+   leonidasub-pack.exe
+   install-subtitles.bat
+   update-leonidasub.bat
+   ```
+3. 在插件目录双击 `install-subtitles.bat`。选 **1** 安装四路字幕，下载约 165 MiB，建议预留 3 GiB。选 **2** 跳过警频，下载约 30 MiB，建议预留 200 MiB。字幕库保存在 `LeonidaSub/db/`。已有兼容的 GameSub 库时，直接将 `general.db_dir` 设为它的绝对路径即可。
+4. 进入实际游玩画面，按 **End** 检查布局，再按一次退出预览，等待游戏内播报。
 
-| 对比维度 | 传统声纹识别外挂 | **LeonidaSub（原生 `.asi` 直读）** |
-| --- | --- | --- |
-| 识别延迟与抗干扰 | 1 – 3 秒（枪战/爆炸/引擎声易失灵） | **0 延迟**（直接读取游戏内存状态） |
-| 运行时 CPU 开销 | 15 – 30% CPU + 持续音频采集 | **约 0.02 ms / 帧**（256 槽 `VirtualQuery` 页缓存） |
-| 字幕数据包下载体积 | 约 2.1 GB（绝大部分为 `.npy`/`.bin` 声纹） | **约 30 MB**（三路）/ **约 165 MB**（全四路，HTTP Range 跳过声纹） |
-| 街头路人对话 | 底部纯文本（分不清谁在说话） | **144 Hz GPU 插值头顶 3D 浮字**（直读 `SKEL_Head` 头骨） |
-| 警用无线电内存占用 | ~3 GB 声纹索引常驻内存 | **约 17 MB**（111 万条 B-tree SQLite 按需点查） |
-| HDR10 与 DLSS 4x MFG | 易破坏 MPO 独立翻转与补帧节奏 | **MPO BGRA8 / scRGB FP16**，零 `g_AudioScriptLock` 锁竞争 |
+安装器从 [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 获取所需文件。该版歌词和汽车电台提供简繁中文，选择繁体时，路人和警频各自回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md)。
 
----
+## 默认按键
 
-## 核心功能
+| 按键 | 功能 |
+| --- | --- |
+| **Page Up** | 显示或隐藏全部字幕。 |
+| **Page Down** | 在译文和双语之间切换汽车电台、路人和警频。保留歌词设置，已关闭或仅原文的频道也保持原样。 |
+| **End** | 开关布局预览。预览使用自拟台词。 |
+| **Pause** | 在游玩时把诊断信息写入 `LeonidaSub.probe.log`。 |
+| **Insert** | ViceHook 默认重载键，会重新加载**全部插件**。 |
 
-1. **车载电台 + 右侧同步双语歌词（歌曲 / 谈话 / 新闻 / 广告 / 播客全覆盖）**
-   - 无锁直读 `g_RadioManager` + `g_RadioClockMgr_slot`（0.01 秒级曲内进度），严格校验车辆电台通电（`+0x3D7`）与播放态（`+0x94 == 2`），车未发动或关闭电台时绝不误显歌词。
-   - 右侧滚动双语歌词面板（798 首 / 32,172 句歌词）带柔和渐隐背幕与均衡器动效。
-   - 电台谈话、播客、新闻与广告（5,109 轨 / 33,728 句）采用与 GTA VI 原生底部字幕一致的无框纯文字 + 柔和描边投影样式，自动清洗乱码/十六进制说话人标签。
-2. **极简 GTA VI 原生风格路人头顶 3D 浮字（144 Hz 硬件 GPU 插值）**
-   - 通过 `g_PedSpatialGrid`（`FindPedsInSphere`）多路人无 GC 扫描并逐帧投影真实头骨 `SKEL_Head (idx 218)`（35,485 轨 / 82,134 句）。
-   - 极简纯文字 + 柔和描边阴影（无边框、无背景盒、无赛博徽章），支持跟随 `small` / `medium` / `large` 原生字幕字号档位，2D 防重叠自动避让准星与底部官方剧情字幕。
-   - 每位说话路人拥有独立紧凑的 `IDCompositionSurface` 与 `C0` 连续 **144 Hz GPU `IDCompositionAnimation`** 位移插值，零 4K 主画布重绘、零锯齿回跳。
-3. **警用无线电 + 左上角三段式战术卡片**
-   - 无锁读取 `GetPedWantedLevel` 与 `g_PoliceScanner`，通过 17 MB 轻量哈希表 + SQLite 主键按需点查覆盖 **1,112,690** 条警频语音与 `police-metadata.sqlite` 战术标注（全四路联合启动仅约 450 ms）。
-   - 内置 13 域净室战术状态机：目击锁定/丢失侧条、位置与载具/徒步状态、威胁标签、嫌犯衣着色块、增援倒计时、红色重大事件横幅，消星（0 星）瞬间清空。
-4. **全程鼠标穿透、暂停零假死、支持 `Insert` 热重载**
-   - 叠加窗通过一次性 `WH_GETMESSAGE` 建在游戏 120 Hz 主 UI 线程（`user32.dll!DefWindowProcW`），取消 `WS_EX_TOPMOST` 并启用 `WS_EX_LAYERED | WS_EX_TRANSPARENT`：切出到桌面/其他软件 0 延迟被覆盖且完全不拦截鼠标点击，暂停再久不假死，ViceHook `Insert` 重载无死锁。
+快捷键切换只对当前会话生效。要保留自己的设置，编辑 [LeonidaSub.toml](LeonidaSub.example.toml)。多数改动约一秒生效。更换字体或原地替换数据库文件后请重载插件。
 
----
+<details>
+<summary><b>语言、位置和独立开关</b></summary>
 
-## 一分钟上手安装
+`music`、`radio`、`npc` 和 `police` 都有各自的 `display` 选项。可填 `target_only`（译文）、`source_only`（原文）、`bilingual`（双语）或 `off`（关闭）。缺少其中一种文本时会尝试使用另一种。
 
-1. 前往 [GitHub Releases](https://github.com/Rakanrkk/LeonidaSub/releases) 下载 **`LeonidaSub-windows-x64.zip`**。
-2. 将压缩包内全部文件解压到游戏的 `mods/` 目录（例如 `GTA6PC/Larp/mods/`）。
-3. **一键下载纯字幕包**：双击 `mods/` 目录下的 **`install-subtitles.bat`**。
-   - 选 **`[1]` 全四路完整包**（音乐 + 电台 + 路人 + 警用战术卡，仅需下载约 165 MB）；
-   - 选 **`[2]` 极速三路包**（音乐 + 电台 + 路人，仅需下载约 30 MB）。
-   - 工具通过 HTTP Range 从上游公开 Release 仅拉取纯 SQLite 字幕与元数据，自动跳过约 1.9 GB 的声纹文件；支持断点续传跳过已完成文件。
-4. **启动 GTA VI**，LeonidaSub 将由 ViceHook 自动加载生效。
-5. **后续一键更新**：双击 `mods/` 目录下的 **`update-leonidasub.bat`**（或运行 `leonidasub-pack.exe update`），自动从 GitHub Releases 拉取最新版并校验 `SHA256SUMS.txt`，安全热替换 `LeonidaSub.asi`（游戏开着也能更新，切回游戏按 `Insert` 即刻生效），完整保留你的 `LeonidaSub.toml` 与字幕库。
+只想看警频字幕时，修改现有的 `[police]` 段。
 
-> 如果你本机已有旧版 `GameSubOverlay` 数据库目录，也可以直接用 `leonidasub-pack.exe` 本地剥离声纹文件：
-> ```powershell
-> leonidasub-pack.exe strip 旧版\db\GameSub mods\LeonidaSub\db
-> ```
-
-安装完成后 `mods/` 目录结构：
-
-```text
-mods/
-├── LeonidaSub.asi
-├── LeonidaSub.toml
-├── leonidasub-pack.exe
-├── install-subtitles.bat
-├── update-leonidasub.bat
-└── LeonidaSub/
-    └── db/
-        ├── music/
-        ├── radio/
-        ├── npc/
-        └── police/
+```toml
+[police]
+display = "bilingual"
+show_caption = true
+show_status_card = false
+show_major_event_banner = false
 ```
 
----
+战术板的 `anchor` 支持 `top_left`、`top_right`、`bottom_left`、`bottom_right`、`above_minimap`（小地图上方）和 `below_wanted`（原生警星下方）。选了右侧位置且歌词占用右侧时，板面暂时移到左侧。布局按预留区域避让状态条和小地图，自定义 HUD 或游戏安全区可能改变实际间距。
 
-## 兼容矩阵
+`general.language` 默认 `zh-Hans`，繁体用 `zh-Hant`。按游戏内的字幕大小手动设置 `npc.native_subtitle_size`。需要显示歌名和歌手时，开启 `music.show_header_card`。与其他模组的快捷键冲突时，可关闭对应菜单或调整 `[hotkeys]`。
 
-| 组件 | 支持范围 |
+</details>
+
+## 更新与卸载
+
+**从 v0.1.0 或 v0.1.1 升级，请先手动更新一次。** 将新包解压到单独文件夹。保留原来的 `LeonidaSub.toml` 和 `LeonidaSub/db/`，只替换安装清单里的另外五个文件。旧版更新器可能覆盖共享插件目录中的同名文件。
+
+从 v0.1.2 起，双击 `update-leonidasub.bat` 可检查 GitHub Releases、按 `SHA256SUMS.txt` 核对压缩包并安装新版本。只查版本可运行 `leonidasub-pack.exe update --check`。更新后回到游戏按 **Insert** 或重新启动。字幕库单独安装和更新。
+
+卸载时先退出游戏，移除安装清单中的文件和插件日志。可留存个人配置和字幕库供以后使用，删除前请确认其他插件没有共用该库。
+
+## 常见问题
+
+| 现象 | 排查方法 |
 | --- | --- |
-| 游戏版本 | GTA VI Xbox Series `1.0.2.1`（PE 时间戳 `1794606036`） |
-| PC 兼容层 | VODKA、LarpCity（`larp`）、Darner、VIctory |
-| Script Hook ABI | ViceHook `0.3.x` / `0.9.0+`（零 `.lib` 依赖，动态加载导出表） |
-| 显示与超分/补帧 | 1080p–4K、SDR & HDR10（MPO `BGRA8` / `FP16 scRGB`）、DLSS 4x MFG、RenoDX |
+| 按 **End** 没有画面 | 回到正常游玩画面，按一次 **Page Up** 再试。检查 ASI 旁的日志是否有 `InlineDComp OK`，确认 ViceHook 只加载了一份插件。 |
+| 预览正常，游戏中没有字幕 | 退出预览，在日志里找 `DB Ready` 和对应频道数量。确认 `db_dir` 指向包含各频道子目录的文件夹。 |
+| 有警频字幕，没看到战术板 | 单纯升星或一般呼叫不会开板。详见[警频识别与显示条件](docs/police.md)。 |
+| 下载中断 | 重新运行安装器，会复用已安装的有效文件。选项 2 会保留之前下载的警频库。 |
 
----
+[反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.md) · [项目设计](docs/design.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
 
-## 快捷键与配置热重载
-
-默认快捷键已避开 VODKA、Kerosene 与 ViceHook 占用的全部 `F1`–`F12`、`Alt`、`[`、`]` 与 `` ` `` 键位：
-
-| 快捷键 | 功能 |
-| --- | --- |
-| `PageUp` | 显示 / 隐藏全部叠加层 |
-| `PageDown` | 切换电台、路人、警频的显示模式（仅译文 ↔ 双语） |
-| `End` | 开启 / 关闭全四路布局预览 |
-| `Pause` | 手动向 `LeonidaSub.probe.log` 写入一次内存诊断快照 |
-| `Insert` | ViceHook 插件热重载 |
-
-修改 `mods/LeonidaSub.toml`（完整字段见 [LeonidaSub.example.toml](LeonidaSub.example.toml)）保存后约 1 秒内自动热生效：
-
-- `general.language`：目标语言代码（`"zh-Hans"`、`"zh-Hant"` 等，自动发现 `subtitles.<lang>.sqlite`）。
-- `render.hdr_white_level`：`{ mode = "auto" }`（MPO `BGRA8` 跟随系统 SDR 白电平）或 `{ mode = "fixed_nits", nits = 500.0 }`（`FP16 scRGB` 对齐 RenoDX 纸白）。
-- `music.display` / `radio.display` / `npc.display` / `police.display`：`"off"` / `"target_only"` / `"source_only"` / `"bilingual"`。
-- `npc.native_subtitle_size`：`"small"` / `"medium"` / `"large"`（对应游戏原生字幕大小档位）。
-
----
-
-## 后续路线图（v0.2+）
-
-完整规划见 [ROADMAP.md](ROADMAP.md)：
-1. 流畅度与渲染性能深度优化
-2. 整体代码结构与模块重构优化
-3. 细节 Bug 修复与 29 台电台/警频边界加固
-4. 优化路人头顶浮字显示逻辑：改为基于**可听见性**过滤（听不见不显示，能听见的都显示，不再死卡视线遮挡）
-5. 制作完整的游戏内 UI/UX 交互与可视化配置页面
-6. 审视并打磨完整显示链路的优雅度与跨层通用性
-
----
-
-## 从源码构建
-
-需要 Windows x64 环境与 Rust `1.80+`（stable）：
-
-```powershell
-cargo test --workspace
-cargo build --release -p leonida-asi -p leonida-pack -p leonida-render
-```
-
-编译产物位于 `target/release/LeonidaSub.dll`（重命名为 `LeonidaSub.asi` 即可使用）。如需在本地跑四路真实字幕库压测，可先设置环境变量 `LEONIDASUB_TEST_DB_DIR` 指向你的 `db/` 目录再执行 `cargo test`。
-
----
-
-## 开源协议与致谢
-
-- **LeonidaSub**：[MIT License](LICENSE)
-- **ViceHook**（[`0x000NULL/vicehook`](https://github.com/0x000NULL/vicehook)）：MIT License
-- **GTA VI NativeDB**（经 ViceHook 分发）：CC BY 4.0
-- **社区字幕数据集与视觉设计参考**：感谢 [`liusihang/Veyra-LocalizationPlus`](https://github.com/liusihang/Veyra-LocalizationPlus) 与 [`liusihang/GTAVI-LocalizationPlus-Translations`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 提供的社区外置字幕库及电台歌词/警频卡片视觉范式（LeonidaSub 为完全独立的 MIT 净室实现，仓库本身不包含任何游戏文件或第三方字幕库）。
-
-完整第三方声明见 [NOTICE.md](NOTICE.md)。
+独立社区项目。感谢 [ViceHook](https://github.com/0x000NULL/vicehook)、[Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和翻译贡献者。[完整署名](NOTICE.md)

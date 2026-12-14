@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1440 344" width="1440" height="344" role="img" aria-labelledby="title">
+  <title id="title">LeonidaSub</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#473583"/>
+      <stop offset=".32" stop-color="#be5f9c"/>
+      <stop offset=".53" stop-color="#ff8d89"/>
+      <stop offset=".69" stop-color="#ffc980"/>
+      <stop offset="1" stop-color="#6c58a2"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#fd8582"/>
+      <stop offset=".21" stop-color="#ac5d9e"/>
+      <stop offset=".61" stop-color="#48428a"/>
+      <stop offset="1" stop-color="#20234c"/>
+    </linearGradient>
+    <linearGradient id="shade" x2="1" y2="0">
+      <stop stop-color="#0c1228"/>
+      <stop offset=".27" stop-color="#151739" stop-opacity=".99"/>
+      <stop offset=".48" stop-color="#211848" stop-opacity=".85"/>
+      <stop offset=".58" stop-color="#2d1e56" stop-opacity=".48"/>
+      <stop offset=".72" stop-color="#4d2963" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fffbed"/>
+      <stop offset="1" stop-color="#ffca71"/>
+    </linearGradient>
+    <linearGradient id="word" x2=".05" y2="1">
+      <stop stop-color="#ffe3a0"/>
+      <stop offset=".51" stop-color="#ffa583"/>
+      <stop offset="1" stop-color="#ff689a"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#ffe68a" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#ff9c7f" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="rooms" width="11" height="9" patternUnits="userSpaceOnUse">
+      <path d="M0 0h6M3 4h5" stroke="#ffc2a0" stroke-width="1.5" opacity=".73"/>
+    </pattern>
+    <pattern id="balconies" width="42" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 1h42" stroke="#bf6ea2" stroke-width="2"/>
+    </pattern>
+    <path id="frond" d="M0 0Q28-42 74-36Q110-32 128 0L118-10L119-5L111-13L112-9L97-22L101-13L88-23L93-12L80-25L82-16L73-25L76-15L67-26L69-18L63-25L65-16L55-26L57-18L49-24L50-16L44-21L45-14L37-19L37-12L32-17L32-11L26-14L25-8L20-10Q10-5 0 0Z"/>
+    <g id="palm" fill="currentColor">
+      <path d="M-13 267Q30 156-3 1L4 0Q43 154 4 267Z"/>
+      <use xlink:href="#frond" transform="rotate(-32) scale(.83 .82)"/>
+      <use xlink:href="#frond" transform="rotate(-1)"/>
+      <use xlink:href="#frond" transform="rotate(33) scale(1.05 1.23)"/>
+      <use xlink:href="#frond" transform="rotate(69) scale(.73 1.03)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(-47) scale(.76 .73)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(-17) scale(1.08 1.2)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(14) scale(1.1 1.21)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(45) scale(.95 1.15)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(76) scale(.5 .79)"/>
+      <ellipse rx="9" ry="8"/>
+    </g>
+    <g id="rise">
+      <path fill="#52366d" d="M0 0v-100h10v-7h29v6h4V0"/>
+      <path fill="#a05582" d="M0 0v-100h5V0"/>
+      <path fill="url(#balconies)" d="M5-94h38v94H5Z"/>
+      <path fill="#ffaca0" d="M4-103h39v2H4Z"/>
+    </g>
+    <g id="tower">
+      <path fill="#34285b" d="M0 0v-123h6v-10h5v-8h18v6h8v12h6V0Z"/>
+      <path fill="#ff9a85" d="M0 0v-123h2V0ZM6-126v-7h2v7Z"/>
+      <path fill="#784482" d="M5-122h8V0H5Z"/>
+      <path fill="url(#rooms)" d="M17-122h16V-8H17Z"/>
+      <path stroke="#e789a5" fill="none" d="M20-142v-23M-3-121h46"/>
+      <circle cx="20" cy="-166" r="1.5" fill="#ffb299"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1440v344H0Z"/>
+  <circle cx="992" cy="203" r="282" fill="url(#glow)"/>
+  <circle cx="992" cy="187" r="93" fill="url(#sun)"/>
+  <g fill="#ffd8ae" opacity=".57">
+    <path d="M532 122l132-4 39 1 39-5 126 4-98 1-36 3Zm277-35 82-5 25 2 65 1Zm273 39 99-7 97 2-40 3Zm-298 30 104-6 62 6Z"/>
+    <path d="M982 169l204-7-52 5Zm-138 23 197-5 65 4Zm-54 15 163-6 50 4Z"/>
+  </g>
+  <path fill="#bc6389" d="M300 243v-31h362v-33h43v16h15v-9h11v26h23v-70h34v57h23v-39h10v32h4v-61h25v71h22v-41h24v27h14v-18h14v12h15v30h39v-20h30v16h30v-42h11v34h7v-51h35v23h10v-61h25v58h41v-11h33v62h285v23Z"/>
+  <g transform="translate(0 242)">
+    <use xlink:href="#rise" transform="translate(599) scale(1.35 1.25)"/>
+    <use xlink:href="#tower" transform="translate(686) scale(.95 1.22)"/>
+    <use xlink:href="#rise" transform="translate(734) scale(.86 .84)"/>
+    <use xlink:href="#rise" transform="translate(787) scale(.84 .52)"/>
+    <use xlink:href="#rise" transform="translate(836) scale(.9 .76)"/>
+    <use xlink:href="#tower" transform="translate(870) scale(.68 .47)"/>
+    <use xlink:href="#rise" transform="translate(910) scale(.64 .30)"/>
+    <use xlink:href="#rise" transform="translate(1040) scale(.72 .58)"/>
+    <use xlink:href="#tower" transform="translate(1086) scale(.88 .68)"/>
+    <use xlink:href="#rise" transform="translate(1134) scale(1.25 1.21)"/>
+    <use xlink:href="#tower" transform="translate(1196) scale(1.05 1.37)"/>
+    <use xlink:href="#rise" transform="translate(1250) scale(.96 .83)"/>
+    <use xlink:href="#rise" transform="translate(1312) scale(1.23 1.3)"/>
+    <use xlink:href="#tower" transform="translate(1382) scale(.85 1.02)"/>
+    <path fill="#493062" d="M481 1v-23h163v-38h52v30h69v-18h44v14h46v17h199v-18h35v-13h10v11h41v-26h40v23h68v-58h26v41h111v-29h85V1Z"/>
+  </g>
+  <path fill="url(#sea)" d="M0 242h1440v102H0Z"/>
+  <g fill="#ffcb91">
+    <path d="M900 244h163l-42 3h-83Zm19 6h126l-8 2H945Zm36 5h97l-7 2H931Zm-21 8 59-3 36 2-15 2Zm32 3h85l-37 3h-56Zm-31 8 48-3 40 2-5 2Zm33 4h67l-47 3Zm-4 9 64-2 33 3h-74Zm-34 5 64 1-15 2h-30Zm42 7h49l-25 3Zm-14 9 49 1-4 2h-32Z"/>
+  </g>
+  <path fill="#282554" d="M467 235q130-7 260-21t238 0l253 22v5l-249-19q-119-12-241 1l-261 19Z"/>
+  <path d="M489 229q122-10 238-20t239 0l264 25" fill="none" stroke="#3f2958" stroke-width="2"/>
+  <path d="M700 216v26m77-33v33m65-33v33m69-29v29m68-22v22m69-17v17m68-11v11" stroke="#352658" stroke-width="8"/>
+  <path d="M775 218v-24h6m46 17v-21h6m50 23v-22h6m52 26v-22h6m48 25v-20h6m50 27v-20h6" stroke="#3a285a" fill="none" stroke-width="2"/>
+  <path fill="#f5a1a8" d="M669 256h103l-51 2Zm128 19h69l-20 2Zm23-27h76l-28 2Zm-60 44h158l-22 2H773Zm296-13h87l-44 2Zm2-28h239l-52 2h-122Zm53 11h103l-14 2h-81Zm-63 37h194l-58 3Zm-358 23h319l-32 2H773Zm431-9h171l-13 3Z" opacity=".56"/>
+  <path fill="#191c44" d="M1030 344q79-27 137-33l11-4 20-1 6-6 13 2 9-7 24 1 16-9 23 2 40-17 111 4v68Z"/>
+  <g color="#1d1b42">
+    <use xlink:href="#palm" transform="translate(1149 245) scale(.28) rotate(-11)"/>
+    <use xlink:href="#palm" transform="translate(1237 187) scale(.44) rotate(8)"/>
+    <use xlink:href="#palm" transform="translate(1305 161) scale(.56) rotate(-5)"/>
+  </g>
+  <g color="#0e142f">
+    <use xlink:href="#palm" transform="translate(1286 65) rotate(-16) scale(1.18)"/>
+    <use xlink:href="#palm" transform="translate(1448 131) rotate(12) scale(1.14)"/>
+  </g>
+  <path fill="#0e142f" d="M1196 344l84-18-22-6 27-1-6-17 29 11-6-22 28 15 21-7 67-13 22-9v67Z"/>
+  <path fill="url(#shade)" d="M0 0h1440v344H0Z"/>
+  <g fill="none" stroke="#fff2da" stroke-width="2.3" stroke-linecap="round">
+    <path d="M917 111q9 0 12 6 3-7 12-8m85-34q8 0 11 5 4-7 12-8m-23 23q5 1 7 4 2-4 8-5"/>
+  </g>
+  <g transform="translate(69 121) skewX(-8) scale(.94)" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <rect width="125" height="103" x="6" y="3" rx="22" stroke="url(#word)" stroke-width="8"/>
+    <path stroke="#fff" stroke-width="8" d="M31 42v9m18-24v37m19-29v19m19-32v43m18-31v17"/>
+    <path d="M32 83h28m14 0h31" stroke="#fff" stroke-width="7"/>
+  </g>
+  <g transform="translate(212 214) skewX(-8)" font-family="Arial,Helvetica,sans-serif" font-weight="900" font-size="105" letter-spacing="-4">
+    <text fill="white">Leonida<tspan fill="url(#word)">Sub</tspan></text>
+  </g>
+</svg>

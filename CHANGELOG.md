@@ -1,32 +1,41 @@
 # Changelog
 
+## v0.1.2 (2026-12-14)
+
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+
+![Dispatch board and radio layout](docs/assets/dispatch.png)
+
+### Radio and dispatch
+
+- Car radio captions sit above native dialogue and police speech sits below it. Both use the same text renderer. **Page Down** toggles bilingual lines.
+- Dispatch follows the playing speech, including delayed cues. The board only opens for extra information. It leaves the game's own stars, status bars and minimap clear. Locations, vehicle descriptions, separate suspects, outfits, reports and unit updates expire as they age.
+- Fixed stale pedestrian lines, late radio track changes, lyrics highlighting during gaps, and overlays left behind on pause. Reloading a plugin during database startup is covered by a Windows integration test.
+- Added per-channel language fallback and support for ViceHook builds without `gameInView`.
+
+**First install** — Copy the [six plugin files](README.md#installation) next to the active `ViceHook.dll`. Run `install-subtitles.bat` and choose **1** for all channels. Test the layout with **End**. The ZIP contains no game files or subtitle databases.
+
+**Upgrading from v0.1.0 or v0.1.1** — Extract to a separate folder and manually replace the ASI, pack utility, both batch files and example TOML. Keep your own `LeonidaSub.toml` and database. Older updaters may overwrite other files in a shared directory. Restart or press **Insert** in gameplay to reload all ViceHook plugins.
+
+### 中文说明
+
+- 车台在原生对白上方，警频在下方，两路共用字体和描边。**Page Down** 切换双语。
+- 警频按实际播放进度出字幕。战术板只在有补充情报时展开，避让状态条和小地图，警星沿用原版。位置、车辆、多人衣着和增援按通报更新，过期收起。
+- 修复路人旧字幕残留、电台迟到编号漏匹配、间奏高亮和暂停残影。优化加载途中热重载，允许缺少 `gameInView` 的 ViceHook 加载。各频道独立选择可用语言。
+
+**首次安装**请按[插件清单](README.zh-CN.md#安装)复制六个文件，运行 `install-subtitles.bat`，选 **1** 安装四路字幕。**End** 开关预览。
+
+**旧版升级**请单独解压后手动替换 ASI、安装程序、两个批处理文件和示例配置，保留自己的 `LeonidaSub.toml` 和字幕库。旧版更新器可能覆盖其他同名文件。重启游戏或在游玩时按 **Insert** 重载所有 ViceHook 插件。
+
+Tested in single-player on Windows x64 with build 1.0.2.1, Larp and ViceHook 0.3.4. [Feedback · 问题反馈](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)
+
 ## v0.1.1 (2026-12-14)
 
-### Rendering & UX
-- **Native 120/144/240 Hz Hardware Scrolling Lyrics**: Decoupled the right-side car lyrics panel into an independent DirectComposition visual subtree (`chrome_visual` + hardware-clipped `viewport_visual` + 9 per-line `IDCompositionSurface` slots) driven by Cubic Ease-Out `IDCompositionAnimation` ramps (0.36s standard, 0.26s rapid-fire) with right-edge scale anchoring and zero 4K main swapchain redraws during playback.
-- **Zero-Overlap Multi-Line Lyrics Layout**: Replaced fixed row spacing with DirectWrite measured-height cumulative stacking (`solve_lyrics_layout`), supporting 2–3 line wrapped bilingual active stanzas and wrapped neighbor lines with guaranteed vertical breathing gaps.
-- **Native Radio Speaker Outline**: Fixed DirectWrite `SetDrawingEffect` order so speaker prefixes retain full dark outline contrast over bright daylight skies.
-- **DPI & Z-Order Fixes**: Scoped `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` around all `SetWindowPos` / `CreateWindowExW` calls (fixing 150% DPI window blowup) and enforced `HWND_TOPMOST` strictly while the game is foreground with active content, immediately demoting to `HWND_NOTOPMOST` + `SW_HIDE` on focus loss, `Win` key, or `Alt+Tab`.
-
-### Stability & Runtime Engine
-- **Eliminated Pause/Alt-Tab `Application Hang` & Duplicate Loads**: Fixed `SetWindowsHookExW(WH_GETMESSAGE)` to pass `hMod = None` per Win32 same-process hook rules, added non-blocking multi-frame `GameThreadHwndSpawner` retry (never falling back to script-thread HWNDs), and added a process-wide Win32 named semaphore single-instance guard (`Local\LeonidaSub_Singleton_<pid>`).
-- **Fixed Overhead Caption Freeze & NPC Line Matching**: Fixed `IDCompositionSurface::EndDraw` COM release order so grow-only overhead surfaces redraw cleanly across consecutive lines; removed the `small_vars` heuristic that biased matches toward `_01`, dereferenced `audSpeechSound` (`*(act + 0x1C8)`, `+0x1C0`, `+0xD00..+0xE20`), gated playback on `state == 5`, excluded scripted story dialogue bit `0x4`, added teleport `> 50 m` pointer invalidation, and prevented post-duration cue snap-back.
-- **M1 / M3 Hardening**: Hid car lyrics/radio captions during cutscenes (`!is_gameplay_cam_rendering`), fixed M3 2-star+ multi-report oscillation via active `(rep, wave_id)` set tracking, and fixed `prev_wanted` / `prev_police_count` tracking.
-- **Memory & Window Safety**: Switched `anchors.rs` to safe `PeImageBounds::text_slice()`, removed `PAGE_EXECUTE` from readable mask with 4s VQ TTL, prioritized `sgaWindowClass` while excluding `ConsoleWindowClass`, and wired `HotkeysConfig.reload_config_vk`.
-
-### Packaging & Self-Updater
-- **Fixed `update-leonidasub.bat` Argument Quoting**: Stripped trailing `\` from `%~dp0` before passing `"%SCRIPT_DIR%"`.
-- **Rate-Limit-Proof Self-Updater & Strict Verification**: Added automatic `github.com/.../releases/latest` 302 redirect fallback when unauthenticated `api.github.com` hits HTTP 403, enforced mandatory SHA-256 verification (BOM/blank-line safe), checked ZIP offsets, semver no-downgrade comparison, HTTP 206 verification in `fetch`, and atomic `.part` swap with RAII cleanup.
+- Moved scrolling lyrics to independent DirectComposition visuals and measured wrapped lines with DirectWrite.
+- Adjusted NPC projection, radio outlines, window positioning and plugin reload behavior.
+- Added a GitHub release lookup fallback and checksum verification. [Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.1)
 
 ## v0.1.0 (2026-12-14)
 
-Initial public release of **LeonidaSub** for GTA VI PC (Xbox Series 1.0.2.1 build `1794606036` via VODKA / LarpCity / Darner / VIctory + ViceHook `0.3.x` / `0.9.0+`).
-
-### Highlights
-- **Zero-Fingerprint Direct Memory Engine**: Reads all 4 subtitle channels directly from game memory using 14 unique AOB anchors and a 256-slot + 16-slot MRU `VirtualQuery` page cache (~0.02 ms/tick average, zero audio capture, zero `g_AudioScriptLock` contention).
-- **Car Music & Synchronized Bilingual Lyrics**: O(1) `slot.p2F8+0x08` track hash resolution + exact lock-free radio clock (`g_RadioClockMgr_slot`), engine-on/radio-on gating (`ent+0x3D7` / `ent+0x38C`), and active ring-slot verification (`slot+0x80 == station+0x398`).
-- **Native-Style Radio Program Captions**: Clean borderless text matching GTA VI native bottom subtitle styling and size presets, with automatic speaker/station sanitization and multi-tier hash/stream/duration resolution across 5,109 radio segments.
-- **144 Hz GPU-Interpolated 3D Overhead NPC Subtitles**: Projects speaking pedestrians' `SKEL_Head` bone (`idx 218`) at native game frame rate (`script_wait(0)`) into 4 independent DirectComposition hardware visuals (`IDCompositionAnimation` C0 continuous ramp, 2 px font quantization, 2D anti-overlap).
-- **Police Scanner Tactical HUD**: On-demand B-tree SQLite lookup across 1.11M police dispatch entries (~17 MB RAM, ~450 ms total 4-channel startup) driving a 13-domain state machine for visual lock/lost, location, mobility, threat tags, suspect clothing color bars, reinforcement countdowns, and major-event banners.
-- **Game-UI-Thread Click-Through Overlay**: Hosted on the game's 120 Hz UI thread (`user32.dll!DefWindowProcW`), non-topmost `HWND_TOP` with `WS_EX_LAYERED | WS_EX_TRANSPARENT`, SDR MPO `BGRA8` / HDR10 `scRGB FP16`, deadlock-free `Insert` hot-reload, and zero pause-menu hangs.
-- **One-Click Installer & Self-Updater**: `leonidasub-pack fetch` + `install-subtitles.bat` download only SQLite subtitle & metadata tables via HTTP Range requests (~30 MB 3-channel / ~165 MB 4-channel vs 2.1 GB upstream fingerprint packs); `leonidasub-pack update` + `update-leonidasub.bat` check GitHub Releases, verify SHA-256, and hot-update `LeonidaSub.asi` while preserving user configs.
+- Initial Windows plugin for radio, music, ambient dialogue and police dispatch.
+- Shipped the subtitle installer, update utility and offline preview. [Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.0)

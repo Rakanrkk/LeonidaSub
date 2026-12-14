@@ -1,27 +1,47 @@
-# LeonidaSub Architecture & Design Spec
+# Playback and rendering
 
-## Scope
-Cross-layer native in-memory multi-channel subtitle `.asi` mod for GTA VI PC (`1.0.2.1`, PE timestamp `1794606036`), supporting ViceHook `0.3.x` and `0.9.0+` across VODKA, LarpCity, Darner, and VIctory.
+LeonidaSub runs as a Windows x64 ViceHook plugin. It matches audio playback state to a local GameSub database. The ASI does not record desktop audio or contact a server. The separate pack utility accesses GitHub when the player requests a download or update.
 
-## Clean-Room & Compliance Boundaries
-- Repository license: MIT (`LICENSE`). NativeDB references: CC BY 4.0 (`NOTICE.md`).
-- Zero copyrighted game files, fonts, audio, or third-party subtitle databases in repository.
-- Zero GPL code copied from upstream projects (`Veyra-LocalizationPlus`, `GtaSub`). Visual design tokens for radio lyrics, radio captions, and police dispatch are faithfully recreated in original Rust Direct2D/DirectWrite code; NPC 3D overhead subtitles use an original ultra-minimal GTA VI native subtitle aesthetic.
+## From a sound to the screen
 
-## Crate Architecture
-- `leonida-core`: Shared domain types, `HudSnapshot`, `LeonidaConfig` (`LeonidaSub.toml` + mtime hot reload), multi-language selection.
-- `leonida-db`: Pure-subtitle zero-fingerprint SQLite loader (`rusqlite` bundled), multi-language auto-discovery (`subtitles.<lang>.sqlite`), compatible with existing `GameSubOverlay/db/GameSub/` directories without touching `.npy` or fingerprint tables.
-- `leonida-vicehook`: Dynamic `GetModuleHandleW("ViceHook.dll")` + `GetProcAddress` FFI (hard dependency restricted to 0.3.x 28 core exports; 0.9.0+ probed dynamically), verified 1.0.2.1 Native hashes, RAGE `scrVector3` ABI, safe memory read & PE-scoped AOB scanner.
-- `leonida-render`: Hardware-accelerated DirectComposition (`IDCompositionDevice` + `DXGI_ALPHA_MODE_PREMULTIPLIED`) + Direct2D 1.1 + DirectWrite overlay.
-  - HDR10: `DXGI_FORMAT_R16G16B16A16_FLOAT` (`DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709` scRGB) scaled by `paper_white_nits / 80.0` (aligns with RenoDX `renodx_paper_white` or Windows SDR white level).
-  - SDR fallback: `DXGI_FORMAT_B8G8R8A8_UNORM`.
-  - Immune to 4x Ada MFG frame-gen ghosting and RenoDX tonemapping.
-  - Runtime GTA VI native font discovery + automatic scaling from native in-game Subtitle Size setting.
-- `leonida-asi`: Single-file `cdylib` (`LeonidaSub.asi`) orchestrating script-thread memory/native polling, lock-free snapshot swap, and DComp render thread.
-- `leonida-pack`: CLI tool (`leonidasub-pack`) for inspecting and stripping fingerprint tables into compact pure-subtitle packs.
+```mermaid
+flowchart LR
+    game[Game playback] --> hook[ViceHook script]
+    pack[(Local SQLite)] --> lookup[Channel indexes]
+    hook --> lookup
+    lookup --> frame[HUD snapshot]
+    frame --> captions[Radio and dispatch]
+    frame --> people[Pedestrian text]
+    frame --> music[Lyrics]
+    captions --> dcomp[DirectComposition]
+    people --> dcomp
+    music --> dcomp
+```
 
-## Default Language Display Policy
-- Car music lyrics: bilingual (source + target) by default.
-- Car radio programs (DJ/podcast/ads/news): target language only by default (bilingual configurable).
-- NPC 3D overhead captions: target language only by default, text-only native GTA VI styling (no borders/bubbles, soft outline/shadow, fade in/out only), font & base size synced with GTA VI native subtitle settings (bilingual configurable).
-- Police scanner captions: target language only by default (bilingual configurable), top-left 3-part layout (tactical status card + transient major event banner + scrolling caption strip).
+| Source | Match | What reaches the screen |
+| --- | --- | --- |
+| [Car radio](../crates/leonida-asi/src/probe.rs) | Station, current slot, entry hash or stream ID. A unique duration can resolve some remaining tracks. | The playing cue or the active song's lyric window. A late ID invalidates the previous match even when the player object is reused. |
+| [Ambient speech](../crates/leonida-asi/src/probe/npc.rs) | Match the active sound instance and its audio identifiers. Ignore ambiguous tracks. | Time the cue and project the speaker each frame. The nearby-pedestrian fallback can check line of sight when a native entity handle exists. The spatial grid alone cannot. |
+| [Dispatch](../crates/leonida-asi/src/probe/police.rs) | Resolve the playing scanner phrase and validate the speech slot. Disambiguate shared IDs by duration when possible. | One timed caption plus [expiring dispatch facts](../crates/leonida-db/src/police_fsm.rs). A report can supply one without the other. |
+
+## Display rules
+
+The [radio renderer](../crates/leonida-render/src/radio.rs) measures both channels with DirectWrite. It uses the same outlines, line spacing and speaker tint above and below the game's dialogue. Long captions wrap, then scale to the available height. At a reference height of 1080 pixels the plugin leaves rows 942 through 1009 untouched by both broadcasts. It does not read the game's dialogue text or its exact bounding rectangle.
+
+The [board](../crates/leonida-render/src/police.rs) measures each row before placement. Its left side starts below the top 15.5% of the screen. Right-side anchors start below 26%. The panel and event strip end by 69% of screen height, or 65.5% for `above_minimap`. A right-side board moves to the corresponding left edge while the [lyrics panel](../crates/leonida-render/src/lyrics.rs) is visible. These margins target the standard HUD. They are fixed proportions, so custom HUDs may need another anchor.
+
+[DirectComposition](../crates/leonida-render/src/dcomp.rs) gives lyrics and overhead text separate visuals. The main surface redraws on visible content changes, viewport or configuration changes, and during the lost-sighting pulse. The text engine selects available fonts or a configured font file. SDR and HDR display paths are separate. The paper-white option controls luminance on the HDR path.
+
+## Lifetime and compatibility
+
+The script resolves ViceHook exports dynamically. There are 19 required exports. `gameInView` is optional. In its absence the overlay can still check its owner window and foreground state. This ABI check is separate from the **19 game addresses** resolved from 16 signatures on the tested game build. See the [build notes](m0-offsets.md) for addresses and test commands.
+
+- The [loader](../crates/leonida-asi/src/loader.rs) builds indexes on a worker with a retained module reference. It accepts the latest requested source. A failed replacement leaves the active database in use. Language selection is per channel.
+- The [inline host](../crates/leonida-render/src/inline.rs) binds to the game window and reacts to visibility, resize and owner replacement. Menu and focus transitions hide the overlay. A heartbeat also hides it if script ticks stop.
+- [Fiber-local cleanup](../crates/leonida-asi/src/lifetime.rs) releases the active session on script deletion. Workers finish independently. A second loaded copy cannot register a second active session.
+
+## Verification
+
+[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise six audio addresses. Live startup and [dispatch checks](police.md) cover the game itself.
+
+[中文采集说明](m0-analysis.md) · [警频与显示验证](police.md) · [Release process](releasing.md) · [Third-party notices](../NOTICE.md)

@@ -1,7 +1,7 @@
 //! Dynamic runtime bindings to `ViceHook.dll` (zero `.lib` static link dependency).
 //!
 //! Resolves 0.3.x core exports via `GetModuleHandleW("ViceHook.dll")` + `GetProcAddress`,
-//! and probes 0.6.0–0.9.0+ exports as `Option<fn>` for graceful degradation.
+//! with optional bindings for newer releases and compatibility-layer extensions.
 
 use core::ffi::{c_char, c_int, c_void};
 use std::ffi::CString;
@@ -62,15 +62,16 @@ pub struct ViceHookApi {
         align: c_int,
     ),
     pub create_texture: unsafe extern "C" fn(utf8_path: *const c_char) -> c_int,
-    pub draw_image: unsafe extern "C" fn(texture: c_int, x: f32, y: f32, w: f32, h: f32, opacity: f32),
+    pub draw_image:
+        unsafe extern "C" fn(texture: c_int, x: f32, y: f32, w: f32, h: f32, opacity: f32),
     pub show_notification: unsafe extern "C" fn(utf8: *const c_char),
-    pub game_in_view: unsafe extern "C" fn() -> Bool,
     pub get_game_version: unsafe extern "C" fn() -> u32,
     pub get_hook_version: unsafe extern "C" fn() -> u32,
     pub log_line: unsafe extern "C" fn(utf8: *const c_char),
     pub get_game_base: unsafe extern "C" fn() -> *mut c_void,
 
-    // ---- Optional 0.6.0–0.9.0+ exports ----
+    // Optional exports
+    pub game_in_view: Option<unsafe extern "C" fn() -> Bool>,
     pub get_pad_state: Option<unsafe extern "C" fn(out: *mut VhPad) -> Bool>,
     pub block_game_key: Option<unsafe extern "C" fn(vk: c_int)>,
     pub get_native_count: Option<unsafe extern "C" fn() -> c_int>,
@@ -79,12 +80,15 @@ pub struct ViceHookApi {
     pub get_patterns: Option<unsafe extern "C" fn(out: *mut c_char, cap: c_int) -> c_int>,
     pub plugins_reload: Option<unsafe extern "C" fn()>,
     pub get_plugin_count: Option<unsafe extern "C" fn() -> c_int>,
-    pub get_plugin_info:
-        Option<unsafe extern "C" fn(index: c_int, name: *mut c_char, cap: c_int, error: *mut u32) -> c_int>,
-    pub spawn_vehicle:
-        Option<unsafe extern "C" fn(model_key: u64, pos: Vector3, heading: f32, out: *mut Vehicle) -> Bool>,
-    pub spawn_ped:
-        Option<unsafe extern "C" fn(model_key: u64, pos: Vector3, heading: f32, out: *mut Ped) -> Bool>,
+    pub get_plugin_info: Option<
+        unsafe extern "C" fn(index: c_int, name: *mut c_char, cap: c_int, error: *mut u32) -> c_int,
+    >,
+    pub spawn_vehicle: Option<
+        unsafe extern "C" fn(model_key: u64, pos: Vector3, heading: f32, out: *mut Vehicle) -> Bool,
+    >,
+    pub spawn_ped: Option<
+        unsafe extern "C" fn(model_key: u64, pos: Vector3, heading: f32, out: *mut Ped) -> Bool,
+    >,
     pub give_weapon: Option<unsafe extern "C" fn(ped: Ped, weapon_key: u32) -> Bool>,
 }
 
@@ -104,7 +108,11 @@ unsafe fn resolve_opt<T>(module: HMODULE, name: &'static [u8]) -> Option<T> {
     Some(core::mem::transmute_copy(&proc))
 }
 
-unsafe fn resolve_req<T>(module: HMODULE, name: &'static [u8], label: &'static str) -> Result<T, ViceHookError> {
+unsafe fn resolve_req<T>(
+    module: HMODULE,
+    name: &'static [u8],
+    label: &'static str,
+) -> Result<T, ViceHookError> {
     resolve_opt(module, name).ok_or(ViceHookError::MissingExport(label))
 }
 
@@ -127,7 +135,8 @@ impl ViceHook {
 
     fn load_from_process() -> Result<Self, ViceHookError> {
         unsafe {
-            let module = GetModuleHandleW(w!("ViceHook.dll")).map_err(|_| ViceHookError::NotLoaded)?;
+            let module =
+                GetModuleHandleW(w!("ViceHook.dll")).map_err(|_| ViceHookError::NotLoaded)?;
             if module.is_invalid() {
                 return Err(ViceHookError::NotLoaded);
             }
@@ -156,12 +165,12 @@ impl ViceHook {
                 create_texture: resolve_req(module, b"createTexture\0", "createTexture")?,
                 draw_image: resolve_req(module, b"drawImage\0", "drawImage")?,
                 show_notification: resolve_req(module, b"showNotification\0", "showNotification")?,
-                game_in_view: resolve_req(module, b"gameInView\0", "gameInView")?,
                 get_game_version: resolve_req(module, b"getGameVersion\0", "getGameVersion")?,
                 get_hook_version: resolve_req(module, b"getHookVersion\0", "getHookVersion")?,
                 log_line: resolve_req(module, b"logLine\0", "logLine")?,
                 get_game_base: resolve_req(module, b"getGameBase\0", "getGameBase")?,
 
+                game_in_view: resolve_opt(module, b"gameInView\0"),
                 get_pad_state: resolve_opt(module, b"getPadState\0"),
                 block_game_key: resolve_opt(module, b"blockGameKey\0"),
                 get_native_count: resolve_opt(module, b"getNativeCount\0"),
@@ -250,7 +259,8 @@ impl ViceHook {
 
     #[inline]
     pub fn is_game_in_view(&self) -> bool {
-        unsafe { (self.api.game_in_view)() != 0 }
+        // Stock ViceHook leaves focus and visibility checks to the overlay window.
+        self.api.game_in_view.is_none_or(|f| unsafe { f() != 0 })
     }
 
     pub fn log(&self, msg: &str) {

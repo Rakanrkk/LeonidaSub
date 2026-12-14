@@ -1,4 +1,4 @@
-//! Zero-fingerprint HTTP Range pure-subtitle fetcher for `leonidasub-pack`.
+//! HTTP Range subtitle installer for `leonidasub-pack`.
 //!
 //! Requests the ZIP directory and selected caption and metadata entries from GitHub Releases.
 
@@ -136,7 +136,7 @@ const CORE_PLANS: &[ArchivePlan] = &[
 ];
 
 const POLICE_PLAN: ArchivePlan = ArchivePlan {
-    label: "Police (1,112,690 dispatches + tactical metadata)",
+    label: "Police (1,112,690 audio IDs + tactical metadata)",
     asset_name: "LocalizationPlus-Database-Police-2026.12.7.zip",
     targets: &[
         FetchTarget {

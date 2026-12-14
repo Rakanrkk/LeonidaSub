@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
 
 /// Resolve the directory containing this `.asi` module (fallback: current exe dir).
@@ -92,9 +92,12 @@ pub fn find_game_window() -> Option<usize> {
         best_is_sga: false,
     };
     unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut EnumState) as isize));
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM((&mut state as *mut EnumState) as isize),
+        );
     }
-    if state.best_hwnd != 0 {
+    if state.best_hwnd != 0 && !unsafe { IsIconic(HWND(state.best_hwnd as *mut _)).as_bool() } {
         Some(state.best_hwnd)
     } else {
         None

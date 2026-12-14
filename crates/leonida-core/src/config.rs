@@ -372,14 +372,8 @@ impl LeonidaConfig {
         Ok(true)
     }
 
-    /// Resolve external subtitle DB root directory with sensible fallback search.
-    pub fn resolve_db_dir(&self, asi_dir: &Path) -> Option<PathBuf> {
-        if let Some(ref explicit) = self.general.db_dir {
-            if explicit.is_dir() {
-                return Some(explicit.clone());
-            }
-        }
-        let candidates = [
+    pub fn db_search_paths(asi_dir: &Path) -> impl Iterator<Item = PathBuf> {
+        [
             asi_dir.join("LeonidaSub").join("db"),
             asi_dir.join("db"),
             asi_dir
@@ -397,10 +391,9 @@ impl LeonidaConfig {
                         .join("GameSub")
                 })
                 .unwrap_or_default(),
-        ];
-        candidates
-            .into_iter()
-            .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+        ]
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty())
     }
 }
 

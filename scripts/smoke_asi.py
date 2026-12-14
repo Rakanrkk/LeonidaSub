@@ -1,4 +1,4 @@
-"""Usage: python scripts/smoke_asi.py <LeonidaSub.asi or .dll> <GameSub-dir>"""
+"""Usage: python scripts/smoke_asi.py <plugin> [GameSub-dir] | --verify-log <probe.log>"""
 
 import argparse
 import ctypes as c
@@ -7,19 +7,54 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-import traceback
+import tomllib
+from contextlib import closing
 from ctypes import wintypes as w
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def create_test_window():
+class Dispatch(NamedTuple):
+    wave: int
+    audio_id: str
+    duration_ms: int
+
+    def hit(self, wanted: int) -> str:
+        return (
+            f"[M3_HIT] W={wanted} via=Phrase wave={self.wave:08X} id={self.audio_id}"
+            f" t=0.88/{self.duration_ms / 1000:.2f} caption=true metadata=true"
+        )
+
+
+PHASE = Dispatch(0xA978FF02, "audio_68c21000_0978ff02", 2940)
+VEHICLE = Dispatch(0x9CE70DA3, "audio_28960000_1ce70da3", 3120)
+
+
+def verify_startup(data: str, resolved: int) -> None:
+    package = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"][
+        "package"
+    ]
+    expected = f"anchors={resolved}/19 LeonidaSub={package['version']}"
+    startup = next(
+        (line for line in reversed(data.splitlines()) if "ViceHook: hook=" in line),
+        "",
+    )
+    if not startup.rstrip().endswith(" " + expected):
+        raise RuntimeError(
+            f"Expected {expected}, found {startup or 'no startup record'}"
+        )
+    print("Verified", expected, flush=True)
+
+
+def private_desktop():
     user32 = c.WinDLL("user32", use_last_error=True)
     user32.CreateDesktopW.restype = w.HANDLE
     desk = user32.CreateDesktopW(
@@ -27,6 +62,11 @@ def create_test_window():
     )
     if not desk or not user32.SetThreadDesktop(w.HANDLE(desk)):
         raise c.WinError(c.get_last_error())
+    user32.SetThreadDpiAwarenessContext.restype = w.HANDLE
+    if not user32.SetThreadDpiAwarenessContext(w.HANDLE(-4)):
+        raise c.WinError(c.get_last_error())
+    user32.FindWindowW.restype = w.HWND
+    user32.GetWindow.restype = w.HWND
     user32.CreateWindowExW.restype = w.HWND
     user32.CreateWindowExW.argtypes = [
         w.DWORD,
@@ -42,6 +82,10 @@ def create_test_window():
         w.HINSTANCE,
         c.c_void_p,
     ]
+    return user32
+
+
+def create_test_window(user32):
     window = user32.CreateWindowExW(
         0x08000080,
         "STATIC",
@@ -59,7 +103,19 @@ def create_test_window():
     if not window:
         raise c.WinError(c.get_last_error())
     user32.ShowWindow(w.HWND(window), 4)
-    return user32
+    return window
+
+
+def overlay_visible(ui, target, width, height):
+    overlay = ui.FindWindowW("LeonidaSubInlineOverlay", None)
+    if not overlay or ui.GetWindow(w.HWND(overlay), 4) != target:  # GW_OWNER
+        return False
+    rect = w.RECT()
+    return (
+        ui.IsWindowVisible(w.HWND(overlay))
+        and ui.GetClientRect(w.HWND(overlay), c.byref(rect))
+        and (rect.right, rect.bottom) == (width, height - 2)
+    )
 
 
 def scanner_fixture():
@@ -125,8 +181,6 @@ def scanner_fixture():
     array(scanner + 0x258, 0x8700, active, 1, 4)
     ptr(active + 0x1A8, scanner + 0x248)
     ptr(active + 0x1C8, player)
-    put(active + 0x214, "I", 5)
-    put(player + 0xA38, "I", 0xA978FF02)
 
     slot, req = 582, 15
     bucket, sound, request = 0xB000, 0x40000 + 608 * slot, 0xD0000 + 1600 * req
@@ -138,123 +192,450 @@ def scanner_fixture():
     ptr(bucket + 0x8AC0, 0xD0000)
     ptr(sound, 0x2200)
     put(sound + 0xFE, "B", 0x1A)
-    put(sound + 0x114, "II", 882, 2940)
     put(sound + 0x128, "H", req)
-    put(request, "I", 0xA978FF02)
 
-    def play(generation):
+    def play(generation: int, clip: Dispatch):
+        put(active + 0x214, "I", 5)
         put(player + 0x1C8, "IHH", generation, slot, 0)
+        put(player + 0xA38, "I", clip.wave)
+        put(sound + 0x114, "II", 882, clip.duration_ms)
+        put(request, "I", clip.wave)
         put(bucket + 0x6208 + slot * 4, "I", generation)
 
-    play(2169255)
     return image, play
 
 
-def host():
-    c.WinDLL("kernel32").SetErrorMode(3)
-    ui = create_test_window()
+def host(with_view: bool):
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.SetErrorMode(3)
+    ui = private_desktop()
+    target = create_test_window(ui)
     image, play = scanner_fixture()
     hook = c.CDLL(str(Path("ViceHook.dll").resolve()))
-    plugin = c.WinDLL(str(Path("LeonidaSub.asi").resolve()))
+    if hasattr(hook, "gameInView") != with_view:
+        raise RuntimeError("Unexpected gameInView binding in fixture")
+    print("Testing gameInView", "present" if with_view else "absent", flush=True)
     log = Path("LeonidaSub.probe.log")
+    cfg = Path("LeonidaSub.toml")
+    original_config = cfg.read_text(encoding="utf-8")
     msg = w.MSG()
-    started = time.monotonic()
-    steps = [
-        (
-            "card=true banner=false caption=true preview=false",
-            lambda: hook.set_wanted(0),
-        ),
-        ("card=false banner=false caption=false preview=false", lambda: play(2169256)),
-        ("card=false banner=false caption=true preview=false", lambda: hook.hotkey(35)),
-        ("card=true banner=true caption=true preview=true", lambda: hook.hotkey(35)),
-        ("card=false banner=false caption=true preview=false", lambda: hook.hotkey(33)),
-        (
-            "card=false banner=false caption=false preview=false",
-            lambda: hook.hotkey(33),
-        ),
-        ("card=false banner=false caption=true preview=false", None),
-    ]
+    hook.start.restype = hook.tick.restype = c.c_bool
+    hook.start.argtypes = [c.c_void_p, w.HMODULE]
+    hook.tick.argtypes = hook.purge.argtypes = [w.HMODULE]
+    hook.purge.restype = None
+    kernel.GetModuleHandleW.restype = w.HMODULE
+    kernel.GetModuleHandleW.argtypes = [w.LPCWSTR]
+    kernel.FreeLibrary.argtypes = [w.HMODULE]
 
-    @c.CFUNCTYPE(None)
-    def tick():
-        try:
-            while ui.PeekMessageW(c.byref(msg), None, 0, 0, 1):
-                ui.TranslateMessage(c.byref(msg))
-                ui.DispatchMessageW(c.byref(msg))
+    def pump():
+        while ui.PeekMessageW(c.byref(msg), None, 0, 0, 1):
+            ui.TranslateMessage(c.byref(msg))
+            ui.DispatchMessageW(c.byref(msg))
+
+    def step(plugin):
+        pump()
+        if not hook.tick(plugin._handle):
+            raise RuntimeError("Script returned unexpectedly")
+        pump()
+
+    def wait_until(name, ready):
+        start = time.monotonic()
+        while True:
+            pump()
+            if ready():
+                print("Verified", name, flush=True)
+                return
+            if time.monotonic() - start > 15:
+                raise RuntimeError(f"Waiting for {name}")
+            time.sleep(0.012)
+
+    def load(name):
+        plugin = c.WinDLL(str(Path(name).resolve()))
+        if not hook.start(c.addressof(image), plugin._handle):
+            raise RuntimeError("Failed to start plugin fiber")
+        return plugin
+
+    def unload(plugin):
+        hook.purge(plugin._handle)
+        if not kernel.FreeLibrary(plugin._handle):
+            raise c.WinError(c.get_last_error())
+        pump()
+
+    # ViceHook deletes suspended fibers before freeing each shadow copy.
+    early = load("LeonidaSub-early.asi")
+    step(early)
+    if "DB: loading" not in log.read_text(encoding="utf-8"):
+        raise RuntimeError("The initial database request was not queued")
+    unload(early)
+    plugin = load("LeonidaSub.asi")
+    step(plugin)
+    same = c.WinDLL(str(Path("LeonidaSub.asi").resolve()))
+    if same._handle != plugin._handle or not kernel.FreeLibrary(same._handle):
+        raise RuntimeError("Extra reference did not share the active module")
+    duplicate = load("LeonidaSub-copy.asi")
+    if hook.tick(duplicate._handle):
+        raise RuntimeError("Duplicate plugin started a second script")
+    print("Verified duplicate module and alternate filename", flush=True)
+    offset = 0
+
+    def scenario():
+        def presented(state):
+            return state, lambda d: f"[M3_DRAW] {state}" in d
+
+        hidden = "card=false banner=false caption=false preview=false"
+        caption = "card=false banner=false caption=true preview=false"
+        intel = "card=true banner=false caption=true preview=false"
+        yield "fresh loader after early unload", lambda d: "DB Ready:" in d
+        hook.hotkey(19)
+        yield (
+            "no duplicate wanted HUD",
+            lambda d: (
+                "[M3] W=2 reports=1 playing=0 db=true card=false banner=false caption=false"
+                in d
+            ),
+        )
+        play(2169255, PHASE)
+        yield (
+            "phase report shows only a caption",
+            lambda d: PHASE.hit(2) in d and f"[M3_DRAW] {caption}" in d,
+        )
+        play(2169256, VEHICLE)
+        yield (
+            "vehicle report opens the board",
+            lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
+        )
+        if with_view:
+            hook.set_in_view(0)
+            yield presented(hidden)
+            hook.set_in_view(1)
+            yield presented(intel)
+        hook.set_wanted(0)
+        yield presented(hidden)
+        play(2169257, PHASE)
+        yield presented(caption)
+        hook.hotkey(35)
+        yield presented("card=true banner=true caption=true preview=true")
+        hook.hotkey(35)
+        yield presented(caption)
+        hook.hotkey(33)
+        yield presented(hidden)
+        hook.hotkey(33)
+        yield presented(caption)
+
+        log_data = log.read_text(encoding="utf-8")
+        verify_startup(log_data, 6)
+        if any(
+            log_data.count(hit) != 1
+            for hit in (PHASE.hit(2), PHASE.hit(0), VEHICLE.hit(2))
+        ):
+            raise RuntimeError("Unexpected number of phrase matches")
+
+        hook.set_wanted(2)
+        hook.hotkey(19)
+        yield (
+            "new pursuit starts without stale intel",
+            lambda d: "[M3] W=2 reports=1 playing=1 db=true card=false" in d,
+        )
+        play(2169258, VEHICLE)
+        yield (
+            "vehicle HUD",
+            lambda d: (
+                VEHICLE.hit(2) in d
+                and f"[M3_DRAW] {intel}" in d
+                and overlay_visible(ui, target, 1920, 1080)
+            ),
+        )
+        if not ui.SetWindowPos(w.HWND(target), w.HWND(-1), 0, 0, 1280, 720, 0x12):
+            raise c.WinError(c.get_last_error())
+        yield "resize", lambda _: overlay_visible(ui, target, 1280, 720)
+        hook.hotkey(19)
+        yield "resized HUD", lambda d: "[M3_DRAW] card=true" in d
+        ui.ShowWindow(w.HWND(target), 0)
+        yield "hidden owner", lambda d: f"[M3_DRAW] {hidden}" in d
+        if not ui.GetWindowLongW(w.HWND(target), -20) & 8:  # WS_EX_TOPMOST
+            raise RuntimeError("Hiding the overlay demoted the owner")
+        ui.ShowWindow(w.HWND(target), 4)
+        yield (
+            "restored owner",
+            lambda d: (
+                "[M3_DRAW] card=true" in d and overlay_visible(ui, target, 1280, 720)
+            ),
+        )
+        if not ui.DestroyWindow(w.HWND(target)):
+            raise c.WinError(c.get_last_error())
+        replacement = create_test_window(ui)
+        yield (
+            "replacement owner",
+            lambda d: (
+                f"InlineDComp OK hwnd=0x{replacement:X}" in d
+                and "[M3_DRAW] card=true" in d
+                and overlay_visible(ui, replacement, 1920, 1080)
+            ),
+        )
+        hook.set_wanted(0)
+        yield presented(hidden)
+        hook.set_wanted(2)
+        hook.hotkey(19)
+        play(2169259, VEHICLE)
+        yield (
+            "new dispatch",
+            lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
+        )
+        if log.read_text(encoding="utf-8").count("Overlay: InlineDComp OK") != 2:
+            raise RuntimeError("Unexpected number of overlay creations")
+
+        for key in (27, 207, 9):  # Escape, controller Menu, Alt+Tab
+            hook.hotkey(key)
+            yield presented(hidden)
+            yield (
+                "menu recovery",
+                lambda d: (
+                    "[M3_DRAW] card=true" in d
+                    and overlay_visible(ui, replacement, 1920, 1080)
+                ),
+            )
+        for cycle in range(2):
+            wait_until(
+                "paused script hides without a key callback",
+                lambda: not overlay_visible(ui, replacement, 1920, 1080),
+            )
+            if cycle:
+                until = time.monotonic() + 2.5
+                while time.monotonic() < until:
+                    pump()
+                    if overlay_visible(ui, replacement, 1920, 1080):
+                        raise RuntimeError(
+                            "Overlay returned while script was still paused"
+                        )
+                    time.sleep(0.02)
+            yield (
+                "resumed script",
+                lambda _: overlay_visible(ui, replacement, 1920, 1080),
+            )
+
+        empty = Path("empty-db").resolve()
+        empty.mkdir(exist_ok=True)
+        cfg.write_text(
+            f"[general]\ndb_dir = {json.dumps(empty.as_posix())}\n"
+            "hide_when_unfocused = false\n[hotkeys]\nreload_config_vk = 117\n",
+            encoding="utf-8",
+        )
+        hook.hotkey(117)
+        yield "empty pack rejected", lambda d: "DB: load failed" in d
+        play(2169260, PHASE)
+        yield "old pack retained", lambda d: PHASE.hit(2) in d
+
+        db = Path(
+            tomllib.loads(original_config)["general"].get("db_dir", "db")
+        ).resolve()
+        same_pack = db / ".." / db.name
+        alternate = original_config.replace(db.as_posix(), same_pack.as_posix())
+        if (db / "music/subtitles.zh-Hant.sqlite").is_file():
+            alternate = alternate.replace('"zh-Hans"', '"zh-Hant"')
+        cfg.write_text(alternate, encoding="utf-8")
+        hook.hotkey(117)
+        yield "new loading request", lambda d: "DB: loading subtitles" in d
+        invalid = original_config.replace('"zh-Hans"', '"missing-language"')
+        cfg.write_text(invalid, encoding="utf-8")
+        hook.hotkey(117)
+        yield "latest invalid request rejected", lambda d: "DB: load failed:" in d
+        if log.read_text(encoding="utf-8").count("DB Ready:") != 1:
+            raise RuntimeError("An outdated database request became active")
+        hook.hotkey(33)
+        yield presented(hidden)
+        play(2169261, VEHICLE)
+        cfg.write_text(alternate, encoding="utf-8")
+        hook.hotkey(117)
+        new_lang = tomllib.loads(alternate)["general"]["language"]
+        yield "reload while hidden", lambda d: f"DB Ready: lang={new_lang} " in d
+        if overlay_visible(ui, replacement, 1920, 1080):
+            raise RuntimeError(
+                "Database reload overrode the player's visibility setting"
+            )
+        hook.hotkey(33)
+        yield (
+            "database reloaded",
+            lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
+        )
+
+    for name, ready in scenario():
+        started = time.monotonic()
+        while True:
+            step(plugin)
             data = log.read_text(encoding="utf-8")
             if (
-                time.monotonic() - started > 15
+                time.monotonic() - started > 20
                 or "[OVERLAY_ERR]" in data
                 or "init failed:" in data
             ):
-                raise RuntimeError(f"Waiting for {steps[0][0]}\n{data[-1400:]}")
-            last = data.rpartition("[M3_DRAW]")[2].splitlines()
-            expected, action = steps[0]
-            if last and last[0].strip() == expected:
-                print("Presented", expected, flush=True)
-                if action is None:
-                    if (
-                        data.count(
-                            "via=Phrase wave=A978FF02 id=audio_68c21000_0978ff02 t=0.88/2.94"
-                        )
-                        != 2
-                    ):
-                        raise RuntimeError("Unexpected number of phrase matches")
-                    os._exit(0)
-                steps.pop(0)
-                action()
+                raise RuntimeError(f"Waiting for {name}\n{data[-1100:]}")
+            if ready(data[offset:]):
+                print("Verified", name, flush=True)
+                offset = len(data)
+                break
             time.sleep(0.012)
-        except (OSError, RuntimeError, ValueError, IndexError, KeyboardInterrupt):
-            traceback.print_exc()
-            os._exit(1)
+    unload(duplicate)
+    unload(plugin)
+    wait_until(
+        "all plugin generations unloaded",
+        lambda: (
+            not any(
+                kernel.GetModuleHandleW(name)
+                for name in [
+                    "LeonidaSub.asi",
+                    "LeonidaSub-early.asi",
+                    "LeonidaSub-copy.asi",
+                ]
+            )
+        ),
+    )
+    wait_until(
+        "overlay closed on fiber deletion",
+        lambda: not ui.FindWindowW("LeonidaSubInlineOverlay", None),
+    )
 
-    if not plugin._handle:
-        raise RuntimeError("Cannot load ASI")
-    hook.run(c.c_void_p(c.addressof(image)), tick)
-    raise RuntimeError("Script stopped before completing the fixture")
+
+def synthetic_pack(root: Path) -> Path:
+    music, police = root / "music", root / "police"
+    music.mkdir(parents=True)
+    police.mkdir()
+    for path, sql in [
+        (
+            music / "tracks.sqlite",
+            """CREATE TABLE tracks(n INTEGER,id TEXT,title TEXT,duration REAL,info TEXT);
+               INSERT INTO tracks VALUES(1,'sample','Night Ferry',3,'{}');""",
+        ),
+        (
+            music / "subtitles.zh-Hant.sqlite",
+            """CREATE TABLE subtitle_cue(audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
+               INSERT INTO subtitle_cue VALUES('sample',0,3,'Night Ferry','夜渡',NULL);""",
+        ),
+        (
+            police / "unified.subtitles.zh-Hans.sqlite",
+            f"""CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+               INSERT INTO subtitle_sources VALUES('{PHASE.audio_id}'),('{VEHICLE.audio_id}');
+               CREATE TABLE subtitle_cue(audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
+               INSERT INTO subtitle_cue VALUES
+                 ('{PHASE.audio_id}',0,{PHASE.duration_ms / 1000},'Report received.','已接报。','Central/heli dispatch'),
+                 ('{VEHICLE.audio_id}',0,{VEHICLE.duration_ms / 1000},'Muscle car.','肌肉车。','Central/heli dispatch');""",
+        ),
+    ]:
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript(sql)
+    phase = {
+        "target": "wantedPhase",
+        "operation": "set",
+        "values": {"state": "reported"},
+    }
+    vehicle = {
+        "metadata_status": "verified_event",
+        "confirmed": {"events": [{"event_id": 1}], "native_rule_hashes": ["test"]},
+        "ui_annotation": {
+            "schema_version": 1,
+            "application_scope": "composed_only",
+            "ui_relevance": "update",
+            "review_status": "accepted",
+            "review_refs": ["native:fixture:test:0"],
+            "native_association_verified": True,
+            "issues": [],
+            "effects": [],
+            "contextual_effects": [
+                {
+                    "target": "mobility",
+                    "operation": "replace",
+                    "values": {"mode": "vehicle"},
+                },
+                {
+                    "target": "mobility",
+                    "operation": "set",
+                    "values": {"mode": "car", "vehicleClass": "肌肉车"},
+                },
+            ],
+        },
+    }
+    with closing(sqlite3.connect(police / "police-metadata.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE audio_metadata(asset_id TEXT PRIMARY KEY, metadata_json TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO audio_metadata VALUES(?,?)",
+            [
+                (PHASE.audio_id, json.dumps({"ui_annotation": {"effects": [phase]}})),
+                (VEHICLE.audio_id, json.dumps(vehicle)),
+            ],
+        )
+    return root
 
 
 def main():
     parser = argparse.ArgumentParser(
         description="Run a police dispatch through the built ASI on a private Windows desktop."
     )
-    parser.add_argument("plugin", type=Path)
-    parser.add_argument("db", type=Path)
+    parser.add_argument("plugin", nargs="?", type=Path)
+    parser.add_argument(
+        "db",
+        nargs="?",
+        type=Path,
+        help="External GameSub folder. Omit for a temporary synthetic pack.",
+    )
+    parser.add_argument(
+        "--verify-log", type=Path, help="Check the latest game startup record only"
+    )
     args = parser.parse_args()
-    db = args.db.resolve(strict=True)
-    if not (db / "police/unified.subtitles.zh-Hans.sqlite").is_file():
-        parser.error("Expected the full GameSub folder with the zh-Hans police pack")
+    if args.verify_log:
+        if args.plugin or args.db:
+            parser.error("--verify-log only takes a probe log")
+        verify_startup(
+            args.verify_log.read_text(encoding="utf-8", errors="replace"), 19
+        )
+        return
+    if not args.plugin or not args.plugin.is_file():
+        parser.error("Expected a built plugin")
+    if args.db and not (args.db / "police/unified.subtitles.zh-Hans.sqlite").is_file():
+        parser.error("Expected a GameSub folder with the zh-Hans police pack")
     with tempfile.TemporaryDirectory(prefix="leonida-smoke-") as tmp:
         work = Path(tmp)
-        subprocess.run(
-            [
-                "rustc",
-                "--edition=2021",
-                "--crate-type=cdylib",
-                str(ROOT / "scripts/fixtures/vicehook.rs"),
-                "-o",
-                "ViceHook.dll",
-            ],
-            cwd=work,
-            check=True,
-        )
+        db = args.db.resolve() if args.db else synthetic_pack(work / "db")
+        if not args.db:
+            (work / "LeonidaSub/db").mkdir(parents=True)
         local = work / "LeonidaSub.asi"
         shutil.copyfile(args.plugin, local)
+        shutil.copyfile(local, work / "LeonidaSub-early.asi")
+        shutil.copyfile(local, work / "LeonidaSub-copy.asi")
         print("ASI SHA256", hashlib.sha256(local.read_bytes()).hexdigest(), flush=True)
-        (work / "LeonidaSub.toml").write_text(
-            f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\ndb_dir = {json.dumps(db.as_posix(), ensure_ascii=False)}\n',
-            encoding="utf-8",
-        )
-        subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--host"],
-            cwd=work,
-            check=True,
-            timeout=30,
-        )
+        for profile, flags in [("stock", []), ("extended", ["--cfg", "game_in_view"])]:
+            explicit = (
+                f"db_dir = {json.dumps(db.as_posix(), ensure_ascii=False)}"
+                if args.db or flags
+                else ""
+            )
+            (work / "LeonidaSub.toml").write_text(
+                f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n{explicit}\n[hotkeys]\nreload_config_vk = 117\n',
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "rustc",
+                    "--edition=2021",
+                    "--crate-type=cdylib",
+                    *flags,
+                    str(ROOT / "scripts/fixtures/vicehook.rs"),
+                    "-o",
+                    "ViceHook.dll",
+                ],
+                cwd=work,
+                check=True,
+            )
+            subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--host", profile],
+                cwd=work,
+                check=True,
+                timeout=75,
+            )
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--host"]:
-        host()
+    if sys.argv[1:] in (["--host", "stock"], ["--host", "extended"]):
+        host(sys.argv[2] == "extended")
     else:
         main()

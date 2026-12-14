@@ -7,7 +7,7 @@
 language = "zh-Hans"
 
 # Optional folder containing music/, radio/, npc/ and police/. Use an absolute path.
-# Without db_dir, the first existing folder relative to the ASI wins, in this order.
+# Without db_dir, look for a readable subtitle database in this order.
 # LeonidaSub/db, db, ../LeonidaSub/db, ../../tools/GameSubOverlay/db/GameSub
 # db_dir = "C:/Games/GTA6PC/mods/LeonidaSub/db"
 

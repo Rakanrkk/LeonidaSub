@@ -1,4 +1,4 @@
-"""Usage: python scripts/smoke_asi.py <plugin> [GameSub-dir] | --verify-log <probe.log>"""
+"""Usage: python scripts/smoke_asi.py <plugin> [GameSub-dir] [--quiet-seconds N] | --verify-log <probe.log> [--require-dispatch]"""
 
 import argparse
 import ctypes as c
@@ -36,21 +36,68 @@ class Dispatch(NamedTuple):
 
 PHASE = Dispatch(0xA978FF02, "audio_68c21000_0978ff02", 2940)
 VEHICLE = Dispatch(0x9CE70DA3, "audio_28960000_1ce70da3", 3120)
+CHATTER = Dispatch(0xA0000101, "audio_10000000_00000101", 2000)
+RETRACT = Dispatch(0xA0000102, "audio_10000000_00000102", 2000)
+DEPLOY = Dispatch(0xA0000103, "audio_10000000_00000103", 2000)
+WITHDRAW = Dispatch(0xA0000104, "audio_10000000_00000104", 2000)
 
 
-def verify_startup(data: str, resolved: int) -> None:
+def has_dispatch(log: str) -> bool:
+    # Draw records have no wave ID. Never carry a match into another start or preview.
+    started = None
+    elapsed = 0
+    matched = False
+    events = re.finditer(
+        r"^(?:\[\s*\d+(?:\.\d+)?s\] )?\[(M3_START|M3_HIT|M3_DRAW)\] ([^\r\n]*)",
+        log,
+        re.MULTILINE,
+    )
+    for event in events:
+        kind, body = event.groups()
+        fields = dict(re.findall(r"\b(\w+)=(\S+)", body))
+        wave = fields.get("wave", "").upper()
+        if kind == "M3_START":
+            started, matched = None, False
+            raw = fields.get("elapsed_ms", "")
+            elapsed = int(raw) if re.fullmatch(r"[0-9]{1,10}", raw) else 0
+            if (
+                fields.get("clock") == "audio"
+                and 0 < elapsed < 0xFFFFFFFF
+                and re.fullmatch(r"[0-9A-F]{8}", wave)
+                and wave not in {"00000000", "FFFFFFFF"}
+            ):
+                started = wave
+        elif kind == "M3_HIT":
+            duration = fields.get("sound_ms", "0")
+            matched = (
+                started == wave
+                and bool(fields.get("id"))
+                and fields.get("caption") == "true"
+                and bool(re.fullmatch(r"[0-9]{1,10}", duration))
+                and (duration == "0" or elapsed < int(duration))
+            )
+        elif fields.get("preview") != "false":
+            started, matched = None, False
+        elif matched and fields.get("caption") == "true":
+            return True
+    return False
+
+
+def verify_startup(data: str, resolved: int, *, require_dispatch: bool = False) -> None:
     package = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"][
         "package"
     ]
     expected = f"anchors={resolved}/19 LeonidaSub={package['version']}"
-    startup = next(
-        (line for line in reversed(data.splitlines()) if "ViceHook: hook=" in line),
-        "",
-    )
-    if not startup.rstrip().endswith(" " + expected):
-        raise RuntimeError(
-            f"Expected {expected}, found {startup or 'no startup record'}"
-        )
+    _, marker, latest = data.rpartition("ViceHook: hook=")
+    startup, _, events = latest.partition("\n")
+    if not marker or not startup.rstrip().endswith(" " + expected):
+        raise RuntimeError(f"Expected {expected} in the latest startup")
+    if require_dispatch:
+        if not has_dispatch(events):
+            raise RuntimeError(
+                "No audio-clock dispatch match and live caption since startup"
+            )
+        expected += " and live dispatch caption"
     print("Verified", expected, flush=True)
 
 
@@ -173,11 +220,10 @@ def scanner_fixture():
     ptr(report + 0x70, sentence)
     array(sentence + 0x78, 0x8C00, 0x8D00, 2)
     put(sentence + 0x88, "ii", 1, 1)
-    put(0x8D54, "I", 6)
     ptr(0x8C08, phrase)
-    ptr(phrase, 0x2100)
-    put(phrase + 0x54, "I", 5)
-    ptr(phrase + 0x260, active)
+    for item in (0x8D00, phrase):
+        ptr(item, 0x2100)
+        ptr(item + 0x260, active)
     array(scanner + 0x258, 0x8700, active, 1, 4)
     ptr(active + 0x1A8, scanner + 0x248)
     ptr(active + 0x1C8, player)
@@ -194,23 +240,41 @@ def scanner_fixture():
     put(sound + 0xFE, "B", 0x1A)
     put(sound + 0x128, "H", req)
 
-    def play(generation: int, clip: Dispatch):
-        put(active + 0x214, "I", 5)
+    def play(
+        generation: int,
+        clip: Dispatch,
+        position_ms: int = 882,
+        *,
+        first: bool = False,
+        preloading: bool = False,
+        bound: bool = True,
+        request_clip: Dispatch | None = None,
+    ):
+        current = int(not first)
+        put(sentence + 0x88, "ii", current, current)
+        put(0x8D54, "I", 5 if first else 6)
+        put(phrase + 0x54, "I", 4 if first else 5)
+        put(active + 0x214, "I", 4 if preloading else 5)
         put(player + 0x1C8, "IHH", generation, slot, 0)
         put(player + 0xA38, "I", clip.wave)
-        put(sound + 0x114, "II", 882, clip.duration_ms)
-        put(request, "I", clip.wave)
-        put(bucket + 0x6208 + slot * 4, "I", generation)
+        put(sound + 0x114, "II", position_ms, clip.duration_ms)
+        put(request, "I", (request_clip or clip).wave)
+        put(bucket + 0x6208 + slot * 4, "I", generation if bound else generation - 1)
 
-    return image, play
+    def stop():
+        put(active + 0x214, "I", 6)
+        put(phrase + 0x54, "I", 6)
+        put(0x8D54, "I", 6)
+
+    return image, play, stop
 
 
-def host(with_view: bool):
+def host(with_view: bool, quiet_seconds: int):
     kernel = c.WinDLL("kernel32", use_last_error=True)
     kernel.SetErrorMode(3)
     ui = private_desktop()
     target = create_test_window(ui)
-    image, play = scanner_fixture()
+    image, play, stop = scanner_fixture()
     hook = c.CDLL(str(Path("ViceHook.dll").resolve()))
     if hasattr(hook, "gameInView") != with_view:
         raise RuntimeError("Unexpected gameInView binding in fixture")
@@ -282,9 +346,32 @@ def host(with_view: bool):
         def presented(state):
             return state, lambda d: f"[M3_DRAW] {state}" in d
 
+        def checkpoint(name, expected, *, hold=0.0, match=None):
+            # Pause requests a fresh sample and presentation log even if no layer changed.
+            hook.hotkey(19)
+            start = time.monotonic()
+
+            def check(data):
+                draws = re.findall(r"\[M3_DRAW\] ([^\r\n]+)", data)
+                if any(not draw.startswith(expected) for draw in draws):
+                    raise RuntimeError(f"{name}: expected {expected}, saw {draws}")
+                hits = data.count("[M3_HIT]")
+                if hits and (hits != 1 or match is None or match not in data):
+                    raise RuntimeError(
+                        f"{name}: unexpected dispatch match\n{data[-800:]}"
+                    )
+                return (
+                    bool(draws)
+                    and hits == int(match is not None)
+                    and time.monotonic() - start >= hold
+                )
+
+            return name, check
+
         hidden = "card=false banner=false caption=false preview=false"
         caption = "card=false banner=false caption=true preview=false"
         intel = "card=true banner=false caption=true preview=false"
+        board = "card=true banner=false caption=false preview=false"
         yield "fresh loader after early unload", lambda d: "DB Ready:" in d
         hook.hotkey(19)
         yield (
@@ -294,7 +381,21 @@ def host(with_view: bool):
                 in d
             ),
         )
-        play(2169255, PHASE)
+        play(2169255, PHASE, first=True, preloading=True)
+        yield checkpoint("preloaded phrase stays hidden", hidden)
+        play(2169255, PHASE, first=True, bound=False)
+        yield checkpoint("old sound slot cannot start the next phrase", hidden)
+        play(2169255, PHASE, first=True, request_clip=VEHICLE)
+        yield checkpoint("stale wave request cannot start the next phrase", hidden)
+        play(2169255, PHASE, 0xFFFFFFFF, first=True)
+        yield checkpoint("uninitialized playback position", hidden)
+        play(2169255, PHASE, 0, first=True)
+        yield checkpoint(
+            "silent lead-in longer than the whole phrase",
+            hidden,
+            hold=PHASE.duration_ms / 1000 + 0.25,
+        )
+        play(2169255, PHASE, first=True)
         yield (
             "phase report shows only a caption",
             lambda d: PHASE.hit(2) in d and f"[M3_DRAW] {caption}" in d,
@@ -304,11 +405,32 @@ def host(with_view: bool):
             "vehicle report opens the board",
             lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
         )
+        yield checkpoint(
+            "stalled speech keeps caption and vehicle intel",
+            intel,
+            hold=(VEHICLE.duration_ms - 882) / 1000 + 0.25,
+        )
+        play(2169256, VEHICLE, bound=False)
+        yield checkpoint("one missing clock sample", intel)
+        play(2169256, VEHICLE, 1100)
+        yield checkpoint("clock recovery without a duplicate hit", intel)
         if with_view:
             hook.set_in_view(0)
             yield presented(hidden)
             hook.set_in_view(1)
             yield presented(intel)
+        play(2169256, VEHICLE, VEHICLE.duration_ms)
+        yield checkpoint("end of speech leaves the board visible", board)
+        if quiet_seconds:
+            stop()
+            for start in range(0, quiet_seconds, 10):
+                end = min(start + 10, quiet_seconds)
+                yield checkpoint(
+                    f"board after {end}s without a report", board, hold=end - start
+                )
+            yield checkpoint("retained board before pursuit ends", board)
+            if not overlay_visible(ui, target, 1920, 1080):
+                raise RuntimeError("The board lost its window during radio silence")
         hook.set_wanted(0)
         yield presented(hidden)
         play(2169257, PHASE)
@@ -323,12 +445,21 @@ def host(with_view: bool):
         yield presented(caption)
 
         log_data = log.read_text(encoding="utf-8")
-        verify_startup(log_data, 6)
+        verify_startup(log_data, 6, require_dispatch=True)
         if any(
             log_data.count(hit) != 1
             for hit in (PHASE.hit(2), PHASE.hit(0), VEHICLE.hit(2))
         ):
             raise RuntimeError("Unexpected number of phrase matches")
+        queued = f"W=2 via=Phrase wave={PHASE.wave:08X}"
+        signals = [
+            f"[M3_WAIT] {queued}",
+            f"[M3_START] {queued} clock=audio elapsed_ms=882",
+            PHASE.hit(2),
+        ]
+        positions = [log_data.find(signal) for signal in signals]
+        if not 0 <= positions[0] < positions[1] < positions[2]:
+            raise RuntimeError("Expected a waiting phrase to start on its audio clock")
 
         hook.set_wanted(2)
         hook.hotkey(19)
@@ -457,6 +588,37 @@ def host(with_view: bool):
             "database reloaded",
             lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
         )
+        play(2169262, PHASE, first=True)
+        yield checkpoint(
+            "phase-only call keeps existing vehicle intel", intel, match=PHASE.hit(2)
+        )
+        if db == Path("db").resolve():
+            play(2169263, CHATTER)
+            yield checkpoint(
+                "speech-only call keeps existing vehicle intel",
+                intel,
+                match=CHATTER.hit(2),
+            )
+            play(2169263, CHATTER, 1200)
+            yield checkpoint("silent interval between two cues", board)
+            play(2169263, CHATTER, 1600)
+            yield checkpoint("second cue in the same phrase", intel)
+            play(2169264, RETRACT)
+            yield checkpoint(
+                "explicit vehicle retraction closes only the board",
+                caption,
+                match=RETRACT.hit(2),
+            )
+            play(2169265, DEPLOY)
+            yield checkpoint("deployment opens the board", intel, match=DEPLOY.hit(2))
+            play(2169265, DEPLOY, DEPLOY.duration_ms)
+            yield checkpoint(
+                "deployment remains during radio silence", board, hold=1.75
+            )
+            play(2169266, WITHDRAW)
+            yield checkpoint(
+                "withdrawal clears deployment", caption, match=WITHDRAW.hit(2)
+            )
 
     for name, ready in scenario():
         started = time.monotonic()
@@ -513,11 +675,18 @@ def synthetic_pack(root: Path) -> Path:
         (
             police / "unified.subtitles.zh-Hans.sqlite",
             f"""CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
-               INSERT INTO subtitle_sources VALUES('{PHASE.audio_id}'),('{VEHICLE.audio_id}');
+               INSERT INTO subtitle_sources VALUES('{PHASE.audio_id}'),('{VEHICLE.audio_id}'),
+                 ('{CHATTER.audio_id}'),('{RETRACT.audio_id}'),
+                 ('{DEPLOY.audio_id}'),('{WITHDRAW.audio_id}');
                CREATE TABLE subtitle_cue(audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
                INSERT INTO subtitle_cue VALUES
                  ('{PHASE.audio_id}',0,{PHASE.duration_ms / 1000},'Report received.','已接报。','Central/heli dispatch'),
-                 ('{VEHICLE.audio_id}',0,{VEHICLE.duration_ms / 1000},'Muscle car.','肌肉车。','Central/heli dispatch');""",
+                 ('{VEHICLE.audio_id}',0,{VEHICLE.duration_ms / 1000},'Muscle car.','肌肉车。','Central/heli dispatch'),
+                 ('{CHATTER.audio_id}',0,1,'Copy.','收到。','Central/heli dispatch'),
+                 ('{CHATTER.audio_id}',1.4,2,'Standing by.','待命。','Central/heli dispatch'),
+                 ('{RETRACT.audio_id}',0,2,'Disregard the car.','撤回车辆通报。','Central/heli dispatch'),
+                 ('{DEPLOY.audio_id}',0,2,'Unit six responding.','六号车已出发。','Central/heli dispatch'),
+                 ('{WITHDRAW.audio_id}',0,2,'Unit six returning.','六号车撤回。','Central/heli dispatch');""",
         ),
     ]:
         with closing(sqlite3.connect(path)) as db:
@@ -553,6 +722,22 @@ def synthetic_pack(root: Path) -> Path:
             ],
         },
     }
+    retract = {
+        "target": "clear",
+        "operation": "clear",
+        "values": {"scope": ["suspect_vehicle"]},
+    }
+
+    def deployment(stage):
+        return {
+            "target": "deployment",
+            "operation": "set",
+            "values": {"unit": "六号车", "stage": stage},
+        }
+
+    def report(*effects):
+        return json.dumps({"ui_annotation": {"effects": effects}})
+
     with closing(sqlite3.connect(police / "police-metadata.sqlite")) as db, db:
         db.execute(
             "CREATE TABLE audio_metadata(asset_id TEXT PRIMARY KEY, metadata_json TEXT)"
@@ -560,8 +745,12 @@ def synthetic_pack(root: Path) -> Path:
         db.executemany(
             "INSERT INTO audio_metadata VALUES(?,?)",
             [
-                (PHASE.audio_id, json.dumps({"ui_annotation": {"effects": [phase]}})),
+                (PHASE.audio_id, report(phase)),
                 (VEHICLE.audio_id, json.dumps(vehicle)),
+                (CHATTER.audio_id, report()),
+                (RETRACT.audio_id, report(retract)),
+                (DEPLOY.audio_id, report(deployment("dispatched"))),
+                (WITHDRAW.audio_id, report(deployment("withdrawn"))),
             ],
         )
     return root
@@ -579,15 +768,34 @@ def main():
         help="External GameSub folder. Omit for a temporary synthetic pack.",
     )
     parser.add_argument(
-        "--verify-log", type=Path, help="Check the latest game startup record only"
+        "--verify-log", type=Path, help="Check the latest game startup record"
+    )
+    parser.add_argument(
+        "--require-dispatch",
+        action="store_true",
+        help="Also require a live police caption matched to audio after startup",
+    )
+    parser.add_argument(
+        "--quiet-seconds",
+        type=int,
+        default=0,
+        help="Keep each test pursuit silent for N seconds using default police timers",
     )
     args = parser.parse_args()
+    if args.quiet_seconds < 0 or (args.verify_log and args.quiet_seconds):
+        parser.error("--quiet-seconds requires a plugin and a nonnegative interval")
+    if args.require_dispatch and not args.verify_log:
+        parser.error("--require-dispatch requires --verify-log")
     if args.verify_log:
         if args.plugin or args.db:
             parser.error("--verify-log only takes a probe log")
-        verify_startup(
-            args.verify_log.read_text(encoding="utf-8", errors="replace"), 19
-        )
+        try:
+            log = args.verify_log.read_text(encoding="utf-8", errors="replace")
+            verify_startup(log, 19, require_dispatch=args.require_dispatch)
+        except OSError:
+            parser.error("Could not read the probe log")
+        except RuntimeError as error:
+            parser.error(str(error))
         return
     if not args.plugin or not args.plugin.is_file():
         parser.error("Expected a built plugin")
@@ -609,8 +817,15 @@ def main():
                 if args.db or flags
                 else ""
             )
+            timers = (
+                ""
+                if args.quiet_seconds
+                else "[police]\nstatus_idle_timeout_sec = 1.0\nfact_expire_sec = 1.5\n"
+                "deployment_duration_sec = 0.75\n"
+            )
             (work / "LeonidaSub.toml").write_text(
-                f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n{explicit}\n[hotkeys]\nreload_config_vk = 117\n',
+                f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n{explicit}\n'
+                f"[hotkeys]\nreload_config_vk = 117\n{timers}",
                 encoding="utf-8",
             )
             subprocess.run(
@@ -627,15 +842,24 @@ def main():
                 check=True,
             )
             subprocess.run(
-                [sys.executable, str(Path(__file__).resolve()), "--host", profile],
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "--host",
+                    profile,
+                    str(args.quiet_seconds),
+                ],
                 cwd=work,
                 check=True,
-                timeout=75,
+                timeout=75 + args.quiet_seconds,
             )
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--host", "stock"], ["--host", "extended"]):
-        host(sys.argv[2] == "extended")
+    if len(sys.argv) == 4 and sys.argv[1:3] in (
+        ["--host", "stock"],
+        ["--host", "extended"],
+    ):
+        host(sys.argv[2] == "extended", int(sys.argv[3]))
     else:
         main()

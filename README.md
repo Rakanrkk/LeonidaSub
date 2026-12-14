@@ -16,6 +16,8 @@
 
 **LeonidaSub** adds subtitles for the parts of Grand Theft Auto VI you hear while exploring. Follow a radio interview, read a passing remark above the speaker or catch a police call without losing the main dialogue. The plugin reads playback state and looks up timed text locally. It works offline after installation.
 
+LeonidaSub builds on [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay). We started with the four subtitle libraries and layouts used by GSO, then adapted them for an in-game plugin. [Project origins and credits](#project-origins-and-credits)
+
 ![Dispatch board, car radio above a clear dialogue band and police radio below it](docs/assets/dispatch.png)
 
 *Two crops from the in-game preview renderer. The space between the two broadcasts belongs to the game's own dialogue.*
@@ -43,10 +45,10 @@ Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp
    install-subtitles.bat
    update-leonidasub.bat
    ```
-3. Run `install-subtitles.bat` in that directory. Choose **1** for all channels (about 165 MiB to download, reserve 3 GiB) or **2** to skip police (about 30 MiB, reserve 200 MiB). The installer creates `LeonidaSub/db/`. If you already have a compatible GameSub folder, set `general.db_dir` to its absolute path instead.
+3. Run `install-subtitles.bat` in that directory. Choose **1** for all channels (about 165 MiB to download, reserve 3 GiB) or **2** to skip police (about 30 MiB, reserve 200 MiB). The installer creates `LeonidaSub/db/`. To reuse a compatible GameSub library, set `general.db_dir` to its absolute path instead. For GSO, choose the prepared `db/GameSub` folder.
 4. Start the game and return to gameplay. Press **End** to check the layout. Press it again to leave the sample and listen for a broadcast.
 
-The installer fetches selected files from [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Music and radio include Simplified and Traditional Chinese. Pedestrians and police use Simplified Chinese when Traditional Chinese is selected in this pack. Source text is available where the database provides it. See [credits and data terms](NOTICE.md).
+The installer fetches selected files from [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Music and radio include Simplified and Traditional Chinese. Pedestrians and police use Simplified Chinese when Traditional Chinese is selected in this pack. Source text is available where the database provides it. See [credits and data terms](NOTICE.md#english).
 
 ## Controls
 
@@ -98,6 +100,13 @@ To uninstall, close the game and remove the six LeonidaSub files and its log. Ke
 | Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.md). |
 | Download stopped | Run the installer again. It reuses complete files. Option 2 leaves any existing police files in place. |
 
-[Report a problem](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [Contribute and build](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [MIT](LICENSE)
+[Report a problem](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [Contribute and build](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-Independent community project. Thanks to [ViceHook](https://github.com/0x000NULL/vicehook), [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and the translation contributors. [Full credits](NOTICE.md).
+## Project origins and credits
+
+- **Subtitles and interface.** Thank you to Richard Lew (`@liusihang`) for the early [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) radio and podcast subtitles and for [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus), built on [Veyra](https://github.com/Likely7/Veyra-NRVideo) by Likely7 and contributors. The LocalizationPlus team created the four libraries, timed lyrics and dispatch data. `@zeke-chin` contributed to the lyrics layout.
+- **Standalone overlay.** Thank you to `@jimokulou2-ops` for [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay). GSO brought the four channels together in a standalone Windows overlay. Its database setup, bilingual display and police panel gave us a working starting point.
+- **Translation.** The LocalizationPlus team maintains Simplified Chinese and selected Traditional Chinese subtitles. Thanks to the [translation community](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) for translations, terminology and review. [Suggest a wording correction](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues).
+- **In-game playback.** Ethan Aldrich’s [ViceHook](https://github.com/0x000NULL/vicehook) loads the plugin. Thanks to the [GTA VI NativeDB contributors at ScriptHook VI](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) for the function names and IDs.
+
+[Upstream versions, adaptations and licenses](NOTICE.md#english) · [MIT license for LeonidaSub’s own code](LICENSE)

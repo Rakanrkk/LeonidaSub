@@ -8,6 +8,8 @@
 
 ### Radio and dispatch
 
+LeonidaSub builds on [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) by Richard Lew and the [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay) project by `@jimokulou2-ops`. Thank you to the subtitle authors, translators and HUD contributors. [Full credits](https://github.com/Rakanrkk/LeonidaSub/blob/main/NOTICE.md#english)
+
 - Car radio captions sit above native dialogue and police speech sits below it. Both use the same text renderer. **Page Down** toggles bilingual lines.
 - Dispatch follows the playing speech, including delayed cues. The board only opens for extra information. It leaves the game's own stars, status bars and minimap clear. Locations, vehicle descriptions, separate suspects, outfits, reports and unit updates expire as they age.
 - Fixed stale pedestrian lines, late radio track changes, lyrics highlighting during gaps, and overlays left behind on pause. Reloading a plugin during database startup is covered by a Windows integration test.
@@ -18,6 +20,8 @@
 **Upgrading from v0.1.0 or v0.1.1** — Extract to a separate folder and manually replace the ASI, pack utility, both batch files and example TOML. Keep your own `LeonidaSub.toml` and database. Older updaters may overwrite other files in a shared directory. Restart or press **Insert** in gameplay to reload all ViceHook plugins.
 
 ### 中文说明
+
+LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 `@jimokulou2-ops` 的 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 基础上开发。感谢字幕作者、译者和界面贡献者。[完整署名与上游说明](https://github.com/Rakanrkk/LeonidaSub/blob/main/NOTICE.md#简体中文)
 
 - 车台在原生对白上方，警频在下方，两路共用字体和描边。**Page Down** 切换双语。
 - 警频按实际播放进度出字幕。战术板只在有补充情报时展开，避让状态条和小地图，警星沿用原版。位置、车辆、多人衣着和增援按通报更新，过期收起。

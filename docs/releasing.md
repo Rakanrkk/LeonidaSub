@@ -4,7 +4,7 @@ Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/w
 
 ## Prepare the candidate
 
-Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.2 (2026-12-14)`. Set the corresponding tag below. Stop on any failure.
+Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.2 (2026-12-14)`. Credit GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
 
 ```bash
 tag=v0.1.2

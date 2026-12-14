@@ -58,6 +58,34 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 release.verify(root)
 
+    def test_both_packaged_guides_link_to_upstream_credits_in_their_language(self):
+        notice = release.payload("NOTICE.md").decode("utf-8")
+        notes = release.release_notes(
+            release.payload("CHANGELOG.md").decode("utf-8"), publishing=False
+        )
+        for guide, heading in (
+            ("README.md", "English"),
+            ("README.zh-CN.md", "简体中文"),
+        ):
+            with self.subTest(guide=guide):
+                body = release.payload(guide).decode("utf-8")
+                anchor = "NOTICE.md#" + heading.lower()
+                self.assertIn(f"]({anchor})", body)
+                self.assertIn(anchor, notes)
+                _, marker, following = notice.partition(f"\n## {heading}\n")
+                self.assertTrue(marker)
+                section = following.partition("\n## ")[0]
+                for project in ("GameSub", "LocalizationPlus", "GameSub Overlay"):
+                    self.assertIn(project, section)
+                for repo in (
+                    "liusihang/Veyra-LocalizationPlus",
+                    "jimokulou2-ops/gamesub-overlay",
+                ):
+                    url = f"https://github.com/{repo}"
+                    self.assertIn(f"]({url})", body)
+                    self.assertIn(url, notice)
+                    self.assertIn(url, notes)
+
     def test_rejects_wrong_architecture_version_and_private_paths(self):
         name = "LeonidaSub.asi"
         data = fixture(name)

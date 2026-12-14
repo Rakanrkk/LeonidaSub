@@ -16,6 +16,8 @@
 
 **LeonidaSub** 为《侠盗猎车手 VI》的汽车电台、警用电台、路人对话和歌曲加上字幕。插件按游戏实际播放进度查找本地字幕，装好字幕库后可以离线使用。
 
+LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 的基础上开发的。我们从 GSO 使用的四路字幕库和界面布局出发，将这套方案改成了游戏内插件。[项目来源与致谢](#项目来源与致谢)
+
 ![左侧为调度情报，右侧车台字幕在上、警频字幕在下，中间留给游戏原生对白](docs/assets/dispatch.png)
 
 *两处画面均取自插件的布局预览。右图两路字幕之间的空白留给游戏原生对白。*
@@ -43,10 +45,10 @@
    install-subtitles.bat
    update-leonidasub.bat
    ```
-3. 在插件目录双击 `install-subtitles.bat`。选 **1** 安装四路字幕，下载约 165 MiB，建议预留 3 GiB。选 **2** 跳过警频，下载约 30 MiB，建议预留 200 MiB。字幕库保存在 `LeonidaSub/db/`。已有兼容的 GameSub 库时，直接将 `general.db_dir` 设为它的绝对路径即可。
+3. 在插件目录双击 `install-subtitles.bat`。选 **1** 安装四路字幕，下载约 165 MiB，建议预留 3 GiB。选 **2** 跳过警频，下载约 30 MiB，建议预留 200 MiB。字幕库保存在 `LeonidaSub/db/`。已有兼容的字幕库时，将 `general.db_dir` 设为库目录的绝对路径即可。使用 GSO 的玩家请选择已准备好的 `db/GameSub` 文件夹。
 4. 进入实际游玩画面，按 **End** 检查布局，再按一次退出预览，等待游戏内播报。
 
-安装器从 [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 获取所需文件。该版歌词和汽车电台提供简繁中文，选择繁体时，路人和警频各自回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md)。
+安装器从 [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 获取所需文件。该版歌词和汽车电台提供简繁中文，选择繁体时，路人和警频各自回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md#简体中文)。
 
 ## 默认按键
 
@@ -98,6 +100,13 @@ show_major_event_banner = false
 | 有警频字幕，没看到战术板 | 单纯升星或一般呼叫不会开板。详见[警频识别与显示条件](docs/police.md)。 |
 | 下载中断 | 重新运行安装器，会复用已安装的有效文件。选项 2 会保留之前下载的警频库。 |
 
-[反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.md) · [项目设计](docs/design.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
+[反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.md) · [项目设计](docs/design.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md)
 
-独立社区项目。感谢 [ViceHook](https://github.com/0x000NULL/vicehook)、[Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和翻译贡献者。[完整署名](NOTICE.md)
+## 项目来源与致谢
+
+- **字幕与界面**　感谢 Richard Lew（`@liusihang`）制作早期电台和播客字幕库 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH)，并在 Likely7 和社区开发的 [Veyra](https://github.com/Likely7/Veyra-NRVideo) 上开发 [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)。四路字幕库、逐句歌词和警情数据来自该团队，`@zeke-chin` 参与了歌词排版。
+- **独立叠加层**　感谢 `@jimokulou2-ops` 开发 [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay)，让四路字幕能在 Windows 上独立运行。LeonidaSub 从 GSO 的数据库准备方式、双语显示和警情面板起步。
+- **翻译与校对**　感谢 LocalizationPlus 团队维护简体中文和部分繁体字幕，也感谢[社区翻译项目](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)的译者、术语整理者和校对者。错译和用词问题可[反馈到翻译仓库](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues)。
+- **游戏接口**　感谢 Ethan Aldrich 的 [ViceHook](https://github.com/0x000NULL/vicehook) 提供插件加载和调用接口，感谢 ScriptHook VI 贡献者在 [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) 中整理游戏函数名称和编号。
+
+[上游版本、改动与许可](NOTICE.md#简体中文) · [LeonidaSub 原创代码的 MIT 许可](LICENSE)

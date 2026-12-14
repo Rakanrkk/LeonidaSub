@@ -1,0 +1,18 @@
+name: Feature request · 功能建议
+description: A caption, readability, language or workflow improvement. 字幕、可读性、语言或使用体验。
+title: "[Idea] "
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: When would this help? · 使用场景
+      description: Describe what gets in the way during play or setup. 哪个环节不方便？
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What should change? · 期望效果
+      description: A concrete example helps. Please use invented dialogue. 举例时请自拟台词。
+    validations:
+      required: true

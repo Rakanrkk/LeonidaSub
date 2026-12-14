@@ -1,0 +1,50 @@
+name: Bug report · 故障反馈
+description: Missing captions, a layout problem, a crash or an installation failure. 字幕、排版、崩溃或安装问题。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. Please remove personal paths and account names. Keep game files, subtitle databases and memory dumps off the issue.
+        可以用中文填写。请隐去个人路径和账号名，勿上传游戏文件、字幕库或内存转储。
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected feature · 出问题的功能
+      multiple: true
+      options:
+        - Installation or update · 安装或更新
+        - Radio dialogue · 汽车电台
+        - Music lyrics · 歌词
+        - Pedestrian dialogue · 路人字幕
+        - Police dispatch · 警频字幕
+        - Tactical board · 战术板
+        - Overlay or hot reload · 显示或热重载
+        - Other · 其他
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions · 版本
+      description: LeonidaSub, ViceHook, game build and compatibility layer. 填写插件、ViceHook、游戏和兼容层版本。
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Display and language · 显示与语言
+      placeholder: Windows 11, 2560 × 1440, SDR, zh-Hans, bilingual
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce · 复现步骤
+      description: Include what you expected and what happened. When relevant, does End show the preview? 描述预期与实际现象，显示问题请补充 End 预览能否出现。
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant log lines · 相关日志片段
+      description: Copy the relevant error or startup lines from LeonidaSub.probe.log or the installer. 仅粘贴相关报错或启动信息。
+      render: text

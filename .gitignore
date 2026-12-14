@@ -4,21 +4,35 @@
 *.log
 *.probe.log
 *.tmp
+*.asi
+*.dll
+*.exe
+*.zip
+*.dmp
+*.old_*
+*.part_*
+.env
+.env.*
 
 # Local user config & external subtitle databases (never commit copyrighted game/subtitle assets)
 LeonidaSub.toml
 db/
-data/*.sqlite
-data/*.db
+*.sqlite
+*.sqlite-*
+*.db
 data/*.json
-data/*.npy
-data/*.ttf
-data/*.otf
+*.npy
+*.ttf
+*.otf
+*.rpf
+*.awc
+*.sav
 
 # IDE / OS / Python
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+.ruff_cache/
 __pycache__/
 *.pyc

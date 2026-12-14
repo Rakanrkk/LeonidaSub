@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security concern · 私密安全报告
+    url: https://github.com/Rakanrkk/LeonidaSub/security/advisories/new
+    about: Send installation, update or file handling vulnerabilities privately. 涉及安全漏洞请使用私密通道。
+  - name: Installation and controls · 安装与按键
+    url: https://github.com/Rakanrkk/LeonidaSub#installation
+    about: Check the installation steps, channel switches and troubleshooting guide. 先查看安装步骤与频道开关。

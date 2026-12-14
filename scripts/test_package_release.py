@@ -63,7 +63,7 @@ class ReleaseTests(unittest.TestCase):
     def test_both_packaged_guides_link_to_upstream_credits_in_their_language(self):
         notice = release.payload("NOTICE.md").decode("utf-8")
         notes = release.release_notes(
-            release.payload("CHANGELOG.md").decode("utf-8"), publishing=False
+            (release.ROOT / "CHANGELOG.md").read_text("utf-8"), publishing=False
         )
         for guide, heading in (
             ("README.md", "English"),
@@ -154,6 +154,25 @@ class ReleaseTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 release.release_notes(invalid, publishing=True)
+
+    def test_release_notes_do_not_inherit_the_preview_image_revision(self):
+        commit = "d" * 40
+        env = {"GITHUB_REF": "refs/heads/main", "GITHUB_SHA": commit}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "notes.md"
+            argv = ["package_release.py", "--verify-only", "--notes-file", str(dest)]
+            with (
+                patch.object(os, "environ", env),
+                patch("sys.argv", argv),
+                patch("sys.stdout", new_callable=io.StringIO),
+                patch.object(release, "verify"),
+                patch.object(release, "checksum", return_value=""),
+            ):
+                release.main()
+            original = (release.ROOT / "CHANGELOG.md").read_text("utf-8")
+            notes = dest.read_text("utf-8")
+            self.assertEqual(notes, release.release_notes(original, publishing=False))
+            self.assertNotIn(commit, notes)
 
     def test_local_preview_after_a_release_uses_the_new_commit(self):
         head, tag = "1" * 40, "2" * 40

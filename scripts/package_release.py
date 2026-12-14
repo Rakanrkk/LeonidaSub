@@ -248,7 +248,7 @@ def main() -> None:
     if publishing and ref != f"refs/tags/{TAG}":
         parser.error(f"Tag {ref} does not match Cargo version {TAG}")
     notes = release_notes(
-        payload("CHANGELOG.md").decode("utf-8"), publishing=publishing
+        (ROOT / FILES["CHANGELOG.md"]).read_text("utf-8"), publishing=publishing
     )
     if not args.verify_only:
         build()

@@ -96,7 +96,6 @@ impl PoliceIndex {
 
         let sub_path = police_dir.join(format!("unified.subtitles.{lang}.sqlite"));
         let meta_path = police_dir.join("police-metadata.sqlite");
-        let tracks_path = police_dir.join("unified.tracks.sqlite");
 
         // Fast production path: 1.1M-row unified police DB with `subtitle_sources` + indexed B-trees.
         if sub_path.is_file() {
@@ -166,11 +165,9 @@ impl PoliceIndex {
             }
         }
 
-        // Legacy/synthetic small-DB path (unit tests & custom lightweight packs)
-        if !tracks_path.is_file() {
+        let Some(conn) = legacy_catalog(police_dir) else {
             return Ok(Self::default());
-        }
-
+        };
         let mut cues_by_audio: FxHashMap<String, Vec<SubtitleCue>> = FxHashMap::default();
         let mut cue_count = 0usize;
 
@@ -204,33 +201,20 @@ impl PoliceIndex {
             }
         }
 
-        let mut annotations_by_audio: FxHashMap<String, String> = FxHashMap::default();
-        if meta_path.is_file() {
-            if let Ok(meta_conn) = open_ro(&meta_path) {
-                for sql in [
-                    "SELECT asset_id, metadata_json FROM audio_metadata WHERE metadata_json IS NOT NULL",
-                    "SELECT audio_id, ui_annotation FROM police_metadata WHERE ui_annotation IS NOT NULL",
-                    "SELECT audio_id, ui_annotation FROM metadata WHERE ui_annotation IS NOT NULL",
-                ] {
-                    if let Ok(mut stmt) = meta_conn.prepare_cached(sql) {
-                        if let Ok(mut rows) = stmt.query([]) {
-                            while let Ok(Some(row)) = rows.next() {
-                                if let (Ok(aid), Ok(ann)) =
-                                    (row.get::<_, String>(0), row.get::<_, String>(1))
-                                {
-                                    annotations_by_audio.entry(aid).or_insert(ann);
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        let conn = open_ro(&tracks_path)?;
+        let metadata = meta_path
+            .is_file()
+            .then(|| open_ro(&meta_path).ok())
+            .flatten();
+        let mut annotation = metadata.as_ref().and_then(|db| {
+            [
+                "SELECT metadata_json FROM audio_metadata WHERE asset_id=?1",
+                "SELECT ui_annotation FROM police_metadata WHERE audio_id=?1",
+                "SELECT ui_annotation FROM metadata WHERE audio_id=?1",
+            ]
+            .into_iter()
+            .find_map(|sql| db.prepare(sql).ok())
+        });
         let mut index = Self {
-            loaded: true,
             cue_count,
             ..Default::default()
         };
@@ -280,7 +264,9 @@ impl PoliceIndex {
 
                     index.by_audio_id.entry(id.clone()).or_insert(idx);
                     let cues = cues_by_audio.remove(&id).unwrap_or_default();
-                    let ui_annotation = annotations_by_audio.remove(&id);
+                    let ui_annotation = annotation
+                        .as_mut()
+                        .and_then(|stmt| stmt.query_row([&id], |row| row.get(0)).ok());
                     index.tracks.push(PoliceTrack {
                         n,
                         id,
@@ -294,6 +280,7 @@ impl PoliceIndex {
         }
 
         index.indexed_sources = index.tracks.len();
+        index.loaded = !index.tracks.is_empty();
         Ok(index)
     }
 
@@ -481,6 +468,24 @@ fn index_variant_durations(
     }
     tx.commit()?;
     Ok(())
+}
+
+// Modern catalogs hold aliases, not the standalone row IDs required by legacy packs.
+pub(super) fn legacy_catalog(dir: &Path) -> Option<Connection> {
+    let path = dir.join("unified.tracks.sqlite");
+    if !path.is_file() {
+        return None;
+    }
+    let db = open_ro(&path).ok()?;
+    if db
+        .prepare("SELECT * FROM reference_sources LIMIT 0")
+        .is_ok()
+    {
+        return None;
+    }
+    db.prepare("SELECT n,id,title,duration FROM tracks LIMIT 0")
+        .ok()?;
+    Some(db)
 }
 
 fn open_ro(path: &Path) -> Result<Connection> {

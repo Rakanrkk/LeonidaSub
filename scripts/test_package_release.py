@@ -2,6 +2,8 @@
 
 import io
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -86,6 +88,34 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(url, notice)
                     self.assertIn(url, notes)
 
+    def test_translated_guides_keep_language_links_and_examples_in_sync(self):
+        def examples(markdown):
+            return re.findall(
+                r"^```(bash|text|toml)\n(.*?)^```",
+                markdown,
+                re.DOTALL | re.MULTILINE,
+            )
+
+        for en, zh in (
+            ("README.md", "README.zh-CN.md"),
+            ("CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md"),
+            ("docs/design.md", "docs/design.zh-CN.md"),
+            ("docs/releasing.md", "docs/releasing.zh-CN.md"),
+            ("docs/police.en.md", "docs/police.md"),
+            ("docs/m0-analysis.en.md", "docs/m0-analysis.md"),
+            ("docs/m0-offsets.en.md", "docs/m0-offsets.md"),
+        ):
+            with self.subTest(guide=en):
+                english = (release.ROOT / en).read_text("utf-8")
+                chinese = (release.ROOT / zh).read_text("utf-8")
+                self.assertIn(Path(zh).name, english)
+                self.assertIn(Path(en).name, chinese)
+                self.assertEqual(examples(english), examples(chinese))
+                self.assertEqual(
+                    re.findall(r"0x[\da-fA-F]+", english),
+                    re.findall(r"0x[\da-fA-F]+", chinese),
+                )
+
     def test_rejects_wrong_architecture_version_and_private_paths(self):
         name = "LeonidaSub.asi"
         data = fixture(name)
@@ -125,6 +155,36 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.release_notes(invalid, publishing=True)
 
+    def test_local_preview_after_a_release_uses_the_new_commit(self):
+        head, tag = "1" * 40, "2" * 40
+        for code, refs, expected in (
+            (0, f"{head}\n{tag}\n", head),
+            (0, f"{tag}\n{tag}\n", release.TAG),
+            (1, "", release.TAG),
+        ):
+            result = subprocess.CompletedProcess([], code, stdout=refs)
+            with (
+                self.subTest(refs=refs),
+                patch.object(Path, "exists", return_value=True),
+                patch.object(subprocess, "run", return_value=result),
+            ):
+                self.assertEqual(release.local_archive_ref.__wrapped__(), expected)
+
+    def test_preview_guides_follow_the_build_commit(self):
+        commit = "b" * 40
+        markdown = "[安装](docs/design.zh-CN.md#安装) [Credits](NOTICE.md#english)"
+        for ref in ("refs/heads/main", "refs/pull/7/merge"):
+            with (
+                self.subTest(ref=ref),
+                patch.dict(os.environ, GITHUB_REF=ref, GITHUB_SHA=commit),
+            ):
+                result = release.portable_links(markdown, in_zip=True)
+                self.assertIn(f"/blob/{commit}/docs/design.zh-CN.md#安装", result)
+                self.assertIn("](NOTICE.md#english)", result)
+                notes = release.portable_links(markdown, in_zip=False)
+                self.assertIn(f"/blob/{release.TAG}/docs/design.zh-CN.md#安装", notes)
+
+    @patch.dict(os.environ, GITHUB_REF=f"refs/tags/{release.TAG}", GITHUB_SHA="c" * 40)
     def test_archive_links_follow_the_tag(self):
         markdown = """<img src="docs/assets/hud.png">
 ![HUD](./docs/assets/hud.png)

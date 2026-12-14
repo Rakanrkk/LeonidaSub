@@ -72,7 +72,39 @@ def build() -> None:
     )
 
 
+@cache
+def local_archive_ref() -> str:
+    if not (ROOT / ".git").exists():
+        return TAG
+    try:
+        refs = subprocess.run(
+            ["git", "rev-parse", "HEAD", f"refs/tags/{TAG}^{{commit}}"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return TAG
+    if refs.returncode == 0:
+        head, tagged = refs.stdout.splitlines()
+        if head != tagged:
+            return head
+    return TAG
+
+
+def archive_ref() -> str:
+    ref = os.environ.get("GITHUB_REF", "")
+    if ref.startswith("refs/tags/"):
+        return TAG
+    sha = os.environ.get("GITHUB_SHA", "")
+    if ref and re.fullmatch(r"[0-9a-f]{40}", sha):
+        return sha
+    return local_archive_ref()
+
+
 def portable_links(markdown: str, *, in_zip: bool) -> str:
+    revision = archive_ref() if in_zip else TAG
     repo = PACKAGE["repository"]
     raw = repo.replace("https://github.com/", "https://raw.githubusercontent.com/")
 
@@ -91,7 +123,7 @@ def portable_links(markdown: str, *, in_zip: bool) -> str:
             r"src(?:set)?\s*=", prefix, re.IGNORECASE
         )
         base = raw if image else f"{repo}/blob"
-        return f"{prefix}{base}/{TAG}/{url.removeprefix('./')}"
+        return f"{prefix}{base}/{revision}/{url.removeprefix('./')}"
 
     return re.sub(
         r"""(!\[[^\]\n]*\]\(|\]\(|\b(?:src|srcset|href)\s*=\s*["'])([^"'\s)<>]+)""",

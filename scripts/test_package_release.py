@@ -131,7 +131,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_tag_mismatch_stops_before_build(self):
         with (
-            patch.dict(os.environ, GITHUB_REF="refs/tags/v0.0.0-invalid"),
+            patch.object(os, "environ", {"GITHUB_REF": "refs/tags/v0.0.0-invalid"}),
             patch("sys.argv", ["package_release.py"]),
             patch("sys.stderr", new_callable=io.StringIO) as errors,
             patch.object(release, "build") as build,
@@ -176,7 +176,7 @@ class ReleaseTests(unittest.TestCase):
         for ref in ("refs/heads/main", "refs/pull/7/merge"):
             with (
                 self.subTest(ref=ref),
-                patch.dict(os.environ, GITHUB_REF=ref, GITHUB_SHA=commit),
+                patch.object(os, "environ", {"GITHUB_REF": ref, "GITHUB_SHA": commit}),
             ):
                 result = release.portable_links(markdown, in_zip=True)
                 self.assertIn(f"/blob/{commit}/docs/design.zh-CN.md#安装", result)
@@ -184,7 +184,11 @@ class ReleaseTests(unittest.TestCase):
                 notes = release.portable_links(markdown, in_zip=False)
                 self.assertIn(f"/blob/{release.TAG}/docs/design.zh-CN.md#安装", notes)
 
-    @patch.dict(os.environ, GITHUB_REF=f"refs/tags/{release.TAG}", GITHUB_SHA="c" * 40)
+    @patch.object(
+        os,
+        "environ",
+        {"GITHUB_REF": f"refs/tags/{release.TAG}", "GITHUB_SHA": "c" * 40},
+    )
     def test_archive_links_follow_the_tag(self):
         markdown = """<img src="docs/assets/hud.png">
 ![HUD](./docs/assets/hud.png)

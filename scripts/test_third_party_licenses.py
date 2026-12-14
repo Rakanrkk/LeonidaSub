@@ -1,8 +1,10 @@
 """Usage: python -m unittest discover -s scripts -p test_third_party_licenses.py"""
 
 import os
+import subprocess
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -69,7 +71,10 @@ class LicenseTests(unittest.TestCase):
                 notices._render([self.package])
 
     def test_embedded_licenses_follow_the_locked_shipped_binaries(self):
-        with patch.dict(os.environ, CARGO_TERM_COLOR="always"):
+        colored = partial(
+            subprocess.check_output, env={**os.environ, "CARGO_TERM_COLOR": "always"}
+        )
+        with patch.object(subprocess, "check_output", colored):
             packages = notices._dependencies()
         text = notices._render(packages).decode("utf-8")
         self.assertEqual(text.count("https://crates.io/crates/"), len(packages))

@@ -1,4 +1,4 @@
-# Changelog
+# Changelog · 更新记录
 
 ## v0.1.2 (2026-12-14)
 
@@ -39,7 +39,14 @@ Tested in single-player on Windows x64 with build 1.0.2.1, Larp and ViceHook 0.3
 - Adjusted NPC projection, radio outlines, window positioning and plugin reload behavior.
 - Added a GitHub release lookup fallback and checksum verification. [Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.1)
 
+- 滚动歌词使用独立的 DirectComposition 图层，通过 DirectWrite 测量折行后的文字高度。
+- 调整路人字幕投影、电台描边、窗口定位和插件重载。
+- 为 GitHub 发行版查询增加备用方式和校验值验证。[发行页](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.1)
+
 ## v0.1.0 (2026-12-14)
 
 - Initial Windows plugin for radio, music, ambient dialogue and police dispatch.
 - Shipped the subtitle installer, update utility and offline preview. [Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.0)
+
+- Windows 插件支持汽车电台、歌曲、路人语音和警频字幕。
+- 随附字幕库安装工具、更新工具和离线预览。[发行页](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.0)

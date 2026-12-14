@@ -1,10 +1,12 @@
 # Releasing LeonidaSub
 
+English · [简体中文](releasing.zh-CN.md)
+
 Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/workflows/ci.yml) for Rust MSVC and Python. Use the Windows SDK, MSVC build tools, rustfmt, Clippy and an authenticated GitHub CLI.
 
 ## Prepare the candidate
 
-Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.2 (2026-12-14)`. Credit GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
+Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.2 (2026-12-14)`. Credit GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md#english) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
 
 ```bash
 tag=v0.1.2
@@ -37,11 +39,11 @@ mods='D:/Games/GTA VI/mods'
 python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dist/LeonidaSub-windows-x64.zip
 ```
 
-Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.md) clear of native status bars.
+Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.en.md) clear of native status bars.
 
 ## Publish and verify
 
-Pull requests and pushes to `main` build artifacts. A release branch has no publishing trigger. **Pushing a `v*` tag starts automatic publication.** Confirm a clean checkout, the correct `Rakanrkk/LeonidaSub` remote, a successful `main` run and an empty tag lookup.
+Pull requests and pushes to `main` build preview archives. Their documentation links point to the build commit. Published archives link to the release tag. A release branch has no publishing trigger. **Pushing a `v*` tag starts automatic publication.** Confirm a clean checkout, the correct `Rakanrkk/LeonidaSub` remote, a successful `main` run and an empty tag lookup.
 
 ```bash
 sha=$(git rev-parse HEAD)

@@ -1,0 +1,76 @@
+# LeonidaSub 发版指南
+
+[English](releasing.md) · 简体中文
+
+在 Windows x64 上用 Git Bash 进入仓库根目录。Rust MSVC 工具链和 Python 版本与 [CI](../.github/workflows/ci.yml) 保持一致。准备好 Windows SDK、MSVC 构建工具、rustfmt、Clippy 和已登录的 GitHub CLI。
+
+## 准备候选版本
+
+更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，例如 `## v0.1.2 (2026-12-14)`。标题下的正文将用作 GitHub 发行说明。中英文都要注明 GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南，确保署名一致。将下方的标签改成目标版本。任一步失败都应先停止发布。
+
+```bash
+tag=v0.1.2
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --locked --workspace
+python -m unittest discover -s scripts -p 'test_*.py'
+GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
+LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
+python scripts/smoke_asi.py target/release/LeonidaSub.dll
+```
+
+`GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
+
+## 测试插件
+
+冒烟测试在独立桌面上运行，使用两套 ViceHook 测试接口和合成字幕。再用含简体中文警频字幕的四路数据库复测。将下面的数据库和游戏路径换成本机路径，启用依赖这些文件的 Rust 测试。
+
+```bash
+db='D:/GameSub'
+game='D:/Games/GTA VI/game_scarlett_master.exe'
+python scripts/smoke_asi.py target/release/LeonidaSub.dll "$db"
+LEONIDASUB_TEST_DB_DIR="$db" LEONIDASUB_TEST_GAME_EXE="$game" cargo test --release --locked --workspace
+```
+
+更新现有安装时，将备份保存在 `mods` 之外。部署脚本会保存原插件、配置和日志，然后仅替换 ASI。可通过 `--expect-sha256` 核对已安装的 ASI 哈希值。
+
+```bash
+mods='D:/Games/GTA VI/mods'
+python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dist/LeonidaSub-windows-x64.zip
+```
+
+回到游戏按一次 **Insert**，重载全部 ViceHook 插件。运行 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"` 检查启动记录。按 **End** 打开预览，再按一次退出。实机检查切歌、路人语音以及[战术板显隐](police.md)。确认汽车电台字幕在原生对白上方，警频字幕在下方，战术板避开人物状态条。
+
+## 发布与验收
+
+提交拉取请求或推送到 `main` 都会生成预览包。预览包内的文档链接指向构建时的提交，正式发行包则指向对应的版本标签。单独推送发行分支不会发布版本。**推送匹配 `v*` 的标签将触发自动发布。** 确认工作区干净、远端指向 `Rakanrkk/LeonidaSub`、该提交在 `main` 上的 CI 已通过，且远端标签查询结果为空。
+
+```bash
+sha=$(git rev-parse HEAD)
+git status --short
+gh run list --workflow ci.yml --branch main --commit "$sha"
+git ls-remote origin "refs/tags/$tag"
+```
+
+为审查通过的提交创建附注标签。先核对标签指向的提交 SHA，再单独推送该标签。
+
+```bash
+git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
+  test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$sha" &&
+  git push origin "refs/tags/$tag"
+```
+
+在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的两个附件，逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
+
+```bash
+python scripts/verify_release.py "$tag" --output "target/verified/$tag"
+LEONIDASUB_TEST_RELEASE_DIR="target/verified/$tag" cargo test --locked -p leonida-pack installs_packaged_release
+```
+
+验收脚本会比对标签指向的提交和 `HEAD`，确认发布的是正式版，检查附件名称、大小、GitHub 提供的摘要（如有）、`SHA256SUMS.txt` 和 ZIP 内容。记录公开下载链接及哈希值。运行 `target/release/leonidasub-pack.exe update --check`，确认显示的最新标签符合预期。
+
+## 故障恢复
+
+- **上传中断**　运行 `gh run view RUN_ID --log-failed` 查看失败日志。若是临时故障，运行 `gh run rerun RUN_ID --failed` 重试同一标签的失败任务。重试会刷新草稿附件，已发布的附件保持不变。
+- **提交或摘要不符**　停止分发。比对标签指向的提交与工作流 SHA，再比对下载文件与 CI 构建产物。不要移动已发布的标签或替换已发布的 ZIP。修复后提高版本号，另行发布。
+- **本机更新后出现问题**　恢复备份中的 `LeonidaSub.asi`，重载 ViceHook。保留玩家的 TOML 配置和字幕库。测试完整回退时，还需从上一个验收通过的 ZIP 中恢复配套的安装工具、批处理脚本和示例 TOML。

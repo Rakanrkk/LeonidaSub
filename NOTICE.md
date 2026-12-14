@@ -74,7 +74,7 @@ LeonidaSub 建立在 [GameSub / LocalizationPlus][loc] 的字幕工作和 [GameS
 
 ## NativeDB
 
-The table covers the Rust constants for build `1794606036`. Unlisted constants are rated `corroborated`. The [technical notes](docs/m0-offsets.md) give each excerpt its own rating.
+The table covers the Rust constants for build `1794606036`. Unlisted constants are rated `corroborated`. The [technical notes](docs/m0-offsets.en.md) give each excerpt its own rating.
 
 下表仅列出构建 `1794606036` 对应的 Rust 常量中评级有别于 `corroborated` 的条目。[技术文档](docs/m0-offsets.md)中的摘录逐项注明评级。
 

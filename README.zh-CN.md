@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?color=ce5578&amp;label=LeonidaSub"></a>
-  <a href="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml"><img alt="Windows CI" src="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><img alt="最新发行版" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?color=ce5578&amp;label=LeonidaSub"></a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml"><img alt="Windows 构建状态" src="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5466a4"></a>
 </p>
 
@@ -100,7 +100,7 @@ show_major_event_banner = false
 | 有警频字幕，没看到战术板 | 单纯升星或一般呼叫不会开板。详见[警频识别与显示条件](docs/police.md)。 |
 | 下载中断 | 重新运行安装器，会复用已安装的有效文件。选项 2 会保留之前下载的警频库。 |
 
-[反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.md) · [项目设计](docs/design.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md)
+[反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.zh-CN.md) · [项目设计](docs/design.zh-CN.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md#中文)
 
 ## 项目来源与致谢
 

@@ -1,8 +1,10 @@
-# Police dispatch · 警频字幕与战术板
+# 警频字幕与战术板
 
-[English setup](../README.md#installation) · [中文安装](../README.zh-CN.md#安装) · [Playback and rendering](design.md)
+[English](police.en.md) · 简体中文
 
-Police audio and tactical information have separate lifetimes. The board appears for extra dispatch information during a pursuit, then clears when the information expires or the pursuit ends. A new call can still have a subtitle at zero stars. Player wanted level alone draws nothing. Use `[M3_HIT]` to check a matched recording and `[M3_DRAW]` to check which layers the renderer presented.
+[安装](../README.zh-CN.md#安装) · [播放与渲染](design.zh-CN.md) · [字幕库与警情面板来源](../NOTICE.md#简体中文)
+
+警频语音和战术情报分别计时。追捕期间收到补充情报才显示战术板，情报过期或追捕结束时收起。仅通缉等级变化不会弹板，无通缉时收到新呼叫仍可显示字幕。`[M3_HIT]` 记录匹配到的语音，`[M3_DRAW]` 记录实际画出的图层。
 
 ## 游戏内检查
 
@@ -53,4 +55,4 @@ cargo test --workspace --locked --release
 
 `python scripts/probe_rvas.py --exe <game-exe> verify-all` 用于静态检查，依赖 Capstone。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 19 个定位点。命中真实语音和画面位置需另外核对。
 
-[原始采集与字段说明](m0-analysis.md) · [备份、安装和回退](releasing.md)
+[原始采集与字段说明](m0-analysis.md) · [备份、安装和回退](releasing.zh-CN.md)

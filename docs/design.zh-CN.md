@@ -1,0 +1,49 @@
+# 播放匹配与字幕渲染
+
+[English](design.md) · 简体中文
+
+LeonidaSub 是 Windows x64 上的 ViceHook 插件。它读取游戏的音频播放状态，在本地 GameSub 数据库中查找对应字幕。ASI 不录制系统声音，也不连接服务器。只有玩家主动下载或更新时，独立的安装工具才会访问 GitHub。
+
+## 从声音到画面
+
+```mermaid
+flowchart LR
+    game[游戏播放状态] --> hook[ViceHook 脚本]
+    pack[(本地 SQLite)] --> lookup[各频道索引]
+    hook --> lookup
+    lookup --> frame[HUD 快照]
+    frame --> captions[汽车电台和警频字幕]
+    frame --> people[路人头顶字幕]
+    frame --> music[歌词]
+    captions --> dcomp[DirectComposition]
+    people --> dcomp
+    music --> dcomp
+```
+
+| 来源 | 如何匹配 | 画面显示 |
+| --- | --- | --- |
+| [汽车电台](../crates/leonida-asi/src/probe.rs) | 先确定电台和当前播放槽，再查条目哈希或音频流 ID。部分音轨还能按唯一时长识别。 | 显示当前节目字幕或歌曲的滚动歌词。即使播放器复用了同一对象，稍后才读到的 ID 也会触发重新匹配。 |
+| [路人语音](../crates/leonida-asi/src/probe/npc.rs) | 根据正在播放的声音实例及音频标识查找音轨。无法区分多条候选时跳过。 | 按时间显示字幕，逐帧将说话人的位置投影到屏幕上。回退到附近行人查询时，若能取得游戏原生实体句柄，还可检查视线遮挡。仅凭空间网格无法做这项检查。 |
+| [警用电台](../crates/leonida-asi/src/probe/police.rs) | 找出警频正在播放的短语，核对语音槽。多条音频共用 ID 时，尽量按时长区分。 | 同步显示一条字幕和[有时限的调度情报](../crates/leonida-db/src/police_fsm.rs)。一条通报也可能只提供其中一项。 |
+
+## 显示规则
+
+[电台渲染器](../crates/leonida-render/src/radio.rs) 用 DirectWrite 测量两路字幕。汽车电台在游戏对白上方，警频在下方，两者使用相同的描边、行距和说话人配色。长句先换行，再按可用高度缩放。以画面高度 1080 像素为例，两路字幕都会避开第 942 至 1009 行。插件不读取游戏对白文本或其精确的显示边界。
+
+[战术板](../crates/leonida-render/src/police.rs) 先测量各行，再确定位置。靠左显示时，顶部留出屏幕高度的 15.5%，靠右时留出 26%。面板和事件条的下沿不超过屏幕高度的 69%，使用 `above_minimap` 时不超过 65.5%。[歌词面板](../crates/leonida-render/src/lyrics.rs) 出现时，右侧战术板会移到左侧对应的位置。这些固定比例按标准 HUD 设计，使用自定义 HUD 时可能需要换一个锚点。
+
+[DirectComposition](../crates/leonida-render/src/dcomp.rs) 为歌词和头顶字幕分别建立图层。可见内容、视口或配置变化时，插件会重绘主叠加层。失去目视后的脉冲提示也会触发重绘。文字引擎使用系统中可用的字体或配置指定的字体文件。SDR 和 HDR 各有渲染路径，纸白亮度设置作用于 HDR。
+
+## 生命周期与兼容性
+
+脚本在运行时解析 ViceHook 的导出函数，其中 19 个为必需项。`gameInView` 是可选项。缺少它时，叠加层仍可检查所属窗口和前台状态。除这项 ABI 检查外，插件还会单独定位游戏地址。在已测试的游戏版本上，16 组特征码可解析出 **19 个游戏地址**。地址及测试命令见[音频锚点和偏移](m0-offsets.md)。
+
+- [数据库加载器](../crates/leonida-asi/src/loader.rs) 在后台线程上建立索引，工作期间保留模块引用。只有最近一次请求的数据源会生效。新库加载失败时继续使用当前库。各频道独立选择语言。
+- [叠加层宿主](../crates/leonida-render/src/inline.rs) 绑定游戏窗口，跟随窗口显隐、尺寸变化和窗口替换。进入菜单或游戏失去焦点时，叠加层会隐藏。心跳检测发现脚本停止运行时也会隐藏叠加层。
+- 脚本被删除时，[纤程清理逻辑](../crates/leonida-asi/src/lifetime.rs) 释放当前会话，后台线程各自完成工作。重复加载的插件副本无法再注册一个活动会话。
+
+## 验证
+
+[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 6 个音频地址。游戏内另行检查启动情况和[警频显示](police.md)。
+
+[从播放实例到字幕](m0-analysis.md) · [警频与显示验证](police.md) · [发版指南](releasing.zh-CN.md) · [GameSub / LocalizationPlus 与 GameSub Overlay 署名](../NOTICE.md#简体中文)

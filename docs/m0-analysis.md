@@ -1,5 +1,7 @@
 # 从播放实例到字幕
 
+[English](m0-analysis.en.md) · 简体中文
+
 本文针对 GTA VI 1.0.2.1（PE 时间戳 `1794606036`）。M0 指早期静态分析和实机采样，M1、M2、M3 分别对应日志中的电台、路人和警频。旧样本取自 `probe_capture_final.log` 和 `probe_capture_v2.log`。静态地址、NativeDB 来源和离线检查命令见[音频锚点和偏移](m0-offsets.md)。
 
 ## 怎样读运行日志
@@ -155,3 +157,5 @@ python scripts/smoke_asi.py target/debug/LeonidaSub.dll GameSub
 `LeonidaSub.toml` 中的 `npc.native_subtitle_size` 接受 `"small"`、`"medium"`、`"large"`，默认 `"medium"`。[字号倍率](../crates/leonida-core/src/snapshot.rs) 分别为 0.85、1.00、1.22。车载电台和警频字幕共用这个预设。`npc.follow_native_subtitle_size` 控制头顶字幕是否也采用该倍率。
 
 早期检查的图形设置文件没有提供字幕大小，该版 NativeDB 也未列出对应的读取接口。插件使用手动预设，不读取玩家存档中的个人设置。
+
+[播放与渲染](design.zh-CN.md) · [发版指南](releasing.zh-CN.md)

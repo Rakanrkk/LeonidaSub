@@ -97,7 +97,7 @@ To uninstall, close the game and remove the six LeonidaSub files and its log. Ke
 | --- | --- |
 | **End** shows nothing | Return to gameplay, press **Page Up** once and try **End**. Look for `InlineDComp OK` in the log beside the ASI. Check that ViceHook loaded only one copy. |
 | Preview works, live captions do not | Exit preview. Find `DB Ready` and the affected channel counts in the log. Verify `db_dir` points to the folder **containing** the channel directories. |
-| Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.md). |
+| Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.en.md). |
 | Download stopped | Run the installer again. It reuses complete files. Option 2 leaves any existing police files in place. |
 
 [Report a problem](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [Contribute and build](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)

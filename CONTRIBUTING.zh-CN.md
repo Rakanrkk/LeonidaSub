@@ -1,0 +1,45 @@
+# 参与 LeonidaSub
+
+[English](CONTRIBUTING.md) · 简体中文
+
+欢迎用中文或英文提交问题和拉取请求。
+
+## 反馈问题
+
+请在[问题表单](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)中写明游戏版本、兼容层、ViceHook 版本、分辨率、HDR 设置、字幕语言和受影响的频道。按 **End** 确认能否看到预览，再退出预览，在实际游玩中复现。
+
+附上一小段脱敏日志，保留启动版本、相关频道或报错信息。删去姓名、绝对路径、原始内存、私密链接和无关事件。安全问题请走[私密报告](SECURITY.md#中文)。
+
+## 在 Windows x64 上构建
+
+安装 MSVC 目标的 Rust 工具链、rustfmt、Clippy、Visual Studio C++ 生成工具、Windows SDK 和 Python 3.12。[CI 工作流](.github/workflows/ci.yml)中列出了固定的 Rust 版本。在仓库根目录运行以下命令。
+
+```text
+cargo build --release --locked --workspace
+cargo run --locked --release -p leonida-render --bin leonida-preview -- --smoke --sdr
+python scripts/smoke_asi.py target/release/LeonidaSub.dll
+```
+
+独立预览使用自拟台词。去掉 `--smoke` 即可交互预览，按 **S** 调整字号、**B** 切换双语、**H** 调整纸白亮度、**Esc** 退出。ASI 加载测试需要可用的 Windows 图形会话。脚本会在独立桌面编译模拟 ViceHook 接口，创建临时 SQLite 库，检查播放、暂停、重载和卸载。
+
+实机测试时，复制 `target/release/LeonidaSub.dll`，将副本命名为 `LeonidaSub.asi`。只保留一份生效的插件。备份命令见[本机部署和回退](docs/releasing.zh-CN.md)。
+
+## 验证改动
+
+```text
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+python -m unittest discover -s scripts -p "test_*.py"
+```
+
+- 用尽量小的测试样本复现问题。修复时间同步时覆盖切换前后一帧，调整布局时检查双语短句、折行和原生对白预留区域。
+- 在 PowerShell 中设置 `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"`，运行 `cargo test --locked -p leonida-asi police_tests::pixels` 可导出预览图。首页使用 `gallery-2160p.png`。
+- 扩展测试可将 `LEONIDASUB_TEST_GAME_EXE` 设为本机 1.0.2.1 可执行文件的路径，将 `LEONIDASUB_TEST_DB_DIR` 设为兼容的 GameSub 库目录。详见[警频检查指南](docs/police.md)。只做合成测试时无需设置这两个变量。
+- 每份拉取请求聚焦一个问题，说明玩家能看到的变化、测试方式和配置改动。区分合成样本、预览和实机结果。
+
+## 数据与翻译
+
+使用自拟台词和合成测试数据。提交内容不要包含游戏文件、存档、字体、提取的游戏对白、歌词或数据库压缩包。沿用上游代码、数据定义或界面设计时，请在[中英文署名页](NOTICE.md#简体中文)写明作者、原始版本、许可和本项目的改动。
+
+外部字幕库的译文修订请提交给[翻译项目](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)。如果文本正确，但出字太迟、位置错误或跟错说话人，请在 LeonidaSub 仓库反馈。

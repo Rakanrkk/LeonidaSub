@@ -1,7 +1,6 @@
 //! Dynamic AOB resolution for GTA VI 1.0.2.1 audio, speech, spatial ped grid, and police scanner anchors.
 //!
-//! All patterns are verified 1/1 unique against `game_scarlett_master.exe` (PE timestamp `1794606036`)
-//! and work across VODKA, LarpCity, Darner, and VIctory regardless of dynamic base address.
+//! Run `scripts/probe_rvas.py --exe <path> verify-all` to check signature uniqueness.
 
 use leonida_vicehook::memory::{find_pattern, resolve_rip_rel32, PeImageBounds};
 
@@ -28,6 +27,14 @@ const PAT_GET_BONE_WORLD_POS: &str =
 const PAT_GET_PED_WANTED_LEVEL: &str =
     "56 57 48 83 EC 28 E8 ? ? ? ? 31 F6 48 85 C0 74 1B 8B 88 ? ? ? ?";
 const PAT_RADIO_CLOCK_MGR: &str = "B8 60 16 00 00 48 03 05 ? ? ? ? C3";
+const PAT_SOUND_POOL_BUCKETS: &str =
+    "4C 8B 0D ? ? ? ? 4D 85 C9 74 D3 41 F6 C0 10 75 2B 4C 69 C2 D0 8A 00 00";
+const PAT_SCANNER_SPEECH_PHRASE: &str =
+    "48 8D 05 ? ? ? ? 48 8D 8E 60 02 00 00 48 89 06 E8 ? ? ? ? 48 89 F0 48 83 C4 20 5E C3";
+const PAT_SPEECH_SOUND: &str =
+    "48 8D 05 ? ? ? ? 48 8D 8E 26 01 00 00 48 89 06 C7 86 08 01 00 00 FF FF FF FF";
+const PAT_ACTIVE_SPEECH_POOL: &str =
+    "48 8B 05 ? ? ? ? 83 78 0C 00 0F 84 ? ? ? ? C5 FA 10 35";
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedAnchors {
@@ -64,10 +71,18 @@ pub struct ResolvedAnchors {
     /// Static global instance `audPoliceScanner` (`.data` RVA `0xA9F69E0`).
     pub g_police_scanner: Option<usize>,
 
-    /// Global audio wave slot table (`.data` RVA `0xAA282E0`).
+    /// Diagnostic audio timing table. Slot timestamps are not police wave IDs.
     pub g_wave_slot_table: Option<usize>,
     /// Global speech event ring/queue (`.data` RVA `0x7BC8E00`).
     pub g_speech_event_queue: Option<usize>,
+
+    /// Lock-free `audSound` pool buckets pointer slot (`.data` RVA `0xAB73AA0`).
+    pub g_sound_pool_buckets_slot: Option<usize>,
+    /// `audSound` slot stride `u32` (`.data` RVA `0xAB73A88`; `+4` = `g_ReqSettingsStride`).
+    pub g_sound_slot_stride: Option<usize>,
+    pub vt_scanner_speech_phrase: Option<usize>,
+    pub vt_speech_sound: Option<usize>,
+    pub g_active_speech_pool_slot: Option<usize>,
 }
 
 impl ResolvedAnchors {
@@ -167,8 +182,49 @@ impl ResolvedAnchors {
             out.g_radio_clock_mgr_slot = resolve_rip_rel32(addr + 5, 3, 7);
         }
 
+        if let Some(off) = find_pattern(text_slice, PAT_SOUND_POOL_BUCKETS) {
+            let addr = scan_start + off;
+            // `4C 8B 0D <rel32>` at +0 (len 7) -> g_SoundPoolBuckets (RVA 0xAB73AA0)
+            out.g_sound_pool_buckets_slot = resolve_rip_rel32(addr, 3, 7);
+            // `0F AF 05 <rel32>` at +0x2D (len 7) -> g_SoundSlotStride (RVA 0xAB73A88)
+            out.g_sound_slot_stride = resolve_rip_rel32(addr + 0x2D, 3, 7);
+        }
+
+        let rip_target = |pattern| {
+            let off = find_pattern(text_slice, pattern)?;
+            let target = resolve_rip_rel32(scan_start + off, 3, 7)?;
+            (target >= game_base && target.checked_add(8)? <= game_base.checked_add(bounds.image_size)?).then_some(target)
+        };
+        out.vt_scanner_speech_phrase = rip_target(PAT_SCANNER_SPEECH_PHRASE);
+        out.vt_speech_sound = rip_target(PAT_SPEECH_SOUND);
+        out.g_active_speech_pool_slot = rip_target(PAT_ACTIVE_SPEECH_POOL);
+
         let _ = game_version;
         out
+    }
+
+    fn entries(&self) -> [(&'static str, Option<usize>); 19] {
+        [
+            ("g_RadioManager_slot", self.g_radio_manager_slot),
+            ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
+            ("GetCurrentRadioStation", self.fn_get_current_radio_station),
+            ("g_RadioClockMgr_slot", self.g_radio_clock_mgr_slot),
+            ("g_InteractiveMusicMgr_slot", self.g_interactive_music_mgr_slot),
+            ("ResolvePedHandle", self.fn_resolve_ped_handle),
+            ("GetSpeechAudioEntity", self.fn_get_speech_audio_entity),
+            ("g_PedSpatialGrid_slot", self.g_ped_spatial_grid_slot),
+            ("FindPedsInSphere", self.fn_find_peds_in_sphere),
+            ("GetBoneWorldPos", self.fn_get_bone_world_pos),
+            ("GetPedWantedLevel", self.fn_get_ped_wanted_level),
+            ("g_PoliceScanner", self.g_police_scanner),
+            ("g_WaveSlotTable", self.g_wave_slot_table),
+            ("g_SpeechEventQueue", self.g_speech_event_queue),
+            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
+            ("g_SoundSlotStride", self.g_sound_slot_stride),
+            ("ScannerSpeechPhrase_vtable", self.vt_scanner_speech_phrase),
+            ("SpeechSound_vtable", self.vt_speech_sound),
+            ("g_ActiveSpeechPool_slot", self.g_active_speech_pool_slot),
+        ]
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
@@ -179,47 +235,45 @@ impl ResolvedAnchors {
             ),
             None => format!("  {name:<30} MISS"),
         };
-        vec![
-            format!(
-                "Anchors (game_base=0x{:016X}, image=0x{:X}, text=0x{:X}):",
-                self.game_base, self.image_size, self.text_size
-            ),
-            fmt("g_RadioManager_slot", self.g_radio_manager_slot),
-            fmt("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
-            fmt("GetCurrentRadioStation", self.fn_get_current_radio_station),
-            fmt("g_RadioClockMgr_slot", self.g_radio_clock_mgr_slot),
-            fmt("g_InteractiveMusicMgr_slot", self.g_interactive_music_mgr_slot),
-            fmt("ResolvePedHandle", self.fn_resolve_ped_handle),
-            fmt("GetSpeechAudioEntity", self.fn_get_speech_audio_entity),
-            fmt("g_PedSpatialGrid_slot", self.g_ped_spatial_grid_slot),
-            fmt("FindPedsInSphere", self.fn_find_peds_in_sphere),
-            fmt("GetBoneWorldPos", self.fn_get_bone_world_pos),
-            fmt("GetPedWantedLevel", self.fn_get_ped_wanted_level),
-            fmt("g_PoliceScanner", self.g_police_scanner),
-            fmt("g_WaveSlotTable", self.g_wave_slot_table),
-            fmt("g_SpeechEventQueue", self.g_speech_event_queue),
-        ]
+        let mut lines = vec![format!(
+            "Anchors (game_base=0x{:016X}, image=0x{:X}, text=0x{:X}):",
+            self.game_base, self.image_size, self.text_size
+        )];
+        lines.extend(self.entries().map(|(name, value)| fmt(name, value)));
+        lines
     }
 
-    pub fn resolved_count(&self) -> usize {
-        [
-            self.g_radio_manager_slot,
-            self.fn_get_player_radio_entity,
-            self.fn_get_current_radio_station,
-            self.g_radio_clock_mgr_slot,
-            self.g_interactive_music_mgr_slot,
-            self.fn_resolve_ped_handle,
-            self.fn_get_speech_audio_entity,
-            self.g_ped_spatial_grid_slot,
-            self.fn_find_peds_in_sphere,
-            self.fn_get_bone_world_pos,
-            self.fn_get_ped_wanted_level,
-            self.g_police_scanner,
-            self.g_wave_slot_table,
-            self.g_speech_event_queue,
-        ]
-        .into_iter()
-        .flatten()
-        .count()
+    pub fn coverage(&self) -> (usize, usize) {
+        let entries = self.entries();
+        (entries.iter().filter(|(_, value)| value.is_some()).count(), entries.len())
+    }
+}
+
+#[test]
+fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
+    let Some(path) = std::env::var_os("LEONIDASUB_TEST_GAME_EXE") else {
+        return;
+    };
+    let mut image = std::fs::read(path).unwrap();
+    let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
+    let nt = u32_at(0x3c);
+    assert_eq!(u32_at(nt + 8), 1_794_606_036);
+    let text = nt + 24 + (u32_at(nt + 20) & 0xffff);
+    assert_eq!(&image[text..text + 5], b".text");
+    let (size, rva, raw) = (u32_at(text + 8), u32_at(text + 12), u32_at(text + 20));
+    assert_eq!((size, rva, raw), (0x5f3f966, 0x1000, 0x400));
+    image.copy_within(raw..raw + size, rva);
+    let base = image.as_ptr() as usize;
+    let anchors = ResolvedAnchors::resolve(base, 1_794_606_036);
+    assert_eq!(anchors.coverage(), (19, 19), "{:?}", anchors.summary_lines());
+    for (actual, expected) in [
+        (anchors.g_police_scanner, 0xa9f69e0),
+        (anchors.vt_scanner_speech_phrase, 0x631d310),
+        (anchors.vt_speech_sound, 0x65f93a0),
+        (anchors.g_active_speech_pool_slot, 0x7bc85c8),
+        (anchors.g_sound_pool_buckets_slot, 0xab73aa0),
+        (anchors.g_sound_slot_stride, 0xab73a88),
+    ] {
+        assert_eq!(actual, Some(base + expected));
     }
 }

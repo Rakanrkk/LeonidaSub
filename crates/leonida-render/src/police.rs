@@ -4,12 +4,115 @@
 //! 3. Scrolling police radio caption strip
 
 use crate::hdr::DisplayColorInfo;
+use crate::overhead::select_overhead_lines as select_caption_lines;
 use crate::text::{outline_color, solid_brush, TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, OverlayAnchor, PoliceLayoutConfig};
-use leonida_core::snapshot::{PoliceHudState, PoliceVisualState};
+use leonida_core::snapshot::{ClothingSnapshot, PoliceHudState, PoliceVisualState};
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+
+pub(crate) struct PoliceView<'a> {
+    state: &'a PoliceHudState,
+    anchor: OverlayAnchor,
+    card_alpha: f32,
+    event_alpha: f32,
+    caption_alpha: f32,
+    caption: (&'a str, Option<&'a str>),
+}
+
+impl<'a> PoliceView<'a> {
+    pub(crate) fn new(state: &'a PoliceHudState, cfg: &PoliceLayoutConfig, opacity: f32) -> Self {
+        let enabled = state.visible && cfg.display != ChannelDisplayMode::Off;
+        let alpha = |show: bool, a: f32| {
+            let value = (a * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            if enabled && show && value > 0.01 {
+                value
+            } else {
+                0.0
+            }
+        };
+        let caption = select_caption_lines(
+            &state.caption_source,
+            &state.caption_translated,
+            cfg.display,
+        );
+        Self {
+            state,
+            anchor: cfg.anchor,
+            card_alpha: alpha(cfg.show_status_card, state.card_alpha),
+            event_alpha: alpha(
+                cfg.show_major_event_banner && state.major_event.visible,
+                state.major_event.alpha,
+            ),
+            caption_alpha: alpha(
+                state.caption_visible && !caption.0.is_empty(),
+                state.caption_alpha,
+            ),
+            caption,
+        }
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        self.card_alpha > 0.0 || self.event_alpha > 0.0 || self.caption_alpha > 0.0
+    }
+
+    pub(crate) fn layers(&self) -> (bool, bool, bool) {
+        (
+            self.card_alpha > 0.0,
+            self.event_alpha > 0.0,
+            self.caption_alpha > 0.0,
+        )
+    }
+
+    pub(crate) fn pulsing(&self) -> bool {
+        self.card_alpha > 0.0 && self.state.visual_state == PoliceVisualState::VisualLost
+    }
+}
+
+impl Hash for PoliceView<'_> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let state = self.state;
+        (self.anchor as u8).hash(h);
+        self.card_alpha.to_bits().hash(h);
+        self.event_alpha.to_bits().hash(h);
+        self.caption_alpha.to_bits().hash(h);
+        if self.caption_alpha > 0.0 {
+            self.caption.hash(h);
+        }
+        if self.event_alpha > 0.0 {
+            state.major_event.title.hash(h);
+            state.major_event.detail.hash(h);
+        }
+        if self.card_alpha > 0.0 {
+            state.wanted_level.hash(h);
+            (state.visual_state as u8).hash(h);
+            state.visual_headline.hash(h);
+            visual_age(state).hash(h);
+            state.location_text.hash(h);
+            state.mobility_text.hash(h);
+            state.tracker_text.hash(h);
+            state.threat_tags.iter().take(4).for_each(|tag| tag.hash(h));
+            state.suspects_count_label.hash(h);
+            for suspect in state.suspects.iter().take(2) {
+                suspect.label.hash(h);
+                suspect.appearance.hash(h);
+                for item in clothing_items(&suspect.clothing) {
+                    item.hash(h);
+                }
+            }
+            for dep in state.deployments.iter().take(3) {
+                dep.unit_label.hash(h);
+                dep.stage_label.hash(h);
+                dep.direction.hash(h);
+                dep.is_urgent.hash(h);
+                (dep.remaining_sec.ceil() as u32).hash(h);
+            }
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_police_hud(
@@ -24,7 +127,8 @@ pub fn draw_police_hud(
     global_opacity: f32,
     elapsed_sec: f32,
 ) -> Result<()> {
-    if !state.visible || cfg.display == ChannelDisplayMode::Off {
+    let view = PoliceView::new(state, cfg, global_opacity);
+    if !view.visible() {
         return Ok(());
     }
 
@@ -34,13 +138,14 @@ pub fn draw_police_hud(
     let margin_y = 28.0 * hud_scale;
 
     let (base_x, mut cursor_y) = match cfg.anchor {
-        OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => (width - margin_x - card_w, margin_y),
+        OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => {
+            (width - margin_x - card_w, margin_y)
+        }
         OverlayAnchor::BottomLeft | OverlayAnchor::AboveMinimap => (margin_x, height * 0.56),
         OverlayAnchor::BottomRight => (width - margin_x - card_w, height * 0.56),
         OverlayAnchor::TopLeft => (margin_x, margin_y),
     };
 
-    let card_alpha = (state.card_alpha * global_opacity).clamp(0.0, 1.0);
     let rail_hex = match state.visual_state {
         PoliceVisualState::VisualConfirmed => 0xFFFFFF,
         PoliceVisualState::VisualLost => {
@@ -59,7 +164,7 @@ pub fn draw_police_hud(
     };
 
     // --- Part 1: Tactical Status Card ---
-    if cfg.show_status_card && card_alpha > 0.01 {
+    if view.card_alpha > 0.0 {
         let card_h = draw_status_card(
             ctx,
             text,
@@ -69,15 +174,14 @@ pub fn draw_police_hud(
             cursor_y,
             card_w,
             hud_scale,
-            card_alpha,
+            view.card_alpha,
             rail_hex,
         )?;
         cursor_y += card_h + 8.0 * hud_scale;
     }
 
     // --- Part 2: Transient Major Event Banner (dark red) ---
-    let event_alpha = (state.major_event.alpha * global_opacity).clamp(0.0, 1.0);
-    if cfg.show_major_event_banner && state.major_event.visible && event_alpha > 0.01 {
+    if view.event_alpha > 0.0 {
         let banner_h = draw_major_event_banner(
             ctx,
             text,
@@ -88,30 +192,57 @@ pub fn draw_police_hud(
             cursor_y,
             card_w,
             hud_scale,
-            event_alpha,
+            view.event_alpha,
         )?;
         cursor_y += banner_h + 8.0 * hud_scale;
     }
 
     // --- Part 3: Police Radio Caption Strip ---
-    let cap_alpha = (state.caption_alpha * global_opacity).clamp(0.0, 1.0);
-    if state.caption_visible && cap_alpha > 0.01 {
+    if view.caption_alpha > 0.0 {
         draw_police_caption_strip(
             ctx,
             text,
             display,
-            &state.caption_source,
-            &state.caption_translated,
-            cfg.display,
+            view.caption.0,
+            view.caption.1,
             base_x,
             cursor_y,
             card_w,
             hud_scale,
-            cap_alpha,
+            view.caption_alpha,
         )?;
     }
 
     Ok(())
+}
+
+fn clothing_items(clothing: &ClothingSnapshot) -> impl Iterator<Item = (&str, Option<u32>)> {
+    [
+        (clothing.top.as_deref(), clothing.top_color_hex),
+        (clothing.bottom.as_deref(), clothing.bottom_color_hex),
+        (clothing.full_body.as_deref(), None),
+        (clothing.headgear.as_deref(), None),
+    ]
+    .into_iter()
+    .map(|(text, color)| (text.unwrap_or_default().trim(), color))
+    .filter(|(text, color)| !text.is_empty() || color.is_some())
+}
+
+fn status_headline(state: &PoliceHudState) -> Cow<'_, str> {
+    let headline = if state.visual_headline.is_empty() {
+        match state.visual_state {
+            PoliceVisualState::VisualConfirmed => "目视追捕",
+            PoliceVisualState::VisualLost => "失去目视",
+            PoliceVisualState::Searching => "搜寻中",
+            PoliceVisualState::None => "警用频道",
+        }
+    } else {
+        &state.visual_headline
+    };
+    match state.suspects_count_label.as_deref().map(str::trim) {
+        Some(count) if !count.is_empty() => Cow::Owned(format!("{headline} · {count}")),
+        _ => Cow::Borrowed(headline),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -135,14 +266,28 @@ fn draw_status_card(
 
     // Pre-calculate total height for clean plate rendering
     let mut rows_h = 26.0 * s; // Header row
-    if state.location_text.is_some() || state.mobility_text.is_some() {
-        rows_h += 24.0 * s;
-    }
+    let location = [
+        state.location_text.as_deref(),
+        state.mobility_text.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let details = [Some(location.as_str()), state.tracker_text.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty());
+    rows_h += 24.0 * s * details.clone().count() as f32;
     if !state.threat_tags.is_empty() {
         rows_h += 26.0 * s;
     }
     if !state.suspects.is_empty() {
-        rows_h += 10.0 * s + (state.suspects.len().min(2) as f32) * 38.0 * s;
+        rows_h += 10.0 * s;
+        for suspect in state.suspects.iter().take(2) {
+            let rows = clothing_items(&suspect.clothing).count().div_ceil(2);
+            rows_h += (20.0 + rows as f32 * 18.0) * s;
+        }
     }
     if !state.deployments.is_empty() {
         rows_h += 10.0 * s + (state.deployments.len().min(3) as f32) * 22.0 * s;
@@ -178,16 +323,7 @@ fn draw_status_card(
     let mut cy = y + pad_y;
 
     // Row 1: Visual headline + age + wanted stars
-    let headline = if state.visual_headline.is_empty() {
-        match state.visual_state {
-            PoliceVisualState::VisualConfirmed => "目视追捕",
-            PoliceVisualState::VisualLost => "失去目视",
-            PoliceVisualState::Searching => "搜寻中",
-            PoliceVisualState::None => "警用频道",
-        }
-    } else {
-        &state.visual_headline
-    };
+    let headline = status_headline(state);
     let title_fmt = text.create_format(
         text.ui_family(),
         16.0 * s,
@@ -199,7 +335,7 @@ fn draw_status_card(
     )?;
     text.draw_text_rect(
         ctx,
-        headline,
+        &headline,
         &title_fmt,
         D2D_RECT_F {
             left: inner_x,
@@ -210,12 +346,7 @@ fn draw_status_card(
         display.hex(0xFFFFFF, alpha),
     )?;
 
-    let age_str = format_age(state.visual_age_sec);
-    let right_meta = if state.wanted_level > 0 {
-        format!("{} · {}★", age_str, state.wanted_level)
-    } else {
-        age_str
-    };
+    let right_meta = status_meta(state);
     let meta_fmt = text.create_format(
         text.ui_family(),
         13.0 * s,
@@ -239,16 +370,7 @@ fn draw_status_card(
     )?;
     cy += 26.0 * s;
 
-    // Row 2: Location & mobility
-    if state.location_text.is_some() || state.mobility_text.is_some() {
-        let mut parts: Vec<&str> = Vec::new();
-        if let Some(ref loc) = state.location_text {
-            parts.push(loc.as_str());
-        }
-        if let Some(ref mob) = state.mobility_text {
-            parts.push(mob.as_str());
-        }
-        let line = parts.join(" · ");
+    for line in details {
         let body_fmt = text.create_format(
             text.ui_family(),
             14.0 * s,
@@ -260,7 +382,7 @@ fn draw_status_card(
         )?;
         text.draw_text_rect(
             ctx,
-            &line,
+            line,
             &body_fmt,
             D2D_RECT_F {
                 left: inner_x,
@@ -353,72 +475,43 @@ fn draw_status_card(
                 display.hex(0xD8D8DC, alpha),
             )?;
 
-            // Clothing color swatches + descriptions
-            let mut sx = inner_x;
-            let swatch_y = cy + 20.0 * s;
-            let swatch_sz = 10.0 * s;
-            if let Some(hex) = suspect.clothing.top_color_hex {
-                let sw_brush = solid_brush(ctx, display.hex(hex, alpha))?;
-                unsafe {
-                    ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: sx,
-                            top: swatch_y + 2.0 * s,
-                            right: sx + swatch_sz,
-                            bottom: swatch_y + 2.0 * s + swatch_sz,
-                        },
-                        &sw_brush,
-                    );
+            cy += 20.0 * s;
+            for (i, (desc, color)) in clothing_items(&suspect.clothing).enumerate() {
+                let mut sx = inner_x + (i % 2) as f32 * inner_w * 0.5;
+                let right = sx + inner_w * 0.5;
+                if i % 2 == 0 {
+                    cy += 18.0 * s;
                 }
-                sx += swatch_sz + 5.0 * s;
-            }
-            if let Some(ref top) = suspect.clothing.top {
-                let top_right = (sx + 100.0 * s).min(inner_x + inner_w);
-                text.draw_text_rect(
-                    ctx,
-                    top,
-                    &sub_fmt,
-                    D2D_RECT_F {
-                        left: sx,
-                        top: swatch_y - 1.0 * s,
-                        right: top_right,
-                        bottom: swatch_y + 16.0 * s,
-                    },
-                    display.hex(0xB5B9C0, alpha),
-                )?;
-                sx = (sx + 88.0 * s).min(inner_x + inner_w - swatch_sz - 12.0 * s);
-            }
-            if let Some(hex) = suspect.clothing.bottom_color_hex {
-                let sw_brush = solid_brush(ctx, display.hex(hex, alpha))?;
-                unsafe {
-                    ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: sx,
-                            top: swatch_y + 2.0 * s,
-                            right: sx + swatch_sz,
-                            bottom: swatch_y + 2.0 * s + swatch_sz,
-                        },
-                        &sw_brush,
-                    );
+                if let Some(hex) = color {
+                    let brush = solid_brush(ctx, display.hex(hex, alpha))?;
+                    unsafe {
+                        ctx.FillRectangle(
+                            &D2D_RECT_F {
+                                left: sx,
+                                top: cy - 16.0 * s,
+                                right: sx + 10.0 * s,
+                                bottom: cy - 6.0 * s,
+                            },
+                            &brush,
+                        );
+                    }
+                    sx += 15.0 * s;
                 }
-                sx += swatch_sz + 5.0 * s;
+                if !desc.is_empty() {
+                    text.draw_text_rect(
+                        ctx,
+                        desc,
+                        &sub_fmt,
+                        D2D_RECT_F {
+                            left: sx,
+                            top: cy - 19.0 * s,
+                            right,
+                            bottom: cy - 2.0 * s,
+                        },
+                        display.hex(0xB5B9C0, alpha),
+                    )?;
+                }
             }
-            if let Some(ref bottom) = suspect.clothing.bottom {
-                text.draw_text_rect(
-                    ctx,
-                    bottom,
-                    &sub_fmt,
-                    D2D_RECT_F {
-                        left: sx,
-                        top: swatch_y - 1.0 * s,
-                        right: inner_x + inner_w,
-                        bottom: swatch_y + 16.0 * s,
-                    },
-                    display.hex(0xB5B9C0, alpha),
-                )?;
-            }
-
-            cy += 38.0 * s;
         }
     }
 
@@ -458,7 +551,9 @@ fn draw_status_card(
 
         for dep in state.deployments.iter().take(3) {
             let label = match &dep.direction {
-                Some(dir) if !dir.is_empty() => format!("{} · {} ({})", dep.unit_label, dep.stage_label, dir),
+                Some(dir) if !dir.is_empty() => {
+                    format!("{} · {} ({})", dep.unit_label, dep.stage_label, dir)
+                }
                 _ => format!("{} · {}", dep.unit_label, dep.stage_label),
             };
             let col = if dep.is_urgent { 0xD7635F } else { 0xC4C4C4 };
@@ -475,7 +570,7 @@ fn draw_status_card(
                 display.hex(col, alpha),
             )?;
             if dep.remaining_sec > 0.0 {
-                let eta = format!("{:.0}s", dep.remaining_sec);
+                let eta = format!("{}s", dep.remaining_sec.ceil() as u32);
                 text.draw_text_rect(
                     ctx,
                     &eta,
@@ -509,7 +604,11 @@ fn draw_major_event_banner(
     s: f32,
     alpha: f32,
 ) -> Result<f32> {
-    let h = if detail.is_empty() { 34.0 * s } else { 52.0 * s };
+    let h = if detail.is_empty() {
+        34.0 * s
+    } else {
+        52.0 * s
+    };
     let rail_w = 3.0 * s;
     let rect = D2D_RECT_F {
         left: x,
@@ -588,41 +687,14 @@ fn draw_police_caption_strip(
     ctx: &ID2D1DeviceContext,
     text: &TextEngine,
     display: &DisplayColorInfo,
-    source: &str,
-    translated: &str,
-    mode: ChannelDisplayMode,
+    primary_str: &str,
+    secondary_str: Option<&str>,
     x: f32,
     y: f32,
     w: f32,
     s: f32,
     alpha: f32,
 ) -> Result<()> {
-    let (primary_str, secondary_str) = match mode {
-        ChannelDisplayMode::Off => return Ok(()),
-        ChannelDisplayMode::SourceOnly => {
-            let p = if !source.trim().is_empty() { source.trim() } else { translated.trim() };
-            (p, None)
-        }
-        ChannelDisplayMode::TargetOnly => {
-            let p = if !translated.trim().is_empty() { translated.trim() } else { source.trim() };
-            (p, None)
-        }
-        ChannelDisplayMode::Bilingual => {
-            let t = translated.trim();
-            let o = source.trim();
-            if !t.is_empty() && !o.is_empty() && t != o {
-                (t, Some(o))
-            } else if !t.is_empty() {
-                (t, None)
-            } else {
-                (o, None)
-            }
-        }
-    };
-    if primary_str.is_empty() {
-        return Ok(());
-    }
-
     let pad_x = 12.0 * s;
     let pad_y = 8.0 * s;
     let rail_w = 2.5 * s;
@@ -711,12 +783,113 @@ fn draw_police_caption_strip(
     Ok(())
 }
 
-fn format_age(age_sec: f32) -> String {
-    if age_sec < 1.0 {
-        "刚刚".to_string()
-    } else if age_sec < 60.0 {
-        format!("{}秒前", age_sec as u32)
+fn visual_age(state: &PoliceHudState) -> Option<u32> {
+    if state.visual_state == PoliceVisualState::None {
+        return None;
+    }
+    let seconds = state.visual_age_sec as u32;
+    Some(if seconds < 60 {
+        seconds
     } else {
-        format!("{}分钟前", (age_sec / 60.0) as u32)
+        seconds / 60 * 60
+    })
+}
+
+fn status_meta(state: &PoliceHudState) -> String {
+    let age = match visual_age(state) {
+        None => return format!("{}★", state.wanted_level),
+        Some(0) => "刚刚".to_owned(),
+        Some(seconds) if seconds < 60 => format!("{seconds}秒前"),
+        Some(seconds) => format!("{}分钟前", seconds / 60),
+    };
+    if state.wanted_level > 0 {
+        format!("{age} · {}★", state.wanted_level)
+    } else {
+        age
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanted_only_shows_stars_without_a_fake_sighting() {
+        let cfg = PoliceLayoutConfig::default();
+        let mut state = PoliceHudState {
+            visible: true,
+            wanted_level: 3,
+            card_alpha: 1.0,
+            ..Default::default()
+        };
+        assert!(PoliceView::new(&state, &cfg, 1.0).visible());
+        assert_eq!(status_headline(&state), "警用频道");
+        assert_eq!(status_meta(&state), "3★");
+        state.suspects_count_label = Some("2 名嫌疑人".into());
+        assert_eq!(status_headline(&state), "警用频道 · 2 名嫌疑人");
+        state.visual_state = PoliceVisualState::VisualConfirmed;
+        assert_eq!(status_meta(&state), "刚刚 · 3★");
+        state.visual_age_sec = 2.5;
+        assert_eq!(status_meta(&state), "2秒前 · 3★");
+        state.visual_age_sec = 62.0;
+        assert_eq!(status_meta(&state), "1分钟前 · 3★");
+    }
+
+    #[test]
+    fn captions_survive_missing_translations_and_disabled_cards() {
+        let mut cfg = PoliceLayoutConfig {
+            show_status_card: false,
+            ..Default::default()
+        };
+        let mut state = PoliceHudState {
+            visible: true,
+            wanted_level: 1,
+            card_alpha: 1.0,
+            visual_state: PoliceVisualState::VisualLost,
+            caption_visible: true,
+            caption_alpha: 1.0,
+            caption_source: " All units ".into(),
+            ..Default::default()
+        };
+        let view = PoliceView::new(&state, &cfg, 1.0);
+        assert!(view.visible());
+        assert!(!view.pulsing());
+        assert_eq!(view.caption, ("All units", None));
+        cfg.display = ChannelDisplayMode::Bilingual;
+        state.caption_translated = "各单位注意".into();
+        assert_eq!(
+            PoliceView::new(&state, &cfg, 1.0).caption,
+            ("各单位注意", Some("All units"))
+        );
+        state.caption_source.clear();
+        cfg.display = ChannelDisplayMode::SourceOnly;
+        assert_eq!(
+            PoliceView::new(&state, &cfg, 1.0).caption,
+            ("各单位注意", None)
+        );
+        cfg.show_status_card = true;
+        assert!(PoliceView::new(&state, &cfg, 1.0).pulsing());
+        cfg.display = ChannelDisplayMode::Off;
+        let hidden = PoliceView::new(&state, &cfg, 1.0);
+        assert!(!hidden.visible());
+        assert!(!hidden.pulsing());
+    }
+
+    #[test]
+    fn outfits_and_headgear_do_not_require_separate_top_or_bottom() {
+        let clothing = ClothingSnapshot {
+            full_body: Some("连体衣".into()),
+            headgear: Some("棒球帽".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            clothing_items(&clothing).collect::<Vec<_>>(),
+            [("连体衣", None), ("棒球帽", None)]
+        );
+        let colored = ClothingSnapshot {
+            top_color_hex: Some(0x123456),
+            ..Default::default()
+        };
+        assert_eq!(clothing_items(&colored).next(), Some(("", Some(0x123456))));
     }
 }

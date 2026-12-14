@@ -1,0 +1,87 @@
+use super::{is_readable, read_copy, read_ptr, LiveProbeEngine};
+
+const BUCKET_BYTES: usize = 0x8AD0;
+const GENERATIONS: usize = 0x6208;
+const LIVE_GENERATIONS: usize = 0x7608;
+const SOUND_SLOTS: usize = (LIVE_GENERATIONS - GENERATIONS) / 4;
+const REQUEST_SLOTS: usize = (GENERATIONS - 0x60A0) / 2;
+
+pub(super) struct SpeechSound {
+    pub address: usize,
+    pub wave: u32,
+    pub container: u32,
+    pub elapsed_ms: u32,
+    pub duration_ms: u32,
+}
+
+impl LiveProbeEngine {
+    pub(super) fn speech_sound(&self, player: usize) -> Option<SpeechSound> {
+        [0x1C8, 0x08, 0x10].into_iter().find_map(|offset| {
+            let handle = read_copy::<u64>(player.checked_add(offset)?)?;
+            self.resolve_speech_handle(handle)
+        })
+    }
+
+    fn resolve_speech_handle(&self, handle: u64) -> Option<SpeechSound> {
+        let generation = handle as u32;
+        let slot = (handle >> 32) as usize & 0x7FF;
+        let bucket_id = (handle >> 48) as usize & 0xF;
+        let high = handle & (1 << 52) != 0;
+        if generation == 0 || slot >= SOUND_SLOTS || bucket_id == 0xF {
+            return None;
+        }
+
+        let stride_addr = self.anchors.g_sound_slot_stride?;
+        let [stride, request_stride, count] = read_copy::<[u32; 3]>(stride_addr)?;
+        let buckets = read_ptr(self.anchors.g_sound_pool_buckets_slot?)?;
+        if buckets == 0 || bucket_id >= count as usize || stride < 0x130 {
+            return None;
+        }
+        let bucket = buckets.checked_add(bucket_id * BUCKET_BYTES)?;
+        if !is_readable(bucket, BUCKET_BYTES) {
+            return None;
+        }
+        let capacity = read_copy::<u16>(bucket + 0x8AA8)? as usize;
+        if slot >= capacity || capacity > SOUND_SLOTS {
+            return None;
+        }
+
+        let table = if high { LIVE_GENERATIONS } else { GENERATIONS };
+        let generation_addr = bucket + table + slot * 4;
+        if read_copy::<u32>(generation_addr)? != generation {
+            return None;
+        }
+        let base = read_ptr(bucket + 0x8AB8)?;
+        let address = base.checked_add(slot * stride as usize)?;
+        if base == 0
+            || !is_readable(address, 0x130)
+            || read_ptr(address)? != self.anchors.vt_speech_sound?
+            || read_copy::<u8>(address + 0xFE)? & 3 != 2
+        {
+            return None;
+        }
+
+        let request = read_copy::<u16>(address + 0x128)? as usize;
+        let request_count = read_copy::<u16>(bucket + 0x8AAE)? as usize;
+        let requests = read_ptr(bucket + 0x8AC0)?;
+        let (wave, container) = if requests != 0
+            && request < request_count
+            && request_count <= REQUEST_SLOTS
+            && request_stride >= 12
+        {
+            let payload = requests.checked_add(request * request_stride as usize)?;
+            let [wave, _, container] = read_copy::<[u32; 3]>(payload)?;
+            (wave, container)
+        } else {
+            (0, 0)
+        };
+        let [elapsed_ms, duration_ms] = read_copy::<[u32; 2]>(address + 0x114)?;
+        (read_copy::<u32>(generation_addr)? == generation).then_some(SpeechSound {
+            address,
+            wave,
+            container,
+            elapsed_ms,
+            duration_ms,
+        })
+    }
+}

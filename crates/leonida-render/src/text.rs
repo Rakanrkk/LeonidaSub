@@ -235,7 +235,7 @@ impl TextEngine {
         // 8-direction soft outline ring
         if outline_radius > 0.0 {
             let r = outline_radius;
-            let d = r * 0.7071;
+            let d = r * std::f32::consts::FRAC_1_SQRT_2;
             let offsets = [
                 (-r, 0.0),
                 (r, 0.0),
@@ -307,7 +307,7 @@ impl TextEngine {
 
         if outline_radius > 0.0 {
             let r = outline_radius;
-            let d = r * 0.7071;
+            let d = r * std::f32::consts::FRAC_1_SQRT_2;
             let offsets = [
                 (-r, 0.0),
                 (r, 0.0),

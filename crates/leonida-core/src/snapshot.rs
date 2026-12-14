@@ -148,6 +148,8 @@ pub struct PoliceHudState {
     pub mobility_text: Option<String>,
     pub location_text: Option<String>,
     pub location_age_sec: f32,
+    #[serde(default)]
+    pub tracker_text: Option<String>,
     pub threat_tags: Vec<String>,
     pub suspects_count_label: Option<String>,
     pub suspects: Vec<PoliceSuspectCard>,
@@ -160,7 +162,7 @@ pub struct PoliceHudState {
     pub caption_alpha: f32,
 }
 
-/// Complete frame snapshot transferred lock-free from game polling thread to DComp render thread.
+/// Frame shared by the live script loop and the standalone preview.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HudSnapshot {
     /// Monotonic frame/tick counter.

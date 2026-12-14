@@ -11,8 +11,9 @@
 
 use crate::dcomp::DCompRenderer;
 use crate::host::{OverlayHostOptions, OverlayInitReport};
+use crate::police::PoliceView;
 use anyhow::{Context, Result};
-use leonida_core::config::LeonidaConfig;
+use leonida_core::config::{ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig};
 use leonida_core::snapshot::HudSnapshot;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -358,6 +359,7 @@ pub struct InlineOverlay {
     last_hud_hash: u64,
     last_rendered_visible: bool,
     last_had_hud_content: bool,
+    presented_police: Option<(bool, bool, bool)>,
     logged_render_error: bool,
 }
 
@@ -384,7 +386,12 @@ impl InlineOverlay {
 
         cleanup_orphaned_overlay_windows(hwnd);
 
-        let mut renderer = match DCompRenderer::new(hwnd, rect, cfg, options.force_sdr) {
+        let renderer = match DCompRenderer::new(hwnd, rect, cfg, options.force_sdr)
+            .and_then(|mut renderer| {
+                renderer.set_visual_attached(false)?;
+                Ok(renderer)
+            })
+        {
             Ok(r) => r,
             Err(e) => {
                 unsafe {
@@ -407,10 +414,6 @@ impl InlineOverlay {
             ui_font_family: renderer.ui_font_family().to_string(),
         };
 
-        // Start with both DComp visual detached AND HWND hidden (no ShowWindow call at init):
-        // preserves 4x MFG Independent Flip and never steals desktop clicks.
-        renderer.set_visual_attached(false);
-
         let now = Instant::now();
         Ok(Self {
             hwnd,
@@ -429,6 +432,7 @@ impl InlineOverlay {
             last_hud_hash: u64::MAX,
             last_rendered_visible: false,
             last_had_hud_content: false,
+            presented_police: None,
             logged_render_error: false,
         })
     }
@@ -449,12 +453,15 @@ impl InlineOverlay {
         self.hwnd.0 as usize
     }
 
+    /// Card, event banner and caption in the last successfully presented HUD frame.
+    pub fn presented_police(&self) -> Option<(bool, bool, bool)> {
+        self.presented_police
+    }
+
     /// Non-blocking single tick called from the script loop (up to full native game framerate).
     /// Returns `Some(error_msg)` once if a DirectComposition / Direct2D error occurs.
     pub fn tick(&mut self, snap: &HudSnapshot, cfg: &LeonidaConfig) -> Option<String> {
-        let Some(ref mut renderer) = self.renderer else {
-            return None;
-        };
+        let renderer = self.renderer.as_mut()?;
 
         // Only pump messages if we fell back to creating the HWND on this thread;
         // when created on the game UI thread, the game already pumps it at 120 Hz.
@@ -501,7 +508,9 @@ impl InlineOverlay {
                             SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS,
                         );
                     }
-                    let _ = renderer.resize(w as u32, h as u32);
+                    if let Err(err) = renderer.resize(w as u32, h as u32) {
+                        return Some(format!("resize failed: {err:#}"));
+                    }
                     renderer.refresh_display_info(cur_rect, cfg);
                     self.last_rect = cur_rect;
                     self.last_display_check = Instant::now();
@@ -539,11 +548,8 @@ impl InlineOverlay {
             }
         }
 
-        let has_hud_content = snap.visible
-            && (snap.radio_caption.visible
-                || snap.police.visible
-                || snap.police.caption_visible
-                || snap.probe_status.as_ref().is_some_and(|s| !s.is_empty()));
+        let hud_content = compute_hud_content_hash(snap, cfg);
+        let has_hud_content = hud_content.is_some();
         let has_lyrics = renderer.has_active_lyrics(snap, cfg);
         let has_overhead = renderer.has_active_overhead(snap, cfg);
         let hud_animating = renderer.has_active_hud_animations(snap, cfg);
@@ -552,7 +558,11 @@ impl InlineOverlay {
             self.target_eligible && (has_hud_content || has_lyrics || has_overhead || hud_animating);
         if want_visible != self.is_shown {
             let _dpi = ScopedPerMonitorDpi::enter();
+            let attached = renderer.set_visual_attached(want_visible);
             if want_visible {
+                if let Err(err) = attached {
+                    return Some(format!("attach HUD failed: {err:#}"));
+                }
                 let w = (self.last_rect.right - self.last_rect.left).max(1);
                 let h = (self.last_rect.bottom - self.last_rect.top).max(1);
                 unsafe {
@@ -569,10 +579,9 @@ impl InlineOverlay {
                 }
                 renderer.refresh_display_info(self.last_rect, cfg);
                 self.last_display_check = Instant::now();
-                renderer.set_visual_attached(true);
             } else {
                 renderer.clear_lyrics();
-                renderer.set_visual_attached(false);
+                self.presented_police = None;
                 unsafe {
                     let _ = SetWindowPos(
                         self.hwnd,
@@ -588,6 +597,10 @@ impl InlineOverlay {
                             | SWP_ASYNCWINDOWPOS,
                     );
                     let _ = ShowWindowAsync(self.hwnd, SW_HIDE);
+                }
+                if let Err(err) = attached {
+                    self.last_hud_hash = u64::MAX;
+                    return Some(format!("detach HUD failed: {err:#}"));
                 }
             }
             self.is_shown = want_visible;
@@ -627,7 +640,7 @@ impl InlineOverlay {
 
         // Path 2: Main 4K HUD swapchain (radio / police / probe), only redrawn on content
         // change or at 15 Hz (~66 ms) for police rail pulse animations.
-        let hud_hash = compute_hud_content_hash(snap);
+        let hud_hash = hud_content.unwrap_or_default();
         let hud_dirty = hud_hash != self.last_hud_hash
             || snap.visible != self.last_rendered_visible
             || has_hud_content != self.last_had_hud_content;
@@ -644,6 +657,8 @@ impl InlineOverlay {
                     self.last_hud_hash = hud_hash;
                     self.last_rendered_visible = snap.visible;
                     self.last_had_hud_content = has_hud_content;
+                    let police = PoliceView::new(&snap.police, &cfg.police, cfg.render.opacity);
+                    self.presented_police = (snap.visible && police.visible()).then(|| police.layers());
                 }
                 Ok(false) => {}
                 Err(err) => {
@@ -704,7 +719,7 @@ impl InlineOverlay {
     pub fn teardown_for_unload(&mut self) {
         cancel_pending_game_thread_hook();
         if let Some(ref mut renderer) = self.renderer {
-            renderer.set_visual_attached(false);
+            let _ = renderer.set_visual_attached(false);
         }
         if !self.hwnd.0.is_null() {
             unsafe {
@@ -858,26 +873,174 @@ unsafe extern "system" fn inline_wnd_proc(
 /// Fast content hash covering ONLY main-swapchain HUD fields (radio, police, probe,
 /// native subtitle size), deliberately excluding `revision`, `lyrics`, and `overhead_captions`
 /// so 40 Hz NPC updates and 120/144 Hz lyrics scrolls never trigger a 4K main swapchain redraw.
-fn compute_hud_content_hash(snap: &HudSnapshot) -> u64 {
+fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) -> Option<u64> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
+    let opacity = cfg.render.opacity.clamp(0.0, 1.0);
+    if !snap.visible || opacity <= 0.01 {
+        return None;
+    }
+    let police = PoliceView::new(&snap.police, &cfg.police, opacity);
+    let radio = &snap.radio_caption;
+    let show_radio = radio.visible
+        && cfg.radio.display != ChannelDisplayMode::Off
+        && radio.alpha * opacity > 0.01
+        && (!radio.translated.trim().is_empty() || !radio.source.trim().is_empty());
+    let probe = snap.probe_status.as_deref().filter(|s| !s.is_empty());
+    if !show_radio && !police.visible() && probe.is_none() {
+        return None;
+    }
     let mut h = DefaultHasher::new();
-    snap.visible.hash(&mut h);
-    (snap.native_subtitle_size.scale_factor().to_bits()).hash(&mut h);
-    snap.radio_caption.visible.hash(&mut h);
-    snap.radio_caption.station_name.hash(&mut h);
-    snap.radio_caption.speaker.hash(&mut h);
-    snap.radio_caption.source.hash(&mut h);
-    snap.radio_caption.translated.hash(&mut h);
-    snap.police.visible.hash(&mut h);
-    snap.police.wanted_level.hash(&mut h);
-    snap.police.visual_headline.hash(&mut h);
-    snap.police.caption_visible.hash(&mut h);
-    snap.police.caption_translated.hash(&mut h);
-    snap.police.caption_source.hash(&mut h);
-    snap.police.major_event.visible.hash(&mut h);
-    snap.police.major_event.title.hash(&mut h);
-    snap.police.deployments.len().hash(&mut h);
-    snap.probe_status.hash(&mut h);
-    h.finish()
+    opacity.to_bits().hash(&mut h);
+    cfg.render.ui_scale.clamp(0.5, 2.5).to_bits().hash(&mut h);
+    std::mem::discriminant(&cfg.render.hdr_white_level).hash(&mut h);
+    if let HdrWhiteLevelMode::FixedNits(nits) = cfg.render.hdr_white_level {
+        nits.to_bits().hash(&mut h);
+    }
+    show_radio.hash(&mut h);
+    if show_radio {
+        (cfg.radio.display as u8).hash(&mut h);
+        cfg.radio.bottom_margin_px.to_bits().hash(&mut h);
+        cfg.radio.max_width_px.to_bits().hash(&mut h);
+        snap.native_subtitle_size.scale_factor().to_bits().hash(&mut h);
+        radio.alpha.to_bits().hash(&mut h);
+        radio.station_name.hash(&mut h);
+        radio.speaker.hash(&mut h);
+        radio.source.hash(&mut h);
+        radio.translated.hash(&mut h);
+    }
+    if police.visible() {
+        police.hash(&mut h);
+    }
+    probe.hash(&mut h);
+    Some(h.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leonida_core::{DeploymentItem, PoliceHudState, PoliceSuspectCard, PoliceVisualState};
+
+    fn wanted() -> HudSnapshot {
+        HudSnapshot {
+            visible: true,
+            police: PoliceHudState {
+                visible: true,
+                wanted_level: 2,
+                card_alpha: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn static_police_hud_reacts_to_config_and_hidden_layers_stay_idle() {
+        let mut snap = wanted();
+        let mut cfg = LeonidaConfig::default();
+        let hash = compute_hud_content_hash;
+        let card = hash(&snap, &cfg).unwrap();
+        cfg.police.display = ChannelDisplayMode::Off;
+        assert_eq!(hash(&snap, &cfg), None);
+        cfg.police.display = ChannelDisplayMode::TargetOnly;
+        assert_eq!(hash(&snap, &cfg), Some(card));
+        cfg.police.anchor = leonida_core::config::OverlayAnchor::TopRight;
+        assert_ne!(hash(&snap, &cfg), Some(card));
+        cfg.police.show_status_card = false;
+        assert_eq!(hash(&snap, &cfg), None);
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "Dispatch".into();
+        snap.police.caption_translated = "调度中心".into();
+        let translated = hash(&snap, &cfg).unwrap();
+        snap.police.location_text = Some("Downtown".into());
+        assert_eq!(hash(&snap, &cfg), Some(translated));
+        cfg.police.display = ChannelDisplayMode::Bilingual;
+        let bilingual = hash(&snap, &cfg).unwrap();
+        assert_ne!(translated, bilingual);
+        cfg.render.ui_scale = 1.5;
+        assert_ne!(hash(&snap, &cfg), Some(bilingual));
+        cfg.render.opacity = 0.0;
+        assert_eq!(hash(&snap, &cfg), None);
+    }
+
+    #[test]
+    fn tactical_changes_invalidate_the_hud_without_a_new_caption() {
+        let mut snap = wanted();
+        let cfg = LeonidaConfig::default();
+        let hash = |s: &HudSnapshot| compute_hud_content_hash(s, &cfg);
+        let mut previous = hash(&snap);
+        let mut changed = |s: &HudSnapshot| {
+            let next = hash(s);
+            assert_ne!(previous, next);
+            previous = next;
+        };
+        snap.police.location_text = Some("Vice Beach".into());
+        changed(&snap);
+        snap.police.mobility_text = Some("徒步".into());
+        changed(&snap);
+        snap.police.tracker_text = Some("信号中断".into());
+        changed(&snap);
+        snap.police.threat_tags.push("高速逃逸".into());
+        changed(&snap);
+        snap.police.suspects_count_label = Some("2 名嫌疑人".into());
+        changed(&snap);
+        snap.police.suspects.push(PoliceSuspectCard::default());
+        snap.police.suspects[0].clothing.top_color_hex = Some(0x123456);
+        changed(&snap);
+        snap.police.suspects[0].clothing.headgear = Some("棒球帽".into());
+        changed(&snap);
+        snap.police.suspects[0].clothing.full_body = Some("连体衣".into());
+        changed(&snap);
+        snap.police.deployments.push(DeploymentItem {
+            unit_label: "巡逻单位".into(),
+            remaining_sec: 12.9,
+            ..Default::default()
+        });
+        changed(&snap);
+        snap.police.deployments[0].stage_label = "已抵达".into();
+        changed(&snap);
+        snap.police.deployments[0].remaining_sec = 11.9;
+        changed(&snap);
+        snap.police.major_event.visible = true;
+        snap.police.major_event.alpha = 1.0;
+        snap.police.major_event.title = "增援".into();
+        changed(&snap);
+        snap.police.major_event.detail = "已抵达".into();
+        changed(&snap);
+        snap.police.card_alpha = 0.0;
+        changed(&snap);
+    }
+
+    #[test]
+    fn only_visible_time_changes_trigger_redraws() {
+        let mut snap = wanted();
+        let cfg = LeonidaConfig::default();
+        let hash = |s: &HudSnapshot| compute_hud_content_hash(s, &cfg);
+        let idle = hash(&snap);
+        snap.revision += 1;
+        snap.lyrics.position_sec = 5.0;
+        snap.police.visual_age_sec = 2.0;
+        assert_eq!(idle, hash(&snap));
+        snap.police.visual_state = PoliceVisualState::VisualConfirmed;
+        let confirmed = hash(&snap);
+        assert_ne!(idle, confirmed);
+        snap.police.visual_age_sec = 2.8;
+        assert_eq!(confirmed, hash(&snap));
+        snap.police.visual_age_sec = 3.0;
+        assert_ne!(confirmed, hash(&snap));
+        snap.police.visual_age_sec = 61.0;
+        let minute = hash(&snap);
+        snap.police.visual_age_sec = 73.0;
+        assert_eq!(minute, hash(&snap));
+        snap.police.deployments.push(DeploymentItem {
+            remaining_sec: 5.9,
+            ..Default::default()
+        });
+        let countdown = hash(&snap);
+        snap.police.deployments[0].remaining_sec = 5.8;
+        assert_eq!(countdown, hash(&snap));
+        snap.police.deployments[0].remaining_sec = 4.8;
+        assert_ne!(countdown, hash(&snap));
+    }
 }

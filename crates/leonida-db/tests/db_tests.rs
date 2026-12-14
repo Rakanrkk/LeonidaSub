@@ -196,6 +196,55 @@ fn radio_station_resolve_npc_cue_at_and_police_metadata() {
 }
 
 #[test]
+fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
+    let root = temp_db_root("dispatch");
+    let sources = Connection::open(root.join("unified.subtitles.zh-Hans.sqlite")).unwrap();
+    sources.execute_batch("
+        CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+        CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+        INSERT INTO subtitle_cue VALUES
+            ('audio_11111111_00000010',0,3,'one','','Central/heli dispatch'),
+            ('audio_22222222_00000010',0,4.38,'two','',''),
+            ('audio_33333333_00000020_s00772',0,3.4,'three','',''),
+            ('audio_33333333_00000020_s00773',0,5.16,'four','',''),
+            ('audio_44444444_00000030',0,2,'five','',''),
+            ('audio_55555555_00000030',0,2,'six','',''),
+            ('audio_66666666_00000040',0,1,'hello','','Civilian'),
+            ('audio_77777777_00000050_s00011',0,1,'seven','',null);
+        INSERT INTO subtitle_sources SELECT audio_id FROM subtitle_cue;
+        INSERT INTO subtitle_sources VALUES ('audio_88888888_00000060');
+    ").unwrap();
+    drop(sources);
+    let meta = Connection::open(root.join("police-metadata.sqlite")).unwrap();
+    meta.execute_batch(r#"
+        CREATE TABLE audio_metadata(asset_id TEXT PRIMARY KEY, metadata_json TEXT);
+        INSERT INTO audio_metadata VALUES
+            ('audio_22222222_00000010','{ "category": "dispatch_central" }'),
+            ('audio_66666666_00000040','{"notes":"DispatchEvent"}');
+    "#).unwrap();
+    drop(meta);
+    let police = leonida_db::PoliceIndex::load(&root, "zh-Hans").unwrap();
+    assert_eq!(police.track_count(), 9);
+    assert!(police.resolve_u32(0x10).is_none());
+    for (wave, ms) in [(0x11111111, None), (0x10, None), (0x10, Some(3001)),
+                       (0x20, None), (0x30, Some(2000)), (0x60, None)] {
+        assert!(police.resolve_dispatch(wave, ms).is_none());
+    }
+    let first = police.resolve_dispatch(0x10, Some(3000)).unwrap();
+    assert!(first.is_dispatch() && first.ui_annotation.is_none());
+    let second = police.resolve_dispatch(0xe0000010, Some(4380)).unwrap();
+    assert!(second.is_dispatch());
+    assert_eq!(second.id, "audio_22222222_00000010");
+    assert_eq!(second.duration_sec, 4.38);
+    let suffixed = police.resolve_dispatch(0xa0000020, Some(5160)).unwrap();
+    assert_eq!(suffixed.id, "audio_33333333_00000020_s00773");
+    assert!(!police.resolve_dispatch(0x40, None).unwrap().is_dispatch());
+    assert!(!police.resolve_dispatch(0x50, None).unwrap().is_dispatch());
+    drop(police);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn real_gamesub_db_benchmark_and_coverage() {
     let Ok(real_env) = std::env::var("LEONIDASUB_TEST_DB_DIR") else {
         eprintln!("Skipping real_gamesub_db_benchmark_and_coverage: set LEONIDASUB_TEST_DB_DIR to run");
@@ -228,6 +277,17 @@ fn real_gamesub_db_benchmark_and_coverage() {
 
     if db.stats.police_loaded {
         assert!(db.stats.police_tracks > 1_000_000);
+        for (wave, ms, id) in [
+            (0xa978ff02, 2940, "audio_68c21000_0978ff02"),
+            (0x193af0ca, 5200, "audio_110ea000_193af0ca"),
+            (0x193af0ca, 4380, "audio_1368a000_193af0ca"),
+            (0x0d94db51, 3400, "audio_b57ce000_0d94db51_s00772"),
+            (0x0d94db51, 5160, "audio_b57ce000_0d94db51_s00773"),
+        ] {
+            let track = db.police.resolve_dispatch(wave, Some(ms)).unwrap();
+            assert_eq!(track.id, id);
+            assert!(track.is_dispatch());
+        }
         let (kind, tr) = db.police.resolve_u32(0x0001_94E5).expect("real police wave lookup");
         assert_eq!(kind, "wave_hash");
         assert_eq!(tr.id, "audio_f2ee000_000194e5");

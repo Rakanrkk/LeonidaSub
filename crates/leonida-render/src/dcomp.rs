@@ -16,7 +16,7 @@ use crate::overhead::{
     compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
     OverheadBoxInput,
 };
-use crate::police::draw_police_hud;
+use crate::police::{draw_police_hud, PoliceView};
 use crate::radio::draw_radio_caption;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
@@ -572,25 +572,26 @@ impl DCompRenderer {
 
     /// Attach or detach the DirectComposition root visual from the HWND target without
     /// touching Win32 window visibility synchronously.
-    pub fn set_visual_attached(&mut self, attached: bool) {
+    pub fn set_visual_attached(&mut self, attached: bool) -> Result<()> {
         if self.visual_attached == attached {
-            return;
+            return Ok(());
         }
         unsafe {
             if attached {
-                let _ = self.dcomp_target.SetRoot(&self.root_visual);
+                self.dcomp_target.SetRoot(&self.root_visual)?;
             } else {
-                let _ = self.dcomp_target.SetRoot(None);
+                self.dcomp_target.SetRoot(None)?;
             }
-            let _ = self.dcomp_device.Commit();
+            self.dcomp_device.Commit()?;
         }
         self.visual_attached = attached;
+        Ok(())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let width = width.max(1);
         let height = height.max(1);
-        if width == self.width && height == self.height {
+        if width == self.width && height == self.height && self.target_bitmap.is_some() {
             return Ok(());
         }
 
@@ -680,10 +681,7 @@ impl DCompRenderer {
         if !snapshot.visible || cfg.render.opacity <= 0.01 {
             return false;
         }
-        snapshot.police.visible
-            && cfg.police.show_status_card
-            && snapshot.police.card_alpha > 0.01
-            && snapshot.police.visual_state == leonida_core::snapshot::PoliceVisualState::VisualLost
+        PoliceView::new(&snapshot.police, &cfg.police, cfg.render.opacity).pulsing()
     }
 
     /// Explicitly hide and clear all lyrics visuals (e.g. on Alt-Tab/unfocus or radio off).
@@ -1870,8 +1868,10 @@ impl DCompRenderer {
             }));
         }
 
+        // Finish the draw and present healthy channels even if one text layout fails.
+        let mut draw_result = Ok(());
         if snapshot.visible && global_opacity > 0.01 {
-            let _ = draw_radio_caption(
+            let radio = draw_radio_caption(
                 &self.d2d_ctx,
                 &self.text_engine,
                 &self.display_info,
@@ -1884,7 +1884,7 @@ impl DCompRenderer {
                 global_opacity,
             );
 
-            let _ = draw_police_hud(
+            let police = draw_police_hud(
                 &self.d2d_ctx,
                 &self.text_engine,
                 &self.display_info,
@@ -1897,10 +1897,11 @@ impl DCompRenderer {
                 elapsed_sec,
             );
 
-            if let Some(ref probe) = snapshot.probe_status {
-                if !probe.is_empty() {
-                    let _ = self.draw_probe_status(probe, w, h, ui_scale, global_opacity);
-                }
+            draw_result = radio.context("draw_radio_caption failed")
+                .and(police.context("draw_police_hud failed"));
+            if let Some(probe) = snapshot.probe_status.as_deref().filter(|s| !s.is_empty()) {
+                let status = self.draw_probe_status(probe, w, h, ui_scale, global_opacity);
+                draw_result = draw_result.and(status.context("draw_probe_status failed"));
             }
         }
 
@@ -1912,11 +1913,12 @@ impl DCompRenderer {
                 .swapchain
                 .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0x0000_0008));
             if hr == DXGI_ERROR_WAS_STILL_DRAWING {
-                return Ok(false);
+                return draw_result.map(|_| false);
             }
+            hr.ok().context("HUD swapchain Present failed")?;
             self.dcomp_device.Commit()?;
         }
-        Ok(true)
+        draw_result.map(|_| true)
     }
 
     /// Convenience combined frame update (used by `OverlayHost` / `leonida-preview`).

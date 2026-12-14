@@ -1,8 +1,7 @@
-//! Zero-stutter M1/M2/M3 live runtime & targeted sub-object verifier.
-//!
-//! Design invariant: normal 30 Hz game-thread ticks perform only O(1) targeted memory reads
-//! (<0.05 ms/tick) and NEVER scan arbitrary pointer tables in the hot loop. Detailed hex dumps
-//! run strictly on state transitions (track switch, speech event, police report change, or Alt+F6).
+//! Script-thread polling for radio, ambient speech and police dispatch.
+
+mod audio;
+mod police;
 
 use crate::anchors::ResolvedAnchors;
 use leonida_core::config::LeonidaConfig;
@@ -18,11 +17,14 @@ use leonida_vicehook::memory::{
 };
 use leonida_vicehook::natives;
 use leonida_vicehook::types::{Entity, Ped};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod police_tests;
 
 const DEFAULT_HEAD_Z_FALLBACK: f32 = 0.72;
 const VERIFIED_SKEL_HEAD_BONE_IDX: u32 = 218;
@@ -155,9 +157,7 @@ pub struct LiveProbeEngine {
     police_fsm: PoliceDispatchFsm,
     last_wanted_level: i32,
     last_wanted_poll: Instant,
-    last_police_count: u16,
-    seen_police_reports: FxHashSet<(usize, u32)>,
-
+    police_playback: police::Playback,
     // Per-phase microsecond profiler (logs once every 3s)
     perf_window_start: Instant,
     perf_ticks: u32,
@@ -212,8 +212,7 @@ impl LiveProbeEngine {
             police_fsm: PoliceDispatchFsm::default(),
             last_wanted_level: 0,
             last_wanted_poll: Instant::now() - std::time::Duration::from_secs(1),
-            last_police_count: 0,
-            seen_police_reports: FxHashSet::default(),
+            police_playback: police::Playback::default(),
             perf_window_start: Instant::now(),
             perf_ticks: 0,
             perf_max_total_us: 0,
@@ -243,6 +242,7 @@ impl LiveProbeEngine {
         if smoke_preview {
             snapshot.revision = snapshot.revision.wrapping_add(1);
             fill_smoke_preview_snapshot(snapshot, cfg.npc.native_subtitle_size);
+            self.last_slow_poll = now - Duration::from_secs(1);
             return;
         }
 
@@ -271,11 +271,12 @@ impl LiveProbeEngine {
         let player = natives::player_ped_id().unwrap_or(Entity::NONE);
         if !player.is_valid() {
             self.tracked_speakers.clear();
+            self.reset_police();
             snapshot.lyrics = LyricsPanelState::default();
             snapshot.radio_caption = RadioCaptionState::default();
             snapshot.police = PoliceHudState::default();
             snapshot.probe_status = None;
-            if snapshot.probe_status != prev_probe {
+            if snapshot.probe_status != prev_probe || prev_police_vis || prev_lyrics_vis || !prev_radio_text.is_empty() {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
             }
             return;
@@ -1585,195 +1586,6 @@ impl LiveProbeEngine {
             }
         }
     }
-
-    fn poll_police_scanner(
-        &mut self,
-        player: Ped,
-        db: Option<&SubtitleDatabase>,
-        cfg: &LeonidaConfig,
-        snapshot: &mut HudSnapshot,
-        dt_sec: f32,
-        force_dump: bool,
-    ) -> String {
-        // Prefer lock-free `GetPedWantedLevel (0x53C100)` via `ResolvePedHandle`, completely bypassing
-        // `g_AudioScriptLock` (`0xAAD44E0`). Falls back to 4 Hz native polling if anchor is absent.
-        let prev_wanted = self.last_wanted_level;
-        if let (Some(fn_resolve), Some(fn_wanted)) = (
-            self.anchors.fn_resolve_ped_handle,
-            self.anchors.fn_get_ped_wanted_level,
-        ) {
-            unsafe {
-                let resolve: extern "C" fn(*const Entity) -> *mut core::ffi::c_void =
-                    core::mem::transmute(fn_resolve);
-                let get_wanted: unsafe extern "C" fn(*mut core::ffi::c_void) -> i32 =
-                    core::mem::transmute(fn_wanted);
-                let cped = resolve(&player);
-                if !cped.is_null() {
-                    self.last_wanted_level = get_wanted(cped).clamp(0, 6);
-                } else {
-                    self.last_wanted_level = 0;
-                }
-            }
-        } else if self.last_wanted_poll.elapsed().as_millis() >= 250 || force_dump {
-            self.last_wanted_poll = Instant::now();
-            self.last_wanted_level = natives::get_player_wanted_level(player).clamp(0, 6);
-        }
-        let wanted = self.last_wanted_level.clamp(0, 6) as u8;
-        self.police_fsm.set_config(cfg.police.clone());
-        self.police_fsm.set_wanted_level(wanted);
-        self.police_fsm.tick(dt_sec);
-
-        let mut report_count: u16 = 0;
-        let mut active_wave_id: u32 = 0;
-
-        if let Some(scanner) = self.anchors.g_police_scanner {
-            report_count = read_copy::<u16>(scanner + 0x5398).unwrap_or(0);
-            let reports_arr = read_ptr(scanner + 0x5390).unwrap_or(0);
-            if reports_arr != 0 && report_count > 0 {
-                let prev_police_count = self.last_police_count;
-                let n = (report_count as usize).min(8);
-                let mut current_keys: Vec<(usize, u32)> = Vec::with_capacity(n);
-                for i in 0..n {
-                    let Some(rep) = read_ptr(reports_arr + i * 8) else {
-                        continue;
-                    };
-                    if rep == 0 || !is_readable(rep, 0xC0) {
-                        continue;
-                    }
-                    let rep_state = read_copy::<u32>(rep + 0x58).unwrap_or(0);
-                    let sent_base = read_ptr(rep + 0x70).unwrap_or(0);
-                    let meta_ptr = read_ptr(rep + 0xA8).unwrap_or(0);
-
-                    let mut sent_state = 0u32;
-                    let mut wave_slot = -1i32;
-                    let mut wave_id = 0u32;
-                    let mut slot_table_id = 0u32;
-
-                    if sent_base > 0x1_0000_0000 && is_readable(sent_base, 0x80) {
-                        let sent = sent_base + 0x10;
-                        sent_state = read_copy::<u32>(sent + 0x54).unwrap_or(0);
-                        wave_slot = read_copy::<i32>(sent + 0x5C).unwrap_or(-1);
-                        wave_id = read_copy::<u32>(sent + 0x2C).unwrap_or(0);
-                        if wave_slot >= 0 && wave_slot < 512 {
-                            if let Some(wt) = self.anchors.g_wave_slot_table {
-                                slot_table_id = read_copy::<u32>(
-                                    wt + 0x979C + (wave_slot as usize) * 0x20,
-                                )
-                                .unwrap_or(0);
-                            }
-                        }
-                    }
-
-                    if wave_id != 0 {
-                        active_wave_id = wave_id;
-                    }
-
-                    let rep_key = (rep, wave_id);
-                    current_keys.push(rep_key);
-                    let is_new_report = self.seen_police_reports.insert(rep_key);
-                    let changed = is_new_report
-                        || (wanted as i32) != prev_wanted
-                        || report_count != prev_police_count;
-
-                    if changed || force_dump {
-                        let dump_hex = cfg.general.probe_mode || force_dump;
-
-                        if dump_hex {
-                            self.logger.line(&format!(
-                                "[POLICE] wanted={wanted} cnt={report_count} rep[{i}]=0x{rep:X} state={rep_state} sent=0x{sent_base:X}(st={sent_state},slot={wave_slot},wave=0x{wave_id:08X},tbl=0x{slot_table_id:08X}) meta=0x{meta_ptr:X}"
-                            ));
-                        }
-                        let mut matched_track: Option<leonida_db::PoliceTrack> = None;
-                        if sent_base > 0x1_0000_0000 && is_readable(sent_base, 0x3B0) {
-                            let mut pbuf = [0u8; 0x180];
-                            if read_bytes(sent_base + 0x118, &mut pbuf) {
-                                if dump_hex {
-                                    self.logger.hex_dump(
-                                        "audScannerReport.sent[+0x118..+0x298](phrases)",
-                                        sent_base + 0x118,
-                                        &pbuf,
-                                    );
-                                }
-                                if let Some(db) = db {
-                                    if db.police.loaded {
-                                        for off in (0..pbuf.len().saturating_sub(3)).step_by(4) {
-                                            let val = u32::from_le_bytes(
-                                                pbuf[off..off + 4].try_into().unwrap(),
-                                            );
-                                            if val == 0 || val == 0xFFFF_FFFF {
-                                                continue;
-                                            }
-                                            if let Some((kind, tr)) = db.police.resolve_u32(val) {
-                                                self.logger.line(&format!(
-                                                    "[M3_POLICE_HIT!!] sent+0x{:03X}:{kind}=0x{val:08X} -> {}",
-                                                    0x118 + off,
-                                                    tr.id
-                                                ));
-                                                if matched_track.is_none() {
-                                                    matched_track = Some(tr);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if dump_hex && meta_ptr > 0x1_0000_0000 && is_readable(meta_ptr, 0x80) {
-                            let mut mbuf = [0u8; 0x80];
-                            if read_bytes(meta_ptr, &mut mbuf) {
-                                self.logger
-                                    .hex_dump("audScannerReport.meta(+0xA8)", meta_ptr, &mbuf);
-                            }
-                        }
-
-                        if let Some(db) = db {
-                            if db.police.loaded {
-                                let track_owned = matched_track
-                                    .or_else(|| {
-                                        (wave_id != 0)
-                                            .then(|| db.police.resolve_u32(wave_id).map(|(_, t)| t))
-                                            .flatten()
-                                    })
-                                    .or_else(|| {
-                                        (slot_table_id != 0)
-                                            .then(|| {
-                                                db.police.resolve_u32(slot_table_id).map(|(_, t)| t)
-                                            })
-                                            .flatten()
-                                    });
-                                if let Some(tr) = track_owned {
-                                    let (src, zh) = tr
-                                        .cues
-                                        .first()
-                                        .map(|c| (c.source.as_str(), c.translated.as_str()))
-                                        .unwrap_or(("", ""));
-                                    self.police_fsm.apply_annotation(
-                                        tr.ui_annotation.as_deref().unwrap_or("{}"),
-                                        Some(src),
-                                        Some(zh),
-                                        tr.duration_sec.max(3.0),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                self.last_police_count = report_count;
-                self.seen_police_reports
-                    .retain(|k| current_keys.contains(k));
-            } else {
-                self.seen_police_reports.clear();
-                if (wanted as i32) != prev_wanted || report_count != self.last_police_count {
-                    self.last_police_count = report_count;
-                    self.logger
-                        .line(&format!("[POLICE] wanted={wanted} cnt=0"));
-                }
-            }
-        }
-
-        snapshot.police = self.police_fsm.snapshot();
-        format!("W:{wanted} Q:{report_count} w={active_wave_id:08X}")
-    }
 }
 
 fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
@@ -1836,6 +1648,7 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         mobility_text: Some("徒步逃窜 · Vice Beach".to_string()),
         location_text: Some("Ocean Drive".to_string()),
         location_age_sec: 2.0,
+        tracker_text: None,
         threat_tags: vec!["持械".to_string()],
         suspects_count_label: Some("1 名嫌疑人".to_string()),
         suspects: vec![PoliceSuspectCard {
@@ -1856,7 +1669,12 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
             remaining_sec: 18.0,
             is_urgent: false,
         }],
-        major_event: MajorEventBanner::default(),
+        major_event: MajorEventBanner {
+            visible: true,
+            title: "请求支援".to_string(),
+            detail: "海洋大道".to_string(),
+            alpha: 1.0,
+        },
         caption_source: "Dispatch, suspect spotted heading north on Ocean Drive.".to_string(),
         caption_translated: "调度中心，发现嫌疑人沿海洋大道向北逃窜。".to_string(),
         caption_visible: true,

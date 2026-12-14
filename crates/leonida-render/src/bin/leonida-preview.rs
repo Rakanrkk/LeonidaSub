@@ -165,6 +165,7 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         mobility_text: Some("银色双门跑车".to_string()),
         location_text: Some("海滨大道北段".to_string()),
         location_age_sec: t % 8.0,
+        tracker_text: Some("收到追踪器通报".to_string()),
         threat_tags: vec!["持械".to_string(), "高速逃逸".to_string()],
         suspects_count_label: Some("2名嫌犯".to_string()),
         suspects: vec![PoliceSuspectCard {

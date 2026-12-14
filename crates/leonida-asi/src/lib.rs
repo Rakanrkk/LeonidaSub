@@ -1,9 +1,5 @@
 #![allow(non_snake_case)]
-//! LeonidaSub `.asi` entry point (M1/M2/M3 zero-stutter runtime host).
-//!
-//! Uses single-threaded `InlineOverlay` owned directly by ViceHook's script thread so ZERO
-//! persistent background threads exist inside the DLL, guaranteeing deadlock-free, crash-free
-//! `Insert` hot-reloads under ViceHook `0.3.x` and `0.9.0+`.
+//! LeonidaSub ASI entry point. The ViceHook script thread owns the inline overlay.
 
 mod anchors;
 mod probe;
@@ -183,15 +179,16 @@ unsafe extern "C" fn script_main() {
     let anchors = ResolvedAnchors::resolve(vh.game_base(), vh.game_version());
     let log_path = asi_dir.join("LeonidaSub.probe.log");
     let mut engine = LiveProbeEngine::new(anchors, log_path);
+    let (resolved, total) = engine.anchors.coverage();
     engine.logger.line(&format!(
-        "ViceHook: hook=0x{:X} game=0x{:X} layer={} anchors={}/14",
+        "ViceHook: hook=0x{:X} game=0x{:X} layer={} anchors={resolved}/{total} LeonidaSub={}",
         vh.hook_version(),
         vh.game_version(),
         layer_info,
-        engine.anchors.resolved_count()
+        env!("CARGO_PKG_VERSION")
     ));
 
-    // Load pure-subtitle SQLite indexes on a short-lived background thread (~350ms, exits immediately)
+    // The script can show wanted stars while the SQLite indexes load.
     let db_slot: Arc<RwLock<Option<SubtitleDatabase>>> = Arc::new(RwLock::new(None));
     let db_dir: Option<PathBuf> = current_cfg.resolve_db_dir(&asi_dir);
     if let Some(dir) = db_dir {
@@ -238,7 +235,8 @@ unsafe extern "C" fn script_main() {
 
     let mut cfg_watcher = ConfigWatcher::new(cfg_path);
     let mut last_cfg_poll = Instant::now();
-    let mut overlay_attempted = false;
+    let mut overlay_ready = false;
+    let mut presented_police = None;
     let mut hwnd_spawner: Option<(usize, GameThreadHwndSpawner)> = None;
     let mut next_spawn_retry_at: Option<Instant> = None;
     let mut db_logged = false;
@@ -247,7 +245,7 @@ unsafe extern "C" fn script_main() {
         // Lazily initialize thread-free InlineOverlay: arm non-blocking WH_GETMESSAGE on the game
         // UI thread and yield across script_wait(0) frames so PeekMessage runs without stalling.
         // Never fall back to creating a visible top-level HWND on the script thread (prevents AppHangB1).
-        if !overlay_attempted {
+        if !overlay_ready {
             let retry_ready = next_spawn_retry_at.map_or(true, |t| Instant::now() >= t);
             if hwnd_spawner.is_none() && retry_ready {
                 if let Some(hwnd) = find_game_window() {
@@ -298,11 +296,11 @@ unsafe extern "C" fn script_main() {
                                     rep.display_info.is_hdr
                                 ));
                                 *ACTIVE_OVERLAY.lock() = Some(overlay);
-                                overlay_attempted = true;
+                                overlay_ready = true;
                             }
                             Err(err) => {
-                                engine.logger.line(&format!("Overlay: init failed: {err}"));
-                                overlay_attempted = true;
+                                engine.logger.line(&format!("Overlay: init failed: {err:#}, retrying"));
+                                next_spawn_retry_at = Some(Instant::now() + Duration::from_secs(3));
                             }
                         }
                     }
@@ -333,15 +331,11 @@ unsafe extern "C" fn script_main() {
 
         // Handle bilingual toggle hotkey (PageDown)
         if REQ_CYCLE_BILINGUAL.swap(false, Ordering::SeqCst) {
-            let next = match current_cfg.npc.display {
-                ChannelDisplayMode::TargetOnly => ChannelDisplayMode::Bilingual,
-                ChannelDisplayMode::Bilingual => ChannelDisplayMode::TargetOnly,
-                other => other,
-            };
-            current_cfg.npc.display = next;
-            current_cfg.radio.display = next;
-            current_cfg.police.display = next;
-            engine.logger.line(&format!("Hotkey: switched radio/npc/police display to {next:?}"));
+            cycle_bilingual(&mut current_cfg);
+            engine.logger.line(&format!(
+                "Hotkey: radio={:?} npc={:?} police={:?}",
+                current_cfg.radio.display, current_cfg.npc.display, current_cfg.police.display
+            ));
         }
 
         let force_dump = REQ_FORCE_PROBE_DUMP.swap(false, Ordering::SeqCst);
@@ -386,6 +380,14 @@ unsafe extern "C" fn script_main() {
             if let Some(err_msg) = overlay.tick(&current_snap, &current_cfg) {
                 engine.logger.line(&format!("[OVERLAY_ERR] {err_msg}"));
             }
+            let layers = overlay.presented_police();
+            if layers != presented_police || force_dump {
+                let (card, banner, caption) = layers.unwrap_or_default();
+                engine.logger.line(&format!(
+                    "[M3_DRAW] card={card} banner={banner} caption={caption} preview={smoke_on}"
+                ));
+                presented_police = layers;
+            }
             let ov_us = t_ov.elapsed().as_micros() as u64;
             if ov_us >= 2000 {
                 engine.logger.line(&format!("[PERF_OVERLAY] tick={}us", ov_us));
@@ -404,6 +406,37 @@ unsafe extern "C" fn script_main() {
     }
     drop(engine);
     release_process_singleton();
+}
+
+fn cycle_bilingual(config: &mut LeonidaConfig) {
+    for mode in [
+        &mut config.npc.display,
+        &mut config.radio.display,
+        &mut config.police.display,
+    ] {
+        *mode = match *mode {
+            ChannelDisplayMode::TargetOnly => ChannelDisplayMode::Bilingual,
+            ChannelDisplayMode::Bilingual => ChannelDisplayMode::TargetOnly,
+            other => other,
+        };
+    }
+}
+
+#[test]
+fn bilingual_hotkey_preserves_channel_overrides() {
+    use ChannelDisplayMode::*;
+    let mut cfg = LeonidaConfig::default();
+    cfg.npc.display = Off;
+    cfg.radio.display = SourceOnly;
+    cycle_bilingual(&mut cfg);
+    assert_eq!(cfg.npc.display, Off);
+    assert_eq!(cfg.radio.display, SourceOnly);
+    assert_eq!(cfg.police.display, Bilingual);
+    cfg.police.display = Off;
+    cfg.npc.display = Bilingual;
+    cycle_bilingual(&mut cfg);
+    assert_eq!(cfg.npc.display, TargetOnly);
+    assert_eq!(cfg.police.display, Off);
 }
 
 #[no_mangle]

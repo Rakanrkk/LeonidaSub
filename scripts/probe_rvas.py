@@ -25,6 +25,7 @@ import re
 import struct
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64
@@ -357,38 +358,68 @@ def cmd_search_strings(pe: PEBinary, substr: str, limit: int) -> None:
             pos = end
 
 
-CURATED_AOBS = [
-    ("IS_RADIO_RETUNING_inner (g_RadioManager)", 0x4C064C0, "48 83 EC 28 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 0C 83 B8 ? ? ? ? 03"),
-    ("GET_PLAYER_RADIO_STATION_INDEX_inner (g_RadioManager)", 0x4C07EA0, "48 83 EC 28 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 13 48 8B 0D ? ? ? ?"),
+RUNTIME_AOBS = {
+    "PAT_IS_RADIO_RETUNING_INNER": 0x4C064C0,
+    "PAT_GET_PLAYER_RADIO_IDX_INNER": 0x4C07EA0,
+    "PAT_AUDIO_IS_MUSIC_PLAYING_HASH": 0x4BF58BE,
+    "PAT_RESOLVE_PED_HANDLE": 0x526E340,
+    "PAT_GET_LAST_PLAYED_SPEECH_INNER": 0x5E8FF40,
+    "PAT_CANCEL_ALL_POLICE_REPORTS_HASH": 0x4BF26EF,
+    "PAT_PED_SPATIAL_GRID": 0x4BEB93B,
+    "PAT_WAVE_SLOT_TABLE": 0x36497E,
+    "PAT_SPEECH_EVENT_QUEUE": 0x17998DF,
+    "PAT_GET_BONE_WORLD_POS": 0x5DAADAE,
+    "PAT_GET_PED_WANTED_LEVEL": 0x53C100,
+    "PAT_RADIO_CLOCK_MGR": 0x4DA4590,
+    "PAT_SOUND_POOL_BUCKETS": 0x4DA31E2,
+    "PAT_SCANNER_SPEECH_PHRASE": 0x172C20D,
+    "PAT_SPEECH_SOUND": 0x20D7D0D,
+    "PAT_ACTIVE_SPEECH_POOL": 0x5213461,
+}
+
+DIAGNOSTIC_AOBS = [
     ("GET_RADIO_STATION_NAME_inner (g_RadioManager)", 0x4C07DD0, "56 48 83 EC 20 48 89 CE 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 11 48 8B 80 ? ? ? ?"),
-    ("AUDIO_IS_MUSIC_PLAYING_hash (g_InteractiveMusicManager)", 0x4BF58BE, "48 B9 C5 03 A0 7B C1 05 11 B0 48 89 08 EB C2"),
     ("IsMusicPlaying", 0x5DBCF0, "56 57 53 48 83 EC 20 48 8D B1 ? ? ? ? 48 89 CB 48 89 F1 E8 ? ? ? ? 48 89 D9"),
-    ("ResolvePedHandle (CPed*)", 0x526E340, "56 48 83 EC 20 E8 ? ? ? ? 48 85 C0 74 1E 48 89 C6 48 8B 00 BA 59 16 82 94 48 89 F1"),
-    ("GetLastPlayedSpeech_inner (GetSpeechAudioEntity)", 0x5E8FF40, "56 48 83 EC 20 31 F6 48 85 C9 74 27 8B 89 ? ? ? ? E8 ? ? ? ? 48 85 C0 74 17 8B 80 ? ? ? ?"),
     ("IsSpeechPlaying", 0x5009150, "B8 58 00 00 00 45 84 C0 74 12 48 01 C1 89 D0 C1 E8 05 8B 04 81 0F A3 D0"),
-    ("CANCEL_ALL_POLICE_REPORTS_hash (g_PoliceScanner)", 0x4BF26EF, "48 B9 50 F0 06 4B 90 4E 8F 89 48 89 08 EB CD"),
     ("audPoliceScanner::CancelAllReports", 0x23FC580, "56 57 53 48 83 EC 20 48 8D B1 ? ? ? ? 48 89 CF 48 89 F1 E8 ? ? ? ? 0F B7 9F ? ? ? ?"),
     ("audPoliceScanner::CancelReportAt", 0x3658C0, "56 57 53 48 83 EC 20 48 8D B1 ? ? ? ? 48 89 CF 89 D3 48 89 F1 E8 ? ? ? ? 0F B7 87 ? ? ? ?"),
-    ("GET_CLOSEST_PED_inner (g_PedSpatialGrid)", 0x4BEB93B, "C5 F8 28 01 48 8B 05 ? ? ? ? 48 8B B4 24 ? ? ? ? 44 89 CB 48 8D 54 24 50 4C 8D 4C 24 60"),
-    ("audScannerSentence (g_WaveSlotTable)", 0x36497E, "48 8B 05 ? ? ? ? 48 8D 0D ? ? ? ? 8B 80 ? ? ? ? C4 E1 FA 2A C0 C5 FA 59 05 ? ? ? ?"),
-    ("audSpeechSub (g_SpeechEventQueue)", 0x17998DF, "8B 35 ? ? ? ? 44 8B 35 ? ? ? ? 44 39 F6 74 35 8D 4E 01 89 F0 F0 0F B1 0D ? ? ? ?"),
-    ("GET_WORLD_POSITION_OF_ENTITY_BONE_inner (GetBoneWorldPos)", 0x5DAADAE, "48 8B 03 48 89 D9 FF 90 ? ? ? ? 39 B0 ? ? ? ? 76 21 48 8B 03 48 89 D9 FF 90 ? ? ? ? 48 89 C1 48 89 FA"),
-    ("GetPedWantedLevel (lock-free wanted)", 0x53C100, "56 57 48 83 EC 28 E8 ? ? ? ? 31 F6 48 85 C0 74 1B 8B 88 ? ? ? ?"),
-    ("GetRadioClockMgr (g_RadioClockMgr_slot)", 0x4DA4590, "B8 60 16 00 00 48 03 05 ? ? ? ? C3"),
 ]
 
 
 def cmd_verify_all(pe: PEBinary) -> None:
-    ok = 0
-    for name, expected_rva, pat in CURATED_AOBS:
-        hits = pe.scan_aob(pat)
-        status = "OK" if hits == [expected_rva] else f"FAIL (hits={[hex(h) for h in hits[:5]]})"
-        if status == "OK":
-            ok += 1
-        print(f"[{status}] {name:<54} expected=0x{expected_rva:08X}")
-    print(f"\nVerified {ok}/{len(CURATED_AOBS)} unique AOB signatures.")
-    if ok != len(CURATED_AOBS):
-        sys.exit(1)
+    source = Path(__file__).resolve().parents[1] / "crates/leonida-asi/src/anchors.rs"
+    patterns = dict(re.findall(r'const (PAT_\w+): &str =\s*"([^"]+)"', source.read_text(encoding="utf-8")))
+    missing = RUNTIME_AOBS.keys() ^ patterns.keys()
+    if missing:
+        sys.exit(f"Unverified or missing runtime signatures: {sorted(missing)}")
+    checks = [(name, rva, patterns[name]) for name, rva in RUNTIME_AOBS.items()] + DIAGNOSTIC_AOBS
+    failures = 0
+    for name, rva, pattern in checks:
+        hits = pe.scan_aob(pattern)
+        status = "OK" if hits == [rva] else f"FAIL hits={[hex(h) for h in hits[:5]]}"
+        failures += hits != [rva]
+        print(f"[{status}] {name:<54} expected=0x{rva:08X}")
+
+    def target(address: int, offset: int = 3, size: int = 7) -> int:
+        return address + size + struct.unpack("<i", pe.read_rva(address + offset, 4))[0]
+
+    scanner = target(RUNTIME_AOBS["PAT_CANCEL_ALL_POLICE_REPORTS_HASH"] - 0x15, 1, 5)
+    pool = RUNTIME_AOBS["PAT_SOUND_POOL_BUCKETS"]
+    for label, address, expected in [
+        ("PoliceScanner", scanner, 0xA9F69E0),
+        ("SoundPoolBuckets", pool, 0xAB73AA0),
+        ("SoundSlotStride", pool + 0x2D, 0xAB73A88),
+        ("ScannerSpeechPhrase", RUNTIME_AOBS["PAT_SCANNER_SPEECH_PHRASE"], 0x631D310),
+        ("SpeechSound", RUNTIME_AOBS["PAT_SPEECH_SOUND"], 0x65F93A0),
+        ("ActiveSpeechPool", RUNTIME_AOBS["PAT_ACTIVE_SPEECH_POOL"], 0x7BC85C8),
+    ]:
+        resolved = target(address)
+        failures += resolved != expected
+        status = "OK" if resolved == expected else f"FAIL expected=0x{expected:X}"
+        print(f"[{status}] {label:<54} resolved=0x{resolved:08X}")
+    if failures:
+        sys.exit(f"Failed {failures} checks.")
+    print(f"Verified {len(patterns)} runtime signatures, {len(DIAGNOSTIC_AOBS)} diagnostic signatures and 6 audio targets.")
 
 
 def main() -> None:

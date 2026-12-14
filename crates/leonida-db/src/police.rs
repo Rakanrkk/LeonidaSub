@@ -16,6 +16,32 @@ pub struct PoliceTrack {
     pub ui_annotation: Option<String>,
 }
 
+impl PoliceTrack {
+    pub fn is_dispatch(&self) -> bool {
+        if self.cues.iter().any(|cue| {
+            matches!(
+                cue.speaker.as_deref().map(str::trim),
+                Some("Central/heli dispatch" | "空中警用扩音" | "机场塔台")
+            )
+        }) {
+            return true;
+        }
+        let Some(value) = self
+            .ui_annotation
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        else {
+            return false;
+        };
+        value["category"] == "dispatch_central"
+            || value["event_system"] == "DispatchEvent"
+            || value.get("ui_annotation").unwrap_or(&value)["effects"]
+                .as_array()
+                .is_some_and(|effects| !effects.is_empty())
+    }
+}
+
+#[derive(Default)]
 pub struct PoliceIndex {
     pub loaded: bool,
     pub tracks: Vec<PoliceTrack>,
@@ -28,26 +54,9 @@ pub struct PoliceIndex {
     /// Compact on-demand index for the 1.1M-row production police DB: `wave_hash(u32) -> bank(u64)`.
     /// Reconstructs `audio_<bank:x>_<wave:08x>` in O(1) without holding 3 GB of SQLite rows in RAM.
     wave_to_bank: FxHashMap<u32, u64>,
+    alternate_sources: FxHashMap<u32, Vec<String>>,
     sub_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
-}
-
-impl Default for PoliceIndex {
-    fn default() -> Self {
-        Self {
-            loaded: false,
-            tracks: Vec::new(),
-            cue_count: 0,
-            indexed_sources: 0,
-            by_audio_id: FxHashMap::default(),
-            by_bank_hash: FxHashMap::default(),
-            by_stream_id: FxHashMap::default(),
-            by_wave_hash: FxHashMap::default(),
-            wave_to_bank: FxHashMap::default(),
-            sub_conn: None,
-            meta_conn: None,
-        }
-    }
 }
 
 impl std::fmt::Debug for PoliceIndex {
@@ -84,6 +93,7 @@ impl PoliceIndex {
                 {
                     let mut wave_to_bank: FxHashMap<u32, u64> = FxHashMap::default();
                     wave_to_bank.reserve(1_120_000);
+                    let mut alternate_sources: FxHashMap<u32, Vec<String>> = FxHashMap::default();
                     let mut indexed_sources = 0usize;
 
                     {
@@ -92,9 +102,18 @@ impl PoliceIndex {
                         let mut rows = stmt.query([])?;
                         while let Some(row) = rows.next()? {
                             if let Ok(aid) = row.get::<_, String>(0) {
-                                indexed_sources += 1;
                                 if let Some((bank, wave)) = parse_audio_bank_wave(&aid) {
-                                    wave_to_bank.entry(wave).or_insert(bank);
+                                    indexed_sources += 1;
+                                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                                        wave_to_bank.entry(wave)
+                                    {
+                                        slot.insert(bank);
+                                    } else {
+                                        alternate_sources.entry(wave).or_default().push(aid);
+                                    }
+                                } else if let Some(wave) = variant_stream(&aid) {
+                                    indexed_sources += 1;
+                                    alternate_sources.entry(wave).or_default().push(aid);
                                 }
                             }
                         }
@@ -111,6 +130,7 @@ impl PoliceIndex {
                         indexed_sources,
                         cue_count: indexed_sources,
                         wave_to_bank,
+                        alternate_sources,
                         sub_conn: Some(Mutex::new(sub_conn)),
                         meta_conn,
                         ..Default::default()
@@ -263,25 +283,62 @@ impl PoliceIndex {
         None
     }
 
-    /// Resolve a 32-bit (or 29-bit stream) police wave hash across both in-memory small packs and
-    /// the 1.1M-row on-demand B-tree SQLite database (< 0.2 ms per dispatch hit).
+    /// Diagnostic lookup, including legacy bank identifiers.
     pub fn resolve_u32(&self, val: u32) -> Option<(&'static str, PoliceTrack)> {
         if let Some((kind, tr)) = self.lookup_any_u32(val) {
             return Some((kind, tr.clone()));
         }
-        let (kind, wave, bank) = if let Some(&bank) = self.wave_to_bank.get(&val) {
-            ("wave_hash", val, bank)
-        } else {
-            let masked = val & 0x1FFF_FFFF;
-            if masked != val {
-                let &bank = self.wave_to_bank.get(&masked)?;
-                ("stream_id", masked, bank)
+        let kind =
+            if self.wave_to_bank.contains_key(&val) || self.alternate_sources.contains_key(&val) {
+                "wave_hash"
             } else {
-                return None;
-            }
-        };
+                "stream_id"
+            };
+        Some((kind, self.resolve_dispatch(val, None)?))
+    }
 
-        let audio_id = format!("audio_{bank:x}_{wave:08x}");
+    /// The upper three bits of a runtime wave are absent from the audio archive stream ID.
+    /// Colliding streams need an independent match on the playing sound's duration.
+    pub fn resolve_dispatch(&self, wave: u32, duration_ms: Option<u32>) -> Option<PoliceTrack> {
+        if wave == 0 || wave == u32::MAX {
+            return None;
+        }
+        let stream = wave & 0x1FFF_FFFF;
+        for key in [wave, stream] {
+            if let Some(&index) = self
+                .by_wave_hash
+                .get(&key)
+                .or_else(|| self.by_stream_id.get(&key))
+            {
+                return self.tracks.get(index).cloned();
+            }
+        }
+        let key = if self.wave_to_bank.contains_key(&wave)
+            || self.alternate_sources.contains_key(&wave)
+        {
+            wave
+        } else {
+            stream
+        };
+        let bank = self.wave_to_bank.get(&key);
+        let Some(others) = self.alternate_sources.get(&key) else {
+            return self.load_source(format!("audio_{:x}_{key:08x}", bank?));
+        };
+        if bank.is_none() && others.len() == 1 {
+            return self.load_source(others[0].clone());
+        }
+        let expected = duration_ms.filter(|&ms| ms > 0)?;
+        let mut matches = bank
+            .into_iter()
+            .map(|b| format!("audio_{b:x}_{key:08x}"))
+            .chain(others.iter().cloned())
+            .filter_map(|id| self.load_source(id))
+            .filter(|track| (track.duration_sec * 1000.0).round() as u32 == expected);
+        let unique = matches.next()?;
+        matches.next().is_none().then_some(unique)
+    }
+
+    fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
         let mut cues = Vec::new();
         let mut max_end: f32 = 0.0;
 
@@ -330,17 +387,17 @@ impl PoliceIndex {
             }
         }
 
-        Some((
-            kind,
-            PoliceTrack {
-                n: 0,
-                title: audio_id.clone(),
-                id: audio_id,
-                duration_sec: max_end.max(3.0),
-                cues,
-                ui_annotation,
-            },
-        ))
+        if cues.is_empty() && ui_annotation.is_none() {
+            return None;
+        }
+        Some(PoliceTrack {
+            n: 0,
+            title: audio_id.clone(),
+            id: audio_id,
+            duration_sec: max_end,
+            cues,
+            ui_annotation,
+        })
     }
 }
 
@@ -363,4 +420,10 @@ fn parse_audio_bank_wave(aid: &str) -> Option<(u64, u32)> {
     let bank = u64::from_str_radix(bank_str, 16).ok()?;
     let wave = u32::from_str_radix(wave_str, 16).ok()?;
     Some((bank, wave))
+}
+
+fn variant_stream(aid: &str) -> Option<u32> {
+    let (base, suffix) = aid.rsplit_once("_s")?;
+    suffix.parse::<u32>().ok()?;
+    parse_audio_bank_wave(base).map(|(_, wave)| wave)
 }

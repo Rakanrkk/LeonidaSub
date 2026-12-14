@@ -4,9 +4,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    versioning-strategy: lockfile-only
     groups:
-      rust-patches:
-        update-types: [minor, patch]
+      rust-compatible:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

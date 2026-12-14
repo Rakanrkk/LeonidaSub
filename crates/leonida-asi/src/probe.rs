@@ -18,7 +18,7 @@ use leonida_vicehook::memory::{
 };
 use leonida_vicehook::natives;
 use leonida_vicehook::types::{Entity, Ped};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -145,8 +145,9 @@ pub struct LiveProbeEngine {
     last_speech_q_count: u32,
     last_nearby_speech: (u64, u32),
     last_player_speech: u32,
-    speaker_start_times: FxHashMap<(usize, u32), Instant>,
-    speaker_resolved: FxHashMap<(usize, u32), Option<usize>>,
+    last_player_pos: Option<[f32; 3]>,
+    speaker_start_times: FxHashMap<(usize, u32, usize), Instant>,
+    speaker_resolved: FxHashMap<(usize, u32, usize), usize>,
     npc_exact_log_budget: u8,
     tracked_speakers: Vec<TrackedSpeaker>,
 
@@ -155,8 +156,7 @@ pub struct LiveProbeEngine {
     last_wanted_level: i32,
     last_wanted_poll: Instant,
     last_police_count: u16,
-    last_police_wave_id: u32,
-    last_police_report_ptr: usize,
+    seen_police_reports: FxHashSet<(usize, u32)>,
 
     // Per-phase microsecond profiler (logs once every 3s)
     perf_window_start: Instant,
@@ -204,6 +204,7 @@ impl LiveProbeEngine {
             last_speech_q_count: 0,
             last_nearby_speech: (0, 0),
             last_player_speech: 0,
+            last_player_pos: None,
             speaker_start_times: FxHashMap::default(),
             speaker_resolved: FxHashMap::default(),
             npc_exact_log_budget: 5,
@@ -212,8 +213,7 @@ impl LiveProbeEngine {
             last_wanted_level: 0,
             last_wanted_poll: Instant::now() - std::time::Duration::from_secs(1),
             last_police_count: 0,
-            last_police_wave_id: 0,
-            last_police_report_ptr: 0,
+            seen_police_reports: FxHashSet::default(),
             perf_window_start: Instant::now(),
             perf_ticks: 0,
             perf_max_total_us: 0,
@@ -835,6 +835,12 @@ impl LiveProbeEngine {
         let slot_playing = active_slot_state == 2
             && (slot_duration <= 1.0 || (slot_play_pos >= 0.0 && slot_play_pos <= slot_duration + 1.0));
 
+        if !natives::is_gameplay_cam_rendering() {
+            snapshot.lyrics.visible = false;
+            snapshot.radio_caption.visible = false;
+            return format!("Radio:{st_log_label} (cutscene)");
+        }
+
         if radio_audible && slot_playing && st_idx >= 0 && st_idx != 255 {
             if let (Some(db), Some((track_idx, ref src))) = (db, &self.active_music) {
                 snapshot.lyrics = db.music.build_lyrics_panel(
@@ -1045,7 +1051,7 @@ impl LiveProbeEngine {
                         let get_speech: unsafe extern "C" fn(u32) -> *mut core::ffi::c_void =
                             unsafe { core::mem::transmute(fn_speech_addr) };
 
-                        let mut seen_keys: Vec<(usize, u32)> = Vec::new();
+                        let mut seen_keys: Vec<(usize, u32, usize)> = Vec::new();
                         let mut next_tracked: Vec<TrackedSpeaker> = Vec::new();
                         let n = (count.max(0) as usize).min(hits.len());
                         self.perf_last_ped_hits = n;
@@ -1070,21 +1076,34 @@ impl LiveProbeEngine {
                             let Some(bits) = read_copy::<u32>(speech_ptr + 0x58) else {
                                 continue;
                             };
-                            // Ambient speech bit (0x2); exclude scripted story dialogue (0x4)
-                            if (bits & 0x2) == 0 {
+                            // Ambient speech bit (0x2); explicitly exclude scripted story dialogue (0x4)
+                            if (bits & 0x2) == 0 || (bits & 0x4) != 0 {
                                 continue;
                             }
                             let pre_final = read_copy::<u32>(speech_ptr + 0x94).unwrap_or(0);
                             if pre_final == 0 {
                                 continue;
                             }
-                            let key = (cped, pre_final);
+                            let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0);
+                            let (first_active_ptr, sound_player_ptr) =
+                                Self::first_active_speech_and_sound(speech_ptr);
+                            if active_count > 0 && first_active_ptr == 0 {
+                                continue;
+                            }
+                            let key_tag = if sound_player_ptr != 0 {
+                                sound_player_ptr
+                            } else {
+                                first_active_ptr
+                            };
+                            let key = (cped, pre_final, key_tag);
                             seen_keys.push(key);
                             let resolved_idx = if let Some(&cached) = self.speaker_resolved.get(&key) {
-                                cached
+                                Some(cached)
                             } else {
                                 let res = self.resolve_ped_speech_exact(db, speech_ptr, pre_final);
-                                self.speaker_resolved.insert(key, res);
+                                if let Some(idx) = res {
+                                    self.speaker_resolved.insert(key, idx);
+                                }
                                 res
                             };
                             if let Some(track_idx) = resolved_idx {
@@ -1115,6 +1134,9 @@ impl LiveProbeEngine {
                 false
             };
 
+            if !used_spatial {
+                self.tracked_speakers.clear();
+            }
             if !used_spatial || force_dump {
                 let cam_pos = natives::get_final_rendered_cam_coord().or(player_pos);
                 self.poll_closest_ped_fallback(
@@ -1133,6 +1155,19 @@ impl LiveProbeEngine {
         // 3. Fast-tier (EVERY native game frame ~40 Hz): project tracked active speakers' real
         //    SKEL_Head bone to screen coords so DirectComposition's 144 Hz GPU animator glides
         //    without frame-skipping.
+        if let Some(ppos) = natives::get_entity_coords(player, true) {
+            if let Some([lx, ly, lz]) = self.last_player_pos {
+                let dx = ppos.x - lx;
+                let dy = ppos.y - ly;
+                let dz = ppos.z - lz;
+                if dx * dx + dy * dy + dz * dz > 2500.0 {
+                    // Scene switch / teleport (> 50 m in a single frame): drop stale CPed* immediately
+                    self.tracked_speakers.clear();
+                }
+            }
+            self.last_player_pos = Some([ppos.x, ppos.y, ppos.z]);
+        }
+
         let mut active_speakers: usize = 0;
         if let Some(db) = db {
             if !self.tracked_speakers.is_empty() {
@@ -1142,12 +1177,26 @@ impl LiveProbeEngine {
                     let Some(track) = db.npc.tracks.get(sp.track_idx) else {
                         continue;
                     };
+                    if sp.cped < 0x1_0000_0000 || !is_readable(sp.cped, 0x10) {
+                        continue;
+                    }
+                    let Some(vt) = read_ptr(sp.cped) else {
+                        continue;
+                    };
+                    if vt < 0x1_0000_0000 || !is_readable(vt, 0xB0) {
+                        continue;
+                    }
                     let elapsed_sec = sp.started.elapsed().as_secs_f32();
-                    let Some(cue) = db
-                        .npc
-                        .cue_at(track, elapsed_sec)
-                        .or_else(|| db.npc.track_cues(track).first())
-                    else {
+                    if elapsed_sec > track.duration_sec.max(1.0) + 0.5 {
+                        continue;
+                    }
+                    let Some(cue) = db.npc.cue_at(track, elapsed_sec).or_else(|| {
+                        if elapsed_sec < 0.35 {
+                            db.npc.track_cues(track).first()
+                        } else {
+                            None
+                        }
+                    }) else {
                         continue;
                     };
                     if let Some([bx, by, bz]) =
@@ -1212,39 +1261,9 @@ impl LiveProbeEngine {
         }
     }
 
-    /// Resolve the exact spoken NPC track by scanning `audSpeechAudioEntity` and its active
-    /// `audActiveSpeech*` array (`+0x10` ptr, `+0x18` count, `+0x2AC & 2 != 0 && +0x214 != 6`)
-    /// for 1-to-1 `(container_hash, stream_id)` or `(voice_hash, context_hash, variation)` keys.
-    fn resolve_ped_speech_exact(
-        &mut self,
-        db: &SubtitleDatabase,
-        speech_ptr: usize,
-        pre_final: u32,
-    ) -> Option<usize> {
-        let mut words: [u32; 320] = [0; 320];
-        let mut wlen = 0usize;
-
-        let mut push_region = |base: usize, byte_len: usize| {
-            if base < 0x1_0000_0000 || !is_readable(base, byte_len) {
-                return;
-            }
-            let mut raw = [0u8; 0x2C0];
-            let n = byte_len.min(raw.len());
-            if read_bytes(base, &mut raw[..n]) {
-                for chunk in raw[..n].chunks_exact(4) {
-                    if wlen >= words.len() {
-                        break;
-                    }
-                    let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    if v != 0 && v != 0xFFFF_FFFF {
-                        words[wlen] = v;
-                        wlen += 1;
-                    }
-                }
-            }
-        };
-
-        // 1. Inspect active `audActiveSpeech*` instances on `speech_ptr + 0x10 / +0x18`
+    /// Returns `(active_speech_ptr, sound_player_ptr)` for the first playing `audActiveSpeech*`
+    /// (`+0x2AC & 2 != 0` and `+0x214 == 5` Playing, or non-null `*(act + 0x1C8)` sound player).
+    fn first_active_speech_and_sound(speech_ptr: usize) -> (usize, usize) {
         let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0).min(4) as usize;
         if active_count > 0 {
             if let Some(arr_ptr) = read_ptr(speech_ptr + 0x10) {
@@ -1254,8 +1273,102 @@ impl LiveProbeEngine {
                             if act > 0x1_0000_0000 && is_readable(act, 0x2B0) {
                                 let flags = read_copy::<u8>(act + 0x2AC).unwrap_or(0);
                                 let state = read_copy::<u32>(act + 0x214).unwrap_or(6);
-                                if (flags & 2) != 0 && state != 6 {
-                                    push_region(act, 0x2B0);
+                                let sound_player = read_ptr(act + 0x1C8)
+                                    .filter(|&p| p > 0x1_0000_0000)
+                                    .unwrap_or(0);
+                                if (flags & 2) != 0 && (state == 5 || (state != 6 && sound_player != 0)) {
+                                    return (act, sound_player);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (0, 0)
+    }
+
+    /// Resolve the exact spoken NPC track by scanning `audActiveSpeech*` (`+0x10/+0x18`),
+    /// its active `audSpeechSound*` (`*(act + 0x1C8)` + streaming sub-pointer `+0x48 -> +0xC0 -> +0x04`),
+    /// and `audSpeechAudioEntity` (`+0x00..+0x180`).
+    fn resolve_ped_speech_exact(
+        &mut self,
+        db: &SubtitleDatabase,
+        speech_ptr: usize,
+        pre_final: u32,
+    ) -> Option<usize> {
+        let mut words: [u32; 512] = [0; 512];
+        let mut wlen = 0usize;
+
+        fn push_region(words: &mut [u32; 512], wlen: &mut usize, base: usize, byte_len: usize) {
+            if base < 0x1_0000_0000 || !is_readable(base, byte_len) {
+                return;
+            }
+            let mut raw = [0u8; 0x2C0];
+            let n = byte_len.min(raw.len());
+            if read_bytes(base, &mut raw[..n]) {
+                for chunk in raw[..n].chunks_exact(4) {
+                    if *wlen >= words.len() {
+                        break;
+                    }
+                    let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if v > 32 && v != 0xFFFF_FFFF {
+                        words[*wlen] = v;
+                        *wlen += 1;
+                    }
+                }
+            }
+        }
+
+        // 1. Inspect active `audActiveSpeech*` instances and dereference `sound_player = *(act + 0x1C8)`
+        let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0).min(4) as usize;
+        let mut first_sound_player: usize = 0;
+        if active_count > 0 {
+            if let Some(arr_ptr) = read_ptr(speech_ptr + 0x10) {
+                if arr_ptr > 0x1_0000_0000 && is_readable(arr_ptr, active_count * 8) {
+                    for i in 0..active_count {
+                        if let Some(act) = read_ptr(arr_ptr + i * 8) {
+                            if act > 0x1_0000_0000 && is_readable(act, 0x2B0) {
+                                let flags = read_copy::<u8>(act + 0x2AC).unwrap_or(0);
+                                let state = read_copy::<u32>(act + 0x214).unwrap_or(6);
+                                let sound_player = read_ptr(act + 0x1C8)
+                                    .filter(|&p| p > 0x1_0000_0000)
+                                    .unwrap_or(0);
+                                if (flags & 2) != 0 && (state == 5 || (state != 6 && sound_player != 0)) {
+                                    if sound_player != 0 {
+                                        if first_sound_player == 0 {
+                                            first_sound_player = sound_player;
+                                        }
+                                        push_region(&mut words, &mut wlen, sound_player, 0x220);
+                                        // Dereference primary speech metadata/stream pointer at `sound_player + 0x1C0`
+                                        if is_readable(sound_player + 0x1C0, 8) {
+                                            if let Some(meta_1c0) = read_ptr(sound_player + 0x1C0)
+                                                .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0x180))
+                                            {
+                                                push_region(&mut words, &mut wlen, meta_1c0, 0x180);
+                                            }
+                                        }
+                                        // Scan 7 wave/stream playback slots at `sound_player + 0xD00..0xE20` (stride 0x30)
+                                        if is_readable(sound_player + 0xD00, 0x120) {
+                                            push_region(&mut words, &mut wlen, sound_player + 0xD00, 0x120);
+                                        }
+                                        // Also check streaming wave player chain: +0x48 -> +0xC0 -> +0x04
+                                        if let Some(p48) = read_ptr(sound_player + 0x48)
+                                            .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0xD0))
+                                        {
+                                            if let Some(pc0) = read_ptr(p48 + 0xC0)
+                                                .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0x10))
+                                            {
+                                                if let Some(sid) = read_copy::<u32>(pc0 + 0x04) {
+                                                    if sid > 32 && sid != 0xFFFF_FFFF && wlen < words.len() {
+                                                        words[wlen] = sid;
+                                                        wlen += 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    push_region(&mut words, &mut wlen, act, 0x2B0);
                                 }
                             }
                         }
@@ -1265,7 +1378,7 @@ impl LiveProbeEngine {
         }
 
         // 2. Also include `speech_ptr[0x00..0x180]` (contains voice_hash & speech metadata)
-        push_region(speech_ptr, 0x180);
+        push_region(&mut words, &mut wlen, speech_ptr, 0x180);
 
         let finalized = finalize_joaat(pre_final);
         if let Some((kind, idx, tr)) =
@@ -1274,9 +1387,15 @@ impl LiveProbeEngine {
             if self.npc_exact_log_budget > 0 {
                 self.npc_exact_log_budget -= 1;
                 self.logger.line(&format!(
-                    "[M2_NPC_EXACT] kind={kind} ctx=0x{pre_final:08X} active_cnt={active_count} -> {} ({})",
+                    "[M2_NPC_EXACT] kind={kind} ctx=0x{pre_final:08X} active_cnt={active_count} sp=0x{first_sound_player:X} -> {} ({})",
                     tr.audio_id, tr.original_name
                 ));
+                if kind != "container+stream" && first_sound_player != 0 && is_readable(first_sound_player, 0x60) {
+                    let mut sample = [0u8; 0x60];
+                    if read_bytes(first_sound_player, &mut sample) {
+                        self.logger.hex_dump("audSpeechSound[0..0x60]", first_sound_player, &sample);
+                    }
+                }
             }
             return Some(idx);
         }
@@ -1478,6 +1597,7 @@ impl LiveProbeEngine {
     ) -> String {
         // Prefer lock-free `GetPedWantedLevel (0x53C100)` via `ResolvePedHandle`, completely bypassing
         // `g_AudioScriptLock` (`0xAAD44E0`). Falls back to 4 Hz native polling if anchor is absent.
+        let prev_wanted = self.last_wanted_level;
         if let (Some(fn_resolve), Some(fn_wanted)) = (
             self.anchors.fn_resolve_ped_handle,
             self.anchors.fn_get_ped_wanted_level,
@@ -1510,7 +1630,9 @@ impl LiveProbeEngine {
             report_count = read_copy::<u16>(scanner + 0x5398).unwrap_or(0);
             let reports_arr = read_ptr(scanner + 0x5390).unwrap_or(0);
             if reports_arr != 0 && report_count > 0 {
+                let prev_police_count = self.last_police_count;
                 let n = (report_count as usize).min(8);
+                let mut current_keys: Vec<(usize, u32)> = Vec::with_capacity(n);
                 for i in 0..n {
                     let Some(rep) = read_ptr(reports_arr + i * 8) else {
                         continue;
@@ -1546,17 +1668,15 @@ impl LiveProbeEngine {
                         active_wave_id = wave_id;
                     }
 
-                    let changed = rep != self.last_police_report_ptr
-                        || wave_id != self.last_police_wave_id
-                        || (wanted as i32) != self.last_wanted_level
-                        || report_count != self.last_police_count;
+                    let rep_key = (rep, wave_id);
+                    current_keys.push(rep_key);
+                    let is_new_report = self.seen_police_reports.insert(rep_key);
+                    let changed = is_new_report
+                        || (wanted as i32) != prev_wanted
+                        || report_count != prev_police_count;
 
                     if changed || force_dump {
                         let dump_hex = cfg.general.probe_mode || force_dump;
-                        self.last_police_report_ptr = rep;
-                        self.last_police_wave_id = wave_id;
-                        self.last_wanted_level = wanted as i32;
-                        self.last_police_count = report_count;
 
                         if dump_hex {
                             self.logger.line(&format!(
@@ -1638,13 +1758,16 @@ impl LiveProbeEngine {
                         }
                     }
                 }
-            } else if (wanted as i32) != self.last_wanted_level
-                || report_count != self.last_police_count
-            {
-                self.last_wanted_level = wanted as i32;
                 self.last_police_count = report_count;
-                self.logger
-                    .line(&format!("[POLICE] wanted={wanted} cnt=0"));
+                self.seen_police_reports
+                    .retain(|k| current_keys.contains(k));
+            } else {
+                self.seen_police_reports.clear();
+                if (wanted as i32) != prev_wanted || report_count != self.last_police_count {
+                    self.last_police_count = report_count;
+                    self.logger
+                        .line(&format!("[POLICE] wanted={wanted} cnt=0"));
+                }
             }
         }
 

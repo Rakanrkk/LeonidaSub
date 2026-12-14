@@ -4,37 +4,41 @@
 //! alive inside the DLL during `FreeLibrary` (`Insert` plugin reload), completely eliminating
 //! both Windows OS Loader Lock deadlocks and unmapped-code crashes on unload.
 //!
-//! When `target_hwnd != 0`, the overlay HWND is created directly on the game's 120 Hz UI thread
-//! via a one-shot `WH_GETMESSAGE` hook (immediately unhooked) with `user32.dll!DefWindowProcW`,
-//! eliminating pause-menu `Application Hang` while keeping zero code in the DLL on unload.
+//! When `target_hwnd != 0`, the overlay HWND is created asynchronously across game frames directly
+//! on the game's 120 Hz UI thread via a one-shot `WH_GETMESSAGE` hook (immediately unhooked once
+//! fired) bound strictly to `user32.dll!DefWindowProcW`, eliminating pause-menu `Application Hang`
+//! while leaving zero DLL code pointers on the game's UI thread.
 
 use crate::dcomp::DCompRenderer;
 use crate::host::{OverlayHostOptions, OverlayInitReport};
 use anyhow::{Context, Result};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::snapshot::HudSnapshot;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use windows::core::{s, w};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{s, w, PCWSTR};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, PeekMessageW, PostMessageW, RegisterClassExW, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage,
-    UnhookWindowsHookEx, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, GW_HWNDPREV,
-    HHOOK, HWND_TOP, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
+    GetClassNameW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW,
+    RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW,
+    CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, GWL_EXSTYLE, GW_HWNDPREV, HHOOK, HWND_NOTOPMOST,
+    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
     WH_GETMESSAGE, WM_CLOSE, WM_NULL, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const INLINE_CLASS_NAME: windows::core::PCWSTR = w!("LeonidaSubInlineOverlay");
+const INLINE_CLASS_NAME: PCWSTR = w!("LeonidaSubInlineOverlay");
+const INLINE_CLASS_STR: &str = "LeonidaSubInlineOverlay";
 
 /// Inset overlay height by 2 px so the game window (e.g. 3840x2160) is strictly larger than
 /// the overlay (3840x2158), preventing ViceHook's window finder from ever picking the overlay.
@@ -78,6 +82,7 @@ static HOOK_RECT_LEFT: AtomicIsize = AtomicIsize::new(0);
 static HOOK_RECT_TOP: AtomicIsize = AtomicIsize::new(0);
 static HOOK_RECT_RIGHT: AtomicIsize = AtomicIsize::new(0);
 static HOOK_RECT_BOTTOM: AtomicIsize = AtomicIsize::new(0);
+static ARMED_HOOK_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" fn one_shot_create_hook(
     code: i32,
@@ -100,49 +105,237 @@ unsafe extern "system" fn one_shot_create_hook(
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
-fn try_create_hwnd_on_game_thread(target_hwnd: usize, rect: RECT) -> Option<HWND> {
-    if target_hwnd == 0 {
-        return None;
-    }
-    let target = HWND(target_hwnd as *mut _);
-    let target_tid = unsafe { GetWindowThreadProcessId(target, None) };
-    if target_tid == 0 {
-        return None;
-    }
-
-    HOOK_RESULT_HWND.store(0, Ordering::Release);
-    HOOK_DONE.store(false, Ordering::Release);
-    HOOK_RECT_LEFT.store(rect.left as isize, Ordering::Release);
-    HOOK_RECT_TOP.store(rect.top as isize, Ordering::Release);
-    HOOK_RECT_RIGHT.store(rect.right as isize, Ordering::Release);
-    HOOK_RECT_BOTTOM.store(rect.bottom as isize, Ordering::Release);
-    HOOK_PENDING.store(true, Ordering::Release);
-
-    let hook = unsafe {
-        SetWindowsHookExW(WH_GETMESSAGE, Some(one_shot_create_hook), None, target_tid)
-    }
-    .ok()?;
-
-    // Wake the game UI thread message queue immediately
-    unsafe {
-        let _ = PostMessageW(target, WM_NULL, WPARAM(0), LPARAM(0));
-    }
-
-    let deadline = Instant::now() + Duration::from_millis(250);
-    while !HOOK_DONE.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-
-    HOOK_PENDING.store(false, Ordering::Release);
-    unsafe {
-        let _ = UnhookWindowsHookEx(hook);
-    }
-
-    let raw = HOOK_RESULT_HWND.load(Ordering::Acquire);
+/// Immediately unhooks any in-flight `WH_GETMESSAGE` window-creation hook. Safe to call from
+/// `DllMain(DLL_PROCESS_DETACH)` if reload happens during the first few frames.
+pub fn cancel_pending_game_thread_hook() {
+    HOOK_PENDING.store(false, Ordering::SeqCst);
+    let raw = ARMED_HOOK_HANDLE.swap(0, Ordering::SeqCst);
     if raw != 0 {
-        Some(HWND(raw as *mut _))
-    } else {
-        None
+        unsafe {
+            let _ = UnhookWindowsHookEx(HHOOK(raw as *mut _));
+        }
+    }
+}
+
+/// Lock-free async hide + demote callable directly from keyboard hooks (e.g. Alt+Tab / Win key
+/// pressed while GTA VI's Pause Menu has frozen the script thread).
+pub fn emergency_hide_overlay_hwnd(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    let hwnd = HWND(raw_hwnd as *mut _);
+    unsafe {
+        if IsWindow(hwnd).as_bool() {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOSENDCHANGING
+                    | SWP_ASYNCWINDOWPOS,
+            );
+            let _ = ShowWindowAsync(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Non-blocking multi-frame spawner that yields back to the game loop (`script_wait(0)`) so the
+/// game's main UI thread can run its once-per-frame `PeekMessage` pump and execute our one-shot
+/// `WH_GETMESSAGE` hook without blocking or stalling.
+pub struct GameThreadHwndSpawner {
+    target_hwnd: usize,
+    rect: RECT,
+    frames_waited: u32,
+    max_frames: u32,
+    armed: bool,
+}
+
+pub enum SpawnerPoll {
+    Pending,
+    /// Hook timed out or failed while `target_hwnd != 0`: caller must re-arm after a short delay
+    /// instead of falling back to creating a top-level HWND on the script thread (which causes
+    /// Event 1002 Application Hang when the game pauses script threads).
+    Retry,
+    Ready {
+        hwnd: Option<HWND>,
+        rect: RECT,
+        on_game_thread: bool,
+    },
+}
+
+impl GameThreadHwndSpawner {
+    pub fn arm(target_hwnd: usize) -> Self {
+        let _dpi = ScopedPerMonitorDpi::enter();
+        let rect = inset_overlay_rect(resolve_target_rect(target_hwnd));
+        let mut armed = false;
+
+        if target_hwnd != 0 {
+            let target = HWND(target_hwnd as *mut _);
+            let target_tid = unsafe { GetWindowThreadProcessId(target, None) };
+            if target_tid != 0 {
+                cancel_pending_game_thread_hook();
+                HOOK_RESULT_HWND.store(0, Ordering::Release);
+                HOOK_DONE.store(false, Ordering::Release);
+                HOOK_RECT_LEFT.store(rect.left as isize, Ordering::Release);
+                HOOK_RECT_TOP.store(rect.top as isize, Ordering::Release);
+                HOOK_RECT_RIGHT.store(rect.right as isize, Ordering::Release);
+                HOOK_RECT_BOTTOM.store(rect.bottom as isize, Ordering::Release);
+                HOOK_PENDING.store(true, Ordering::Release);
+
+                // Per Microsoft Win32 spec, `hMod` MUST be `None` when hooking a thread in the
+                // current process; passing a DLL HMODULE causes user32 to LoadLibrary a duplicate
+                // copy of the `.asi` (with a separate static data segment where HOOK_PENDING is false).
+                let hook_res = unsafe {
+                    SetWindowsHookExW(WH_GETMESSAGE, Some(one_shot_create_hook), None, target_tid)
+                };
+
+                if let Ok(hook) = hook_res {
+                    ARMED_HOOK_HANDLE.store(hook.0 as usize, Ordering::SeqCst);
+                    unsafe {
+                        let _ = PostMessageW(target, WM_NULL, WPARAM(0), LPARAM(0));
+                    }
+                    armed = true;
+                } else {
+                    HOOK_PENDING.store(false, Ordering::Release);
+                }
+            }
+        }
+
+        Self {
+            target_hwnd,
+            rect,
+            frames_waited: 0,
+            max_frames: 20,
+            armed,
+        }
+    }
+
+    pub fn poll(&mut self) -> SpawnerPoll {
+        if !self.armed {
+            // Only offline preview (target_hwnd == 0) is allowed to create an HWND on the caller thread.
+            if self.target_hwnd != 0 {
+                return SpawnerPoll::Retry;
+            }
+            return SpawnerPoll::Ready {
+                hwnd: None,
+                rect: self.rect,
+                on_game_thread: false,
+            };
+        }
+
+        if HOOK_DONE.load(Ordering::Acquire) {
+            cancel_pending_game_thread_hook();
+            self.armed = false;
+            let raw = HOOK_RESULT_HWND.load(Ordering::Acquire);
+            if raw != 0 {
+                return SpawnerPoll::Ready {
+                    hwnd: Some(HWND(raw as *mut _)),
+                    rect: self.rect,
+                    on_game_thread: true,
+                };
+            }
+            return if self.target_hwnd != 0 {
+                SpawnerPoll::Retry
+            } else {
+                SpawnerPoll::Ready {
+                    hwnd: None,
+                    rect: self.rect,
+                    on_game_thread: false,
+                }
+            };
+        }
+
+        self.frames_waited += 1;
+        if self.frames_waited >= self.max_frames {
+            cancel_pending_game_thread_hook();
+            self.armed = false;
+            return if self.target_hwnd != 0 {
+                SpawnerPoll::Retry
+            } else {
+                SpawnerPoll::Ready {
+                    hwnd: None,
+                    rect: self.rect,
+                    on_game_thread: false,
+                }
+            };
+        }
+
+        // Re-poke message queue each frame in case PeekMessage filtered an earlier idle tick
+        if self.target_hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(self.target_hwnd as *mut _), WM_NULL, WPARAM(0), LPARAM(0));
+            }
+        }
+        SpawnerPoll::Pending
+    }
+}
+
+impl Drop for GameThreadHwndSpawner {
+    fn drop(&mut self) {
+        if self.armed {
+            cancel_pending_game_thread_hook();
+            self.armed = false;
+        }
+    }
+}
+
+/// Close any orphaned `LeonidaSubInlineOverlay` windows belonging to the current process left
+/// behind by earlier hot-reloads (safe across threads via async `WM_CLOSE` to `DefWindowProcW`).
+fn cleanup_orphaned_overlay_windows(keep_hwnd: HWND) {
+    struct Ctx {
+        pid: u32,
+        keep: isize,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &*(lparam.0 as *const Ctx);
+        if hwnd.0 as isize == ctx.keep {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != ctx.pid {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf) as usize;
+        if len > 0 && String::from_utf16_lossy(&buf[..len]) == INLINE_CLASS_STR {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOSENDCHANGING
+                    | SWP_ASYNCWINDOWPOS,
+            );
+            let _ = ShowWindowAsync(hwnd, SW_HIDE);
+            if tid == windows::Win32::System::Threading::GetCurrentThreadId() {
+                if let Some(def_proc) = os_def_window_proc() {
+                    let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, def_proc as isize);
+                }
+                let _ = DestroyWindow(hwnd);
+            } else {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+
+    let ctx = Ctx {
+        pid: unsafe { GetCurrentProcessId() },
+        keep: keep_hwnd.0 as isize,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&ctx as *const Ctx as isize));
     }
 }
 
@@ -159,11 +352,13 @@ pub struct InlineOverlay {
     last_overhead_frame: Instant,
     last_rect: RECT,
     last_rect_check: Instant,
+    last_display_check: Instant,
     is_shown: bool,
     target_eligible: bool,
     last_hud_hash: u64,
     last_rendered_visible: bool,
     last_had_hud_content: bool,
+    logged_render_error: bool,
 }
 
 // SAFETY: Accessed strictly from ViceHook's single script/tick thread (including DLL_PROCESS_DETACH
@@ -171,15 +366,23 @@ pub struct InlineOverlay {
 unsafe impl Send for InlineOverlay {}
 
 impl InlineOverlay {
-    pub fn new(cfg: &LeonidaConfig, options: OverlayHostOptions) -> Result<Self> {
+    /// Construct from a pre-spawned HWND (from `GameThreadHwndSpawner`) or fall back to creating
+    /// one on the calling thread if `precreated_hwnd` is `None`.
+    pub fn from_spawner(
+        cfg: &LeonidaConfig,
+        options: OverlayHostOptions,
+        precreated_hwnd: Option<HWND>,
+        hwnd_on_game_thread: bool,
+    ) -> Result<Self> {
         let _dpi = ScopedPerMonitorDpi::enter();
         let rect = inset_overlay_rect(resolve_target_rect(options.target_hwnd));
-        let (hwnd, hwnd_on_game_thread) =
-            if let Some(h) = try_create_hwnd_on_game_thread(options.target_hwnd, rect) {
-                (h, true)
-            } else {
-                (create_inline_window(rect)?, false)
-            };
+        let (hwnd, hwnd_on_game_thread) = if let Some(h) = precreated_hwnd {
+            (h, hwnd_on_game_thread)
+        } else {
+            (create_inline_window(rect)?, false)
+        };
+
+        cleanup_orphaned_overlay_windows(hwnd);
 
         let mut renderer = match DCompRenderer::new(hwnd, rect, cfg, options.force_sdr) {
             Ok(r) => r,
@@ -220,12 +423,18 @@ impl InlineOverlay {
             last_overhead_frame: now,
             last_rect: rect,
             last_rect_check: now - Duration::from_secs(1),
+            last_display_check: now,
             is_shown: false,
             target_eligible: options.target_hwnd == 0,
             last_hud_hash: u64::MAX,
             last_rendered_visible: false,
             last_had_hud_content: false,
+            logged_render_error: false,
         })
+    }
+
+    pub fn new(cfg: &LeonidaConfig, options: OverlayHostOptions) -> Result<Self> {
+        Self::from_spawner(cfg, options, None, false)
     }
 
     pub fn init_report(&self) -> &OverlayInitReport {
@@ -236,12 +445,15 @@ impl InlineOverlay {
         self.hwnd_on_game_thread
     }
 
+    pub fn raw_hwnd(&self) -> usize {
+        self.hwnd.0 as usize
+    }
+
     /// Non-blocking single tick called from the script loop (up to full native game framerate).
-    /// - Overhead NPC captions update every tick via GPU-interpolated DComp layers (zero 4K Present).
-    /// - Main 4K HUD swapchain only redraws on content changes or 15 Hz animations.
-    pub fn tick(&mut self, snap: &HudSnapshot, cfg: &LeonidaConfig) {
+    /// Returns `Some(error_msg)` once if a DirectComposition / Direct2D error occurs.
+    pub fn tick(&mut self, snap: &HudSnapshot, cfg: &LeonidaConfig) -> Option<String> {
         let Some(ref mut renderer) = self.renderer else {
-            return;
+            return None;
         };
 
         // Only pump messages if we fell back to creating the HWND on this thread;
@@ -256,10 +468,8 @@ impl InlineOverlay {
             }
         }
 
-        // Check game window focus & bounds at 4 Hz
-        if self.target_hwnd != 0 && self.last_rect_check.elapsed() >= Duration::from_millis(250) {
-            self.last_rect_check = Instant::now();
-            let _dpi = ScopedPerMonitorDpi::enter();
+        // Fast ~50 ns foreground check every tick so Alt-Tab / Win key hides on the very next frame
+        if self.target_hwnd != 0 {
             let target = HWND(self.target_hwnd as *mut _);
             let valid = unsafe { IsWindow(target).as_bool() };
             let minimized = valid && unsafe { IsIconic(target).as_bool() };
@@ -267,15 +477,23 @@ impl InlineOverlay {
                 || (valid && unsafe { GetForegroundWindow() } == target);
             self.target_eligible = valid && !minimized && focused;
 
-            if self.target_eligible {
+            // Geometry & Z-order audit at 4 Hz
+            if self.target_eligible && self.last_rect_check.elapsed() >= Duration::from_millis(250) {
+                self.last_rect_check = Instant::now();
+                let _dpi = ScopedPerMonitorDpi::enter();
                 let cur_rect = inset_overlay_rect(resolve_target_rect(self.target_hwnd));
                 if cur_rect != self.last_rect {
                     let w = (cur_rect.right - cur_rect.left).max(1);
                     let h = (cur_rect.bottom - cur_rect.top).max(1);
+                    let z_after = if self.is_shown {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    };
                     unsafe {
                         let _ = SetWindowPos(
                             self.hwnd,
-                            HWND_TOP,
+                            z_after,
                             cur_rect.left,
                             cur_rect.top,
                             w,
@@ -286,51 +504,61 @@ impl InlineOverlay {
                     let _ = renderer.resize(w as u32, h as u32);
                     renderer.refresh_display_info(cur_rect, cfg);
                     self.last_rect = cur_rect;
+                    self.last_display_check = Instant::now();
                     self.last_hud_hash = u64::MAX;
-                } else if self.is_shown
-                    && unsafe { GetForegroundWindow() == target }
-                    && unsafe { GetWindow(target, GW_HWNDPREV) } != Ok(self.hwnd)
-                {
-                    // Keep non-topmost overlay directly above the focused game window when user
-                    // clicks back into the game, while still letting other apps cover it immediately.
-                    unsafe {
-                        let _ = SetWindowPos(
-                            self.hwnd,
-                            HWND_TOP,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE
-                                | SWP_NOSIZE
-                                | SWP_NOACTIVATE
-                                | SWP_NOSENDCHANGING
-                                | SWP_ASYNCWINDOWPOS,
-                        );
+                } else if self.last_display_check.elapsed() >= Duration::from_secs(3) {
+                    renderer.refresh_display_info(self.last_rect, cfg);
+                    self.last_display_check = Instant::now();
+                } else if self.is_shown {
+                    // Ensure overlay stays strictly above sgaWindowClass (including when vodka-src
+                    // promotes sgaWindowClass to HWND_TOPMOST on WM_ACTIVATE in borderless mode)
+                    // and recovers seamlessly if emergency_hide_overlay_hwnd hid it on Alt+Tab.
+                    let ex = unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 };
+                    let is_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+                    let is_vis = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+                    let above_target = unsafe { GetWindow(target, GW_HWNDPREV) } == Ok(self.hwnd);
+                    if !is_topmost || !is_vis || !above_target {
+                        let w = (self.last_rect.right - self.last_rect.left).max(1);
+                        let h = (self.last_rect.bottom - self.last_rect.top).max(1);
+                        unsafe {
+                            let _ = SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.last_rect.left,
+                                self.last_rect.top,
+                                w,
+                                h,
+                                SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS,
+                            );
+                            if !is_vis {
+                                let _ = ShowWindowAsync(self.hwnd, SW_SHOWNOACTIVATE);
+                            }
+                        }
                     }
                 }
             }
         }
 
         let has_hud_content = snap.visible
-            && (snap.lyrics.visible
-                || snap.radio_caption.visible
+            && (snap.radio_caption.visible
                 || snap.police.visible
                 || snap.police.caption_visible
                 || snap.probe_status.as_ref().is_some_and(|s| !s.is_empty()));
+        let has_lyrics = renderer.has_active_lyrics(snap, cfg);
         let has_overhead = renderer.has_active_overhead(snap, cfg);
         let hud_animating = renderer.has_active_hud_animations(snap, cfg);
 
         let want_visible =
-            self.target_eligible && (has_hud_content || has_overhead || hud_animating);
+            self.target_eligible && (has_hud_content || has_lyrics || has_overhead || hud_animating);
         if want_visible != self.is_shown {
+            let _dpi = ScopedPerMonitorDpi::enter();
             if want_visible {
                 let w = (self.last_rect.right - self.last_rect.left).max(1);
                 let h = (self.last_rect.bottom - self.last_rect.top).max(1);
                 unsafe {
                     let _ = SetWindowPos(
                         self.hwnd,
-                        HWND_TOP,
+                        HWND_TOPMOST,
                         self.last_rect.left,
                         self.last_rect.top,
                         w,
@@ -339,10 +567,26 @@ impl InlineOverlay {
                     );
                     let _ = ShowWindowAsync(self.hwnd, SW_SHOWNOACTIVATE);
                 }
+                renderer.refresh_display_info(self.last_rect, cfg);
+                self.last_display_check = Instant::now();
                 renderer.set_visual_attached(true);
             } else {
+                renderer.clear_lyrics();
                 renderer.set_visual_attached(false);
                 unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOACTIVATE
+                            | SWP_NOSENDCHANGING
+                            | SWP_ASYNCWINDOWPOS,
+                    );
                     let _ = ShowWindowAsync(self.hwnd, SW_HIDE);
                 }
             }
@@ -351,22 +595,38 @@ impl InlineOverlay {
         }
 
         if !self.is_shown {
-            return;
+            return None;
         }
 
         let now = Instant::now();
+        let mut first_err: Option<String> = None;
 
-        // Path 1: Independent 144 Hz C0-continuous GPU-interpolated NPC overhead captions (zero 4K Present!)
+        // Path 1A: Independent 144 Hz C0-continuous GPU-interpolated NPC overhead captions (zero 4K Present!)
         if has_overhead {
             let dt_overhead = (now - self.last_overhead_frame)
                 .as_secs_f32()
                 .clamp(0.001, 0.1);
             self.last_overhead_frame = now;
-            let _ = renderer.update_overhead_only(snap, cfg, dt_overhead);
+            if let Err(err) = renderer.update_overhead_only(snap, cfg, dt_overhead) {
+                if !self.logged_render_error {
+                    self.logged_render_error = true;
+                    first_err = Some(format!("update_overhead_only failed: {err:#}"));
+                }
+            }
         }
 
-        // Path 2: Main 4K HUD swapchain (lyrics / radio / police / probe), only redrawn on content
-        // change or at 15 Hz (~66 ms) for equalizer/pulse animations.
+        // Path 1B: Independent 120/144/240 Hz GPU-scrolled right-side lyrics subtree (zero 4K Present!)
+        if has_lyrics {
+            if let Err(err) = renderer.update_lyrics_only(snap, cfg) {
+                if !self.logged_render_error {
+                    self.logged_render_error = true;
+                    first_err = Some(format!("update_lyrics_only failed: {err:#}"));
+                }
+            }
+        }
+
+        // Path 2: Main 4K HUD swapchain (radio / police / probe), only redrawn on content
+        // change or at 15 Hz (~66 ms) for police rail pulse animations.
         let hud_hash = compute_hud_content_hash(snap);
         let hud_dirty = hud_hash != self.last_hud_hash
             || snap.visible != self.last_rendered_visible
@@ -378,22 +638,46 @@ impl InlineOverlay {
             let dt_hud = (now - self.last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
             let elapsed_sec = (now - self.start_time).as_secs_f32();
 
-            // Only mark HUD clean if Present succeeded (never swallow DXGI_ERROR_WAS_STILL_DRAWING)
-            if let Ok(true) = renderer.render_hud_frame(snap, cfg, dt_hud, elapsed_sec) {
-                self.last_hud_frame = now;
-                self.last_hud_hash = hud_hash;
-                self.last_rendered_visible = snap.visible;
-                self.last_had_hud_content = has_hud_content;
+            match renderer.render_hud_frame(snap, cfg, dt_hud, elapsed_sec) {
+                Ok(true) => {
+                    self.last_hud_frame = now;
+                    self.last_hud_hash = hud_hash;
+                    self.last_rendered_visible = snap.visible;
+                    self.last_had_hud_content = has_hud_content;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    if !self.logged_render_error {
+                        self.logged_render_error = true;
+                        first_err = Some(format!("render_hud_frame failed: {err:#}"));
+                    }
+                }
             }
         }
+
+        first_err
     }
 
     /// Safe teardown callable from `DllMain(DLL_PROCESS_DETACH)` under the Windows OS Loader Lock:
-    /// hides and posts `WM_CLOSE` (when on game UI thread) or destroys HWND, while skipping
-    /// `ID3D11Device`/`IDCompositionDevice::Release()` to avoid NVIDIA driver Loader Lock deadlock.
+    /// demotes, hides, and closes HWND asynchronously via `WM_CLOSE` (safe from any thread!) while
+    /// skipping `ID3D11Device`/`IDCompositionDevice::Release()` to avoid NVIDIA Loader Lock deadlock.
     pub fn teardown_from_dll_main(&mut self) {
+        cancel_pending_game_thread_hook();
         if !self.hwnd.0.is_null() {
             unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOACTIVATE
+                        | SWP_NOSENDCHANGING
+                        | SWP_ASYNCWINDOWPOS,
+                );
                 let _ = ShowWindowAsync(self.hwnd, SW_HIDE);
                 if self.hwnd_on_game_thread {
                     let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -401,7 +685,9 @@ impl InlineOverlay {
                     if let Some(def_proc) = os_def_window_proc() {
                         let _ = SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, def_proc as isize);
                     }
-                    let _ = DestroyWindow(self.hwnd);
+                    if DestroyWindow(self.hwnd).is_err() {
+                        let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
                     if let Ok(hinst) = GetModuleHandleW(None) {
                         let _ = UnregisterClassW(INLINE_CLASS_NAME, hinst);
                     }
@@ -416,11 +702,25 @@ impl InlineOverlay {
 
     /// Full teardown for normal (non-`DllMain`) shutdown paths.
     pub fn teardown_for_unload(&mut self) {
+        cancel_pending_game_thread_hook();
         if let Some(ref mut renderer) = self.renderer {
             renderer.set_visual_attached(false);
         }
         if !self.hwnd.0.is_null() {
             unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOACTIVATE
+                        | SWP_NOSENDCHANGING
+                        | SWP_ASYNCWINDOWPOS,
+                );
                 let _ = ShowWindowAsync(self.hwnd, SW_HIDE);
             }
         }
@@ -433,7 +733,9 @@ impl InlineOverlay {
                     if let Some(def_proc) = os_def_window_proc() {
                         let _ = SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, def_proc as isize);
                     }
-                    let _ = DestroyWindow(self.hwnd);
+                    if DestroyWindow(self.hwnd).is_err() {
+                        let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
                     if let Ok(hinst) = GetModuleHandleW(None) {
                         let _ = UnregisterClassW(INLINE_CLASS_NAME, hinst);
                     }
@@ -496,6 +798,7 @@ fn os_def_window_proc() -> Option<unsafe extern "system" fn(HWND, u32, WPARAM, L
 }
 
 fn create_inline_window(rect: RECT) -> Result<HWND> {
+    let _dpi = ScopedPerMonitorDpi::enter();
     let hinstance = unsafe { GetModuleHandleW(None) }?;
     let wnd_proc = os_def_window_proc().unwrap_or(inline_wnd_proc);
     let wc = WNDCLASSEXW {
@@ -510,8 +813,8 @@ fn create_inline_window(rect: RECT) -> Result<HWND> {
         RegisterClassExW(&wc);
     }
 
-    // No WS_EX_TOPMOST: normal z-order window sits immediately above the focused game window
-    // (via HWND_TOP) and naturally drops behind other apps the instant the user Alt-Tabs.
+    // Start hidden and non-topmost; promoted to HWND_TOPMOST strictly while target_eligible
+    // and demoted back to HWND_NOTOPMOST + SW_HIDE the instant focus leaves or content clears.
     let ex_style = WS_EX_NOREDIRECTIONBITMAP
         | WS_EX_LAYERED
         | WS_EX_TRANSPARENT
@@ -552,20 +855,15 @@ unsafe extern "system" fn inline_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-/// Fast content hash covering ONLY main-swapchain HUD fields (lyrics, radio, police, probe,
-/// native subtitle size), deliberately excluding `revision` and `overhead_captions` so 40 Hz
-/// NPC coordinate updates never trigger a 4K main swapchain redraw.
+/// Fast content hash covering ONLY main-swapchain HUD fields (radio, police, probe,
+/// native subtitle size), deliberately excluding `revision`, `lyrics`, and `overhead_captions`
+/// so 40 Hz NPC updates and 120/144 Hz lyrics scrolls never trigger a 4K main swapchain redraw.
 fn compute_hud_content_hash(snap: &HudSnapshot) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
     snap.visible.hash(&mut h);
     (snap.native_subtitle_size.scale_factor().to_bits()).hash(&mut h);
-    snap.lyrics.visible.hash(&mut h);
-    snap.lyrics.track_title.hash(&mut h);
-    snap.lyrics.artist.hash(&mut h);
-    snap.lyrics.active_index.hash(&mut h);
-    snap.lyrics.lines.len().hash(&mut h);
     snap.radio_caption.visible.hash(&mut h);
     snap.radio_caption.station_name.hash(&mut h);
     snap.radio_caption.speaker.hash(&mut h);

@@ -85,15 +85,11 @@ impl ResolvedAnchors {
         };
         out.image_size = bounds.image_size;
 
-        let (scan_start, scan_len) = if bounds.text_size > 0 {
-            (bounds.text_start, bounds.text_size)
-        } else {
-            (bounds.image_base, bounds.image_size)
+        let Some(text_slice) = (unsafe { bounds.text_slice() }) else {
+            return out;
         };
-        out.text_size = scan_len;
-
-        // SAFETY: `PeImageBounds::from_base` validated PE headers; slice stays inside `.text`.
-        let text_slice = unsafe { core::slice::from_raw_parts(scan_start as *const u8, scan_len) };
+        let scan_start = bounds.text_start;
+        out.text_size = text_slice.len();
 
         if let Some(off) = find_pattern(text_slice, PAT_IS_RADIO_RETUNING_INNER) {
             let addr = scan_start + off;

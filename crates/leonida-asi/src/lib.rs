@@ -15,31 +15,43 @@ use crate::window::{find_game_window, resolve_module_dir};
 use leonida_core::config::{ChannelDisplayMode, ConfigWatcher, LeonidaConfig};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_db::SubtitleDatabase;
-use leonida_render::{InlineOverlay, OverlayHostOptions};
+use leonida_render::{
+    cancel_pending_game_thread_hook, emergency_hide_overlay_hwnd, GameThreadHwndSpawner,
+    InlineOverlay, OverlayHostOptions, SpawnerPoll,
+};
 use leonida_vicehook::abi::ViceHook;
 use leonida_vicehook::types::Bool;
 use parking_lot::{Mutex, RwLock};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
-use windows::Win32::Foundation::{BOOL, HMODULE};
+use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
+use windows::Win32::System::Threading::{
+    CreateSemaphoreW, GetCurrentProcessId, ReleaseSemaphore, WaitForSingleObject,
+};
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
 
 static ASI_MODULE_RAW: AtomicUsize = AtomicUsize::new(0);
+static SINGLETON_SEM_RAW: AtomicUsize = AtomicUsize::new(0);
+static IS_PRIMARY_INSTANCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 static MASTER_VISIBLE: AtomicBool = AtomicBool::new(true);
 static REQ_CYCLE_BILINGUAL: AtomicBool = AtomicBool::new(false);
+static REQ_RELOAD_CONFIG: AtomicBool = AtomicBool::new(false);
 static REQ_FORCE_PROBE_DUMP: AtomicBool = AtomicBool::new(false);
 static SMOKE_PREVIEW_ON: AtomicBool = AtomicBool::new(false);
 
 static ACTIVE_OVERLAY: Mutex<Option<InlineOverlay>> = Mutex::new(None);
+static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static CONFIG_HOTKEY_REQUIRE_ALT: AtomicBool = AtomicBool::new(false);
 static CONFIG_HOTKEY_TOGGLE: AtomicUsize = AtomicUsize::new(0x21); // PageUp
 static CONFIG_HOTKEY_BILINGUAL: AtomicUsize = AtomicUsize::new(0x22); // PageDown
+static CONFIG_HOTKEY_RELOAD_CFG: AtomicUsize = AtomicUsize::new(0);
 static CONFIG_HOTKEY_PREVIEW: AtomicUsize = AtomicUsize::new(0x23); // End
 static CONFIG_HOTKEY_PROBE_DUMP: AtomicUsize = AtomicUsize::new(0x13); // Pause
 
@@ -52,9 +64,20 @@ unsafe extern "C" fn on_keyboard(
     was_down_before: Bool,
     is_up_now: Bool,
 ) {
+    // Only the active primary instance handles hotkeys (prevents double-toggle if loader loaded twice)
+    if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) {
+        return;
+    }
+
     // Trigger on key-down edge only
     if is_up_now != 0 || was_down_before != 0 {
         return;
+    }
+
+    // Immediately demote & hide overlay on Win key or Alt+Tab even if GTA VI Pause Menu has
+    // paused script thread 7 (zero locks, pure async Win32 calls).
+    if key == 0x5B || key == 0x5C || (key == 0x09 && is_with_alt != 0) {
+        emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
     }
 
     if CONFIG_HOTKEY_REQUIRE_ALT.load(Ordering::Relaxed) && is_with_alt == 0 {
@@ -62,6 +85,7 @@ unsafe extern "C" fn on_keyboard(
     }
     let toggle_vk = CONFIG_HOTKEY_TOGGLE.load(Ordering::Relaxed) as u32;
     let bilingual_vk = CONFIG_HOTKEY_BILINGUAL.load(Ordering::Relaxed) as u32;
+    let reload_cfg_vk = CONFIG_HOTKEY_RELOAD_CFG.load(Ordering::Relaxed) as u32;
     let preview_vk = CONFIG_HOTKEY_PREVIEW.load(Ordering::Relaxed) as u32;
     let dump_vk = CONFIG_HOTKEY_PROBE_DUMP.load(Ordering::Relaxed) as u32;
 
@@ -69,6 +93,8 @@ unsafe extern "C" fn on_keyboard(
         MASTER_VISIBLE.fetch_xor(true, Ordering::SeqCst);
     } else if bilingual_vk != 0 && key == bilingual_vk {
         REQ_CYCLE_BILINGUAL.store(true, Ordering::SeqCst);
+    } else if reload_cfg_vk != 0 && key == reload_cfg_vk {
+        REQ_RELOAD_CONFIG.store(true, Ordering::SeqCst);
     } else if dump_vk != 0 && key == dump_vk {
         REQ_FORCE_PROBE_DUMP.store(true, Ordering::SeqCst);
     } else if preview_vk != 0 && key == preview_vk {
@@ -76,10 +102,55 @@ unsafe extern "C" fn on_keyboard(
     }
 }
 
+/// Acquire a process-wide named Win32 semaphore (`Local\LeonidaSub_Singleton_<pid>`) so that
+/// if ViceHook or dual ASI loaders load two copies of `LeonidaSub.asi` into the same game process,
+/// the duplicate copy cleanly idles instead of competing for the overlay HWND or log file.
+/// Unlike a mutex, a Win32 semaphore can be released safely from any thread during `DLL_PROCESS_DETACH`.
+fn acquire_process_singleton() -> bool {
+    let pid = unsafe { GetCurrentProcessId() };
+    let name: Vec<u16> = format!("Local\\LeonidaSub_Singleton_{pid}\0")
+        .encode_utf16()
+        .collect();
+    let Ok(sem) = (unsafe { CreateSemaphoreW(None, 1, 1, PCWSTR(name.as_ptr())) }) else {
+        return true;
+    };
+    let wait = unsafe { WaitForSingleObject(sem, 0) };
+    if wait == WAIT_OBJECT_0 {
+        SINGLETON_SEM_RAW.store(sem.0 as usize, Ordering::SeqCst);
+        IS_PRIMARY_INSTANCE.store(true, Ordering::SeqCst);
+        true
+    } else {
+        unsafe {
+            let _ = CloseHandle(sem);
+        }
+        false
+    }
+}
+
+fn release_process_singleton() {
+    IS_PRIMARY_INSTANCE.store(false, Ordering::SeqCst);
+    let raw = SINGLETON_SEM_RAW.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        let sem = HANDLE(raw as *mut _);
+        unsafe {
+            let _ = ReleaseSemaphore(sem, 1, None);
+            let _ = CloseHandle(sem);
+        }
+    }
+}
+
 unsafe extern "C" fn script_main() {
     let Some(vh) = ViceHook::get() else {
         return;
     };
+
+    if !acquire_process_singleton() {
+        vh.log("[LeonidaSub] another copy is already active in this process; idling");
+        while !SHUTDOWN_FLAG.load(Ordering::Relaxed) {
+            vh.script_wait(1000);
+        }
+        return;
+    }
 
     let module = HMODULE(ASI_MODULE_RAW.load(Ordering::SeqCst) as *mut _);
     let asi_dir = resolve_module_dir(module);
@@ -90,6 +161,7 @@ unsafe extern "C" fn script_main() {
     CONFIG_HOTKEY_REQUIRE_ALT.store(current_cfg.hotkeys.require_alt, Ordering::Relaxed);
     CONFIG_HOTKEY_TOGGLE.store(current_cfg.hotkeys.toggle_overlay_vk as usize, Ordering::Relaxed);
     CONFIG_HOTKEY_BILINGUAL.store(current_cfg.hotkeys.cycle_bilingual_vk as usize, Ordering::Relaxed);
+    CONFIG_HOTKEY_RELOAD_CFG.store(current_cfg.hotkeys.reload_config_vk as usize, Ordering::Relaxed);
     CONFIG_HOTKEY_PREVIEW.store(current_cfg.hotkeys.preview_vk as usize, Ordering::Relaxed);
     CONFIG_HOTKEY_PROBE_DUMP.store(current_cfg.hotkeys.probe_dump_vk as usize, Ordering::Relaxed);
 
@@ -128,25 +200,35 @@ unsafe extern "C" fn script_main() {
         let lang = current_cfg.general.language.clone();
         let _ = std::thread::Builder::new()
             .name("leonida-db-loader".to_string())
-            .spawn(move || match SubtitleDatabase::open(&dir, &lang) {
-                Ok(db) => {
-                    if let Some(vh) = ViceHook::get() {
-                        vh.log(&format!(
-                            "[LeonidaSub] DB loaded in {}ms (lang={}, music={}, radio={}, npc={}, police={}/{})",
-                            db.stats.load_ms,
-                            db.stats.active_language,
-                            db.stats.music_tracks,
-                            db.stats.radio_tracks,
-                            db.stats.npc_tracks,
-                            db.stats.police_loaded,
-                            db.stats.police_tracks
-                        ));
-                    }
-                    *db_slot_bg.write() = Some(db);
+            .spawn(move || {
+                if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+                    return;
                 }
-                Err(err) => {
-                    if let Some(vh) = ViceHook::get() {
-                        vh.log(&format!("[LeonidaSub] DB load failed: {err}"));
+                match SubtitleDatabase::open(&dir, &lang) {
+                    Ok(db) => {
+                        if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(vh) = ViceHook::get() {
+                            vh.log(&format!(
+                                "[LeonidaSub] DB loaded in {}ms (lang={}, music={}, radio={}, npc={}, police={}/{})",
+                                db.stats.load_ms,
+                                db.stats.active_language,
+                                db.stats.music_tracks,
+                                db.stats.radio_tracks,
+                                db.stats.npc_tracks,
+                                db.stats.police_loaded,
+                                db.stats.police_tracks
+                            ));
+                        }
+                        *db_slot_bg.write() = Some(db);
+                    }
+                    Err(err) => {
+                        if !SHUTDOWN_FLAG.load(Ordering::Acquire) {
+                            if let Some(vh) = ViceHook::get() {
+                                vh.log(&format!("[LeonidaSub] DB load failed: {err}"));
+                            }
+                        }
                     }
                 }
             });
@@ -157,53 +239,91 @@ unsafe extern "C" fn script_main() {
     let mut cfg_watcher = ConfigWatcher::new(cfg_path);
     let mut last_cfg_poll = Instant::now();
     let mut overlay_attempted = false;
+    let mut hwnd_spawner: Option<(usize, GameThreadHwndSpawner)> = None;
+    let mut next_spawn_retry_at: Option<Instant> = None;
     let mut db_logged = false;
 
     while !SHUTDOWN_FLAG.load(Ordering::Relaxed) {
-        // Lazily initialize thread-free InlineOverlay directly on ViceHook's script thread
+        // Lazily initialize thread-free InlineOverlay: arm non-blocking WH_GETMESSAGE on the game
+        // UI thread and yield across script_wait(0) frames so PeekMessage runs without stalling.
+        // Never fall back to creating a visible top-level HWND on the script thread (prevents AppHangB1).
         if !overlay_attempted {
-            if let Some(hwnd) = find_game_window() {
-                match InlineOverlay::new(
-                    &current_cfg,
-                    OverlayHostOptions {
-                        target_hwnd: hwnd,
-                        force_sdr: false,
-                    },
-                ) {
-                    Ok(overlay) => {
-                        let rep = overlay.init_report().clone();
-                        engine.logger.line(&format!(
-                            "Overlay: InlineDComp OK hwnd=0x{hwnd:X} {}x{} game_ui_thread={} hdr={} os_white={:.1}nits fonts=({}/{})",
-                            rep.width,
-                            rep.height,
-                            overlay.is_hwnd_on_game_thread(),
-                            rep.display_info.is_hdr,
-                            rep.os_sdr_white_nits,
-                            rep.native_font_family,
-                            rep.ui_font_family
-                        ));
-                        vh.log(&format!(
-                            "[LeonidaSub] Inline DirectComposition ready ({}x{}, hdr={})",
-                            rep.width, rep.height, rep.display_info.is_hdr
-                        ));
-                        *ACTIVE_OVERLAY.lock() = Some(overlay);
-                        overlay_attempted = true;
+            let retry_ready = next_spawn_retry_at.map_or(true, |t| Instant::now() >= t);
+            if hwnd_spawner.is_none() && retry_ready {
+                if let Some(hwnd) = find_game_window() {
+                    hwnd_spawner = Some((hwnd, GameThreadHwndSpawner::arm(hwnd)));
+                    next_spawn_retry_at = None;
+                }
+            }
+            if let Some((target_hwnd, ref mut spawner)) = hwnd_spawner {
+                match spawner.poll() {
+                    SpawnerPoll::Pending => {}
+                    SpawnerPoll::Retry => {
+                        hwnd_spawner = None;
+                        next_spawn_retry_at = Some(Instant::now() + Duration::from_millis(500));
                     }
-                    Err(err) => {
-                        engine.logger.line(&format!("Overlay: init failed: {err}"));
-                        overlay_attempted = true;
+                    SpawnerPoll::Ready {
+                        hwnd: pre_hwnd,
+                        on_game_thread,
+                        ..
+                    } => {
+                        hwnd_spawner = None;
+                        match InlineOverlay::from_spawner(
+                            &current_cfg,
+                            OverlayHostOptions {
+                                target_hwnd,
+                                force_sdr: false,
+                            },
+                            pre_hwnd,
+                            on_game_thread,
+                        ) {
+                            Ok(overlay) => {
+                                let rep = overlay.init_report().clone();
+                                OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+                                engine.logger.line(&format!(
+                                    "Overlay: InlineDComp OK hwnd=0x{target_hwnd:X} {}x{} game_ui_thread={} hdr={} os_white={:.1}nits fonts=({}/{})",
+                                    rep.width,
+                                    rep.height,
+                                    overlay.is_hwnd_on_game_thread(),
+                                    rep.display_info.is_hdr,
+                                    rep.os_sdr_white_nits,
+                                    rep.native_font_family,
+                                    rep.ui_font_family
+                                ));
+                                vh.log(&format!(
+                                    "[LeonidaSub] Inline DirectComposition ready ({}x{}, ui_thread={}, hdr={})",
+                                    rep.width,
+                                    rep.height,
+                                    overlay.is_hwnd_on_game_thread(),
+                                    rep.display_info.is_hdr
+                                ));
+                                *ACTIVE_OVERLAY.lock() = Some(overlay);
+                                overlay_attempted = true;
+                            }
+                            Err(err) => {
+                                engine.logger.line(&format!("Overlay: init failed: {err}"));
+                                overlay_attempted = true;
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Hot-reload LeonidaSub.toml roughly once per second
-        if last_cfg_poll.elapsed().as_secs() >= 1 {
+        // Hot-reload LeonidaSub.toml on hotkey or file change (~1 Hz)
+        let force_cfg_reload = REQ_RELOAD_CONFIG.swap(false, Ordering::SeqCst);
+        if force_cfg_reload || last_cfg_poll.elapsed().as_secs() >= 1 {
             last_cfg_poll = Instant::now();
-            if let Some(new_cfg) = cfg_watcher.poll_reload() {
+            let reloaded = if force_cfg_reload {
+                LeonidaConfig::load_or_default(&asi_dir.join("LeonidaSub.toml")).ok()
+            } else {
+                cfg_watcher.poll_reload()
+            };
+            if let Some(new_cfg) = reloaded {
                 CONFIG_HOTKEY_REQUIRE_ALT.store(new_cfg.hotkeys.require_alt, Ordering::Relaxed);
                 CONFIG_HOTKEY_TOGGLE.store(new_cfg.hotkeys.toggle_overlay_vk as usize, Ordering::Relaxed);
                 CONFIG_HOTKEY_BILINGUAL.store(new_cfg.hotkeys.cycle_bilingual_vk as usize, Ordering::Relaxed);
+                CONFIG_HOTKEY_RELOAD_CFG.store(new_cfg.hotkeys.reload_config_vk as usize, Ordering::Relaxed);
                 CONFIG_HOTKEY_PREVIEW.store(new_cfg.hotkeys.preview_vk as usize, Ordering::Relaxed);
                 CONFIG_HOTKEY_PROBE_DUMP.store(new_cfg.hotkeys.probe_dump_vk as usize, Ordering::Relaxed);
                 current_cfg = new_cfg;
@@ -263,7 +383,9 @@ unsafe extern "C" fn script_main() {
 
         if let Some(ref mut overlay) = *ACTIVE_OVERLAY.lock() {
             let t_ov = Instant::now();
-            overlay.tick(&current_snap, &current_cfg);
+            if let Some(err_msg) = overlay.tick(&current_snap, &current_cfg) {
+                engine.logger.line(&format!("[OVERLAY_ERR] {err_msg}"));
+            }
             let ov_us = t_ov.elapsed().as_micros() as u64;
             if ov_us >= 2000 {
                 engine.logger.line(&format!("[PERF_OVERLAY] tick={}us", ov_us));
@@ -276,9 +398,12 @@ unsafe extern "C" fn script_main() {
         vh.script_wait(0);
     }
 
+    OVERLAY_HWND_RAW.store(0, Ordering::Release);
     if let Some(mut overlay) = ACTIVE_OVERLAY.lock().take() {
         overlay.teardown_for_unload();
     }
+    drop(engine);
+    release_process_singleton();
 }
 
 #[no_mangle]
@@ -298,7 +423,10 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, reserved: *mut core
         }
         DLL_PROCESS_DETACH => {
             SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+            OVERLAY_HWND_RAW.store(0, Ordering::Release);
+            cancel_pending_game_thread_hook();
             if !reserved.is_null() {
+                release_process_singleton();
                 return BOOL(1);
             }
             // ViceHook `reloadPlugins()` runs FreeLibrary on the exact same tick thread under OS Loader Lock:
@@ -308,6 +436,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, reserved: *mut core
                     overlay.teardown_from_dll_main();
                 }
             }
+            release_process_singleton();
             if let Some(vh) = ViceHook::get() {
                 vh.keyboard_handler_unregister(on_keyboard);
                 vh.script_unregister(module);

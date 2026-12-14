@@ -6,7 +6,7 @@ use core::mem::{size_of, zeroed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Memory::{
-    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
     PAGE_READWRITE, PAGE_WRITECOPY,
 };
@@ -14,7 +14,6 @@ use windows::Win32::System::Memory::{
 const READABLE_PROTECT_MASK: u32 = PAGE_READONLY.0
     | PAGE_READWRITE.0
     | PAGE_WRITECOPY.0
-    | PAGE_EXECUTE.0
     | PAGE_EXECUTE_READ.0
     | PAGE_EXECUTE_READWRITE.0
     | PAGE_EXECUTE_WRITECOPY.0;
@@ -22,7 +21,7 @@ const READABLE_PROTECT_MASK: u32 = PAGE_READONLY.0
 const MRU_REGION_SLOTS: usize = 16;
 const REGION_CACHE_SLOTS: usize = 256;
 const REGION_CACHE_MASK: usize = REGION_CACHE_SLOTS - 1;
-const REGION_CACHE_TTL: Duration = Duration::from_secs(30);
+const REGION_CACHE_TTL: Duration = Duration::from_secs(4);
 
 struct ReadableRegionCache {
     /// Small MRU array of full VirtualQuery regions (`[base, limit)`).

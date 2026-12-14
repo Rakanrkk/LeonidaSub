@@ -12,7 +12,10 @@ pub mod text;
 
 pub use hdr::{compute_white_scale, resolve_paper_white_nits, srgb_to_linear, DisplayColorInfo};
 pub use host::{OverlayHost, OverlayHostOptions, OverlayInitReport};
-pub use inline::InlineOverlay;
+pub use inline::{
+    cancel_pending_game_thread_hook, emergency_hide_overlay_hwnd, GameThreadHwndSpawner,
+    InlineOverlay, SpawnerPoll,
+};
 pub use overhead::{
     compute_overhead_font_px, solve_overhead_layout, OverheadAnimator, OverheadBoxInput,
     PlacedOverheadBox, ScreenRect,

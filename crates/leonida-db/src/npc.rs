@@ -235,19 +235,30 @@ impl NpcIndex {
             .map(|&i| (i, &self.tracks[i]))
     }
 
-    /// Resolve the exact spoken NPC track from an `audActiveSpeech` / `audSpeechAudioEntity` memory
+    /// Resolve the exact spoken NPC track from an `audActiveSpeech` / `audSpeechSound` memory
     /// window (`u32` words) plus known `context_hash` (`speech+0x94`).
     ///
     /// Priority order (100% 1-to-1 exact before falling back to context):
     /// 1. `(container_hash, stream_id)` -> 35,485 / 35,485 zero-collision exact line match
-    /// 2. `(voice_hash, context_hash, variation)` -> 33,409 / 33,409 exact speaker+variation match
+    /// 2. `(voice_hash, context_hash, exact_variation)` -> only when `exact_variation` is explicitly known
     /// 3. `(voice_hash, context_hash)` -> 19,104 speaker-specific match
     /// 4. `original_name` finalized JOAAT -> exact line match
+    /// 5. Unique-only `context_hash` fallback
     pub fn resolve_exact_from_words(
         &self,
         words: &[u32],
         ctx_hash: u32,
         finalized_ctx: u32,
+    ) -> Option<(&'static str, usize, &NpcTrack)> {
+        self.resolve_exact_from_words_with_var(words, ctx_hash, finalized_ctx, None)
+    }
+
+    pub fn resolve_exact_from_words_with_var(
+        &self,
+        words: &[u32],
+        ctx_hash: u32,
+        finalized_ctx: u32,
+        exact_variation: Option<u16>,
     ) -> Option<(&'static str, usize, &NpcTrack)> {
         let mut containers: [u32; 8] = [0; 8];
         let mut n_containers = 0usize;
@@ -255,18 +266,9 @@ impl NpcIndex {
         let mut n_streams = 0usize;
         let mut voices: [u32; 8] = [0; 8];
         let mut n_voices = 0usize;
-        let mut small_vars: [u16; 16] = [0; 16];
-        let mut n_vars = 0usize;
 
         for &w in words {
-            if w == 0 || w == 0xFFFF_FFFF {
-                continue;
-            }
-            if w <= 32 {
-                if n_vars < small_vars.len() && !small_vars[..n_vars].contains(&(w as u16)) {
-                    small_vars[n_vars] = w as u16;
-                    n_vars += 1;
-                }
+            if w == 0 || w == 0xFFFF_FFFF || w <= 32 {
                 continue;
             }
             if n_containers < containers.len()
@@ -306,10 +308,10 @@ impl NpcIndex {
             }
         }
 
-        // 2. Exact (voice_hash, context_hash, variation)
+        // 2. Exact (voice_hash, context_hash, exact_variation) — never guess from arbitrary small ints
         if ctx_hash != 0 {
-            for &v in &voices[..n_voices] {
-                for &var in &small_vars[..n_vars] {
+            if let Some(var) = exact_variation {
+                for &v in &voices[..n_voices] {
                     if let Some((idx, tr)) = self.get_by_voice_ctx_var(v, ctx_hash, var) {
                         return Some(("voice+ctx+var", idx, tr));
                     }

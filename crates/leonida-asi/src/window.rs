@@ -28,6 +28,7 @@ struct EnumState {
     pid: u32,
     best_hwnd: usize,
     best_area: i64,
+    best_is_sga: bool,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -42,17 +43,20 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    // Skip our own overlay window class
+    // Skip our own overlay window classes and console windows
+    let mut is_sga = false;
     let mut cls = [0u16; 128];
     let cls_len = GetClassNameW(hwnd, &mut cls) as usize;
     if cls_len > 0 {
         let cls_name = String::from_utf16_lossy(&cls[..cls_len]);
         if cls_name == "LeonidaSubDCompOverlay"
             || cls_name == "LeonidaSubInlineOverlay"
+            || cls_name == "ConsoleWindowClass"
             || cls_name.contains("ViceHook")
         {
             return BOOL(1);
         }
+        is_sga = cls_name == "sgaWindowClass";
     }
 
     let mut rect = RECT::default();
@@ -60,9 +64,19 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let w = (rect.right - rect.left) as i64;
         let h = (rect.bottom - rect.top) as i64;
         let area = w.saturating_mul(h);
-        if w >= 320 && h >= 200 && area > state.best_area {
-            state.best_area = area;
-            state.best_hwnd = hwnd.0 as usize;
+        if w >= 320 && h >= 200 {
+            let better = if is_sga && !state.best_is_sga {
+                true
+            } else if is_sga == state.best_is_sga {
+                area > state.best_area
+            } else {
+                false
+            };
+            if better {
+                state.best_area = area;
+                state.best_hwnd = hwnd.0 as usize;
+                state.best_is_sga = is_sga;
+            }
         }
     }
     BOOL(1)
@@ -75,6 +89,7 @@ pub fn find_game_window() -> Option<usize> {
         pid,
         best_hwnd: 0,
         best_area: 0,
+        best_is_sga: false,
     };
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut EnumState) as isize));

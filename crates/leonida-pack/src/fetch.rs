@@ -9,8 +9,16 @@ use flate2::read::DeflateDecoder;
 use leonida_db::SubtitleDatabase;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 const UPSTREAM_BASE: &str =
     "https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7";
@@ -206,28 +214,41 @@ pub fn cmd_fetch(
             let l_fn_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
             let l_ex_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
             let data_start = entry.lfh_offset + 30 + l_fn_len + l_ex_len;
-            let data_end = data_start + entry.comp_size.saturating_sub(1);
 
             let tmp_path = dst_path.with_extension("part");
-            let resp = agent
-                .get(&final_url)
-                .set("Range", &format!("bytes={data_start}-{data_end}"))
-                .call()
-                .with_context(|| format!("range GET failed for {}", target.rel_dst))?;
-            total_downloaded += entry.comp_size;
+            let guard = TempFileGuard(tmp_path.clone());
+            if entry.comp_size == 0 {
+                write_decoded_entry(io::empty(), entry.method, target.is_zstd, &tmp_path)?;
+            } else {
+                let data_end = data_start + entry.comp_size - 1;
+                let resp = agent
+                    .get(&final_url)
+                    .set("Range", &format!("bytes={data_start}-{data_end}"))
+                    .call()
+                    .with_context(|| format!("range GET failed for {}", target.rel_dst))?;
+                if resp.status() != 206 {
+                    bail!(
+                        "range GET for {} expected HTTP 206 Partial Content, got HTTP {}",
+                        target.rel_dst,
+                        resp.status()
+                    );
+                }
+                total_downloaded += entry.comp_size;
 
-            let reader = resp.into_reader();
-            write_decoded_entry(reader, entry.method, target.is_zstd, &tmp_path)?;
+                let reader = resp.into_reader();
+                write_decoded_entry(reader, entry.method, target.is_zstd, &tmp_path)?;
+            }
 
             if target.extract_npc_tracks {
                 println!("  [strip] extracting pure tracks table -> {}", target.rel_dst);
                 extract_npc_fn(&tmp_path, &dst_path)?;
-                let _ = fs::remove_file(&tmp_path);
+                drop(guard);
             } else {
                 if dst_path.exists() {
                     let _ = fs::remove_file(&dst_path);
                 }
                 fs::rename(&tmp_path, &dst_path)?;
+                std::mem::forget(guard);
             }
 
             let out_mb = dst_path.metadata().map(|m| m.len()).unwrap_or(0) as f64 / 1_048_576.0;
@@ -314,6 +335,12 @@ fn http_range_bytes(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Res
         .set("Range", &format!("bytes={start}-{end}"))
         .call()
         .with_context(|| format!("range {start}-{end} failed"))?;
+    if resp.status() != 206 {
+        bail!(
+            "range {start}-{end} expected HTTP 206 Partial Content, got HTTP {}",
+            resp.status()
+        );
+    }
     let expected = (end.saturating_sub(start) + 1) as usize;
     let mut buf = Vec::with_capacity(expected.min(16 * 1024 * 1024));
     resp.into_reader().read_to_end(&mut buf)?;
@@ -325,10 +352,16 @@ fn fetch_central_directory(
     url: &str,
     total_size: u64,
 ) -> Result<Vec<ZipCdEntry>> {
+    if total_size == 0 {
+        bail!("remote archive is empty (0 bytes)");
+    }
     let tail_len = total_size.min(65536);
     let tail_start = total_size - tail_len;
     let tail = http_range_bytes(agent, url, tail_start, total_size - 1)?;
     let (cd_off, cd_size) = locate_central_directory(&tail)?;
+    if cd_size == 0 {
+        bail!("ZIP central directory is empty");
+    }
 
     let cd = if cd_off >= tail_start && (cd_off - tail_start + cd_size) as usize <= tail.len() {
         let s = (cd_off - tail_start) as usize;

@@ -51,8 +51,8 @@ pub struct PlacedOverheadBox {
     pub rect: ScreenRect,
 }
 
-/// Deadzone in normalized screen coordinates (~1.5 px at 1920x1080) to suppress bone micro-jitter.
-const MICRO_JITTER_DEADZONE_SQ: f32 = (1.5 / 1920.0) * (1.5 / 1920.0);
+/// Deadzone in normalized screen coordinates (~0.75 px at 1080p, ~1.5 px at 4K) to suppress bone micro-jitter.
+const MICRO_JITTER_DEADZONE_SQ: f32 = (0.75 / 1920.0) * (0.75 / 1920.0);
 
 #[derive(Debug, Clone)]
 pub struct ResolvedOverhead {

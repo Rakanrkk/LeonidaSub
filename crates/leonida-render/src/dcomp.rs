@@ -7,14 +7,18 @@
 //!     GPU-interpolated 144 Hz layers for minimalist GTA VI native-style NPC 3D overhead captions)
 
 use crate::hdr::{detect_display_color_info, DisplayColorInfo};
-use crate::lyrics::{draw_lyrics_panel, LyricsAnimator};
+use crate::lyrics::{
+    draw_contrast_veil, draw_lyrics_header, select_lyric_lines, solve_lyrics_layout,
+    LyricMeasureInput, LYRICS_ACTIVE_GAP_1080P, LYRICS_FAST_SCROLL_DURATION_SEC,
+    LYRICS_INACTIVE_GAP_1080P, LYRICS_OPACITY_DURATION_SEC, LYRICS_SCROLL_DURATION_SEC,
+};
 use crate::overhead::{
     compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
     OverheadBoxInput,
 };
 use crate::police::draw_police_hud;
 use crate::radio::draw_radio_caption;
-use crate::text::{outline_color, TextAlign, TextEngine};
+use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
 use leonida_core::snapshot::HudSnapshot;
@@ -50,9 +54,217 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 const MAX_OVERHEAD_SLOTS: usize = 4;
-const MAX_OVERHEAD_SURFACE_W: u32 = 960;
-const MAX_OVERHEAD_SURFACE_H: u32 = 220;
+const MAX_OVERHEAD_SURFACE_W: u32 = 1280;
+const MAX_OVERHEAD_SURFACE_H: u32 = 320;
+const MAX_LYRICS_LINE_SLOTS: usize = 9;
+const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
+const MAX_LYRICS_LINE_SURFACE_H: u32 = 640;
 const DXGI_ERROR_WAS_STILL_DRAWING: HRESULT = HRESULT(0x887A000A_u32 as i32);
+
+/// Helper to create a Cubic Ease-Out DComp animation: `f(t) = start + Δ * (1 - (1 - t/T)^3)`.
+unsafe fn create_cubic_ease_out(
+    dcomp: &IDCompositionDevice,
+    start: f32,
+    end: f32,
+    dur_sec: f64,
+) -> Result<windows::Win32::Graphics::DirectComposition::IDCompositionAnimation> {
+    let anim = dcomp.CreateAnimation()?;
+    let d = end - start;
+    let t = dur_sec.max(0.016) as f32;
+    let c1 = 3.0 * d / t;
+    let c2 = -3.0 * d / (t * t);
+    let c3 = d / (t * t * t);
+    anim.AddCubic(0.0, start, c1, c2, c3)?;
+    anim.End(dur_sec.max(0.016), end)?;
+    Ok(anim)
+}
+
+#[inline]
+fn eval_cubic_ease_out(start: f32, end: f32, start_time: Instant, dur_sec: f64, now: Instant) -> f32 {
+    if dur_sec <= 1e-6 {
+        return end;
+    }
+    let u = (now.saturating_duration_since(start_time).as_secs_f64() / dur_sec).clamp(0.0, 1.0) as f32;
+    let inv = 1.0 - u;
+    start + (end - start) * (1.0 - inv * inv * inv)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LyricsLineCacheKey {
+    track_hash: u64,
+    line_index: usize,
+    text_hash: u64,
+    is_active: bool,
+    white_scale_bits: u32,
+    panel_w_px: u32,
+}
+
+struct LyricsLineSlot {
+    visual: IDCompositionVisual,
+    effect_group: IDCompositionEffectGroup,
+    scale_transform: IDCompositionScaleTransform,
+    surface: Option<IDCompositionSurface>,
+    surface_w: u32,
+    surface_h: u32,
+    bound_key: Option<(u64, usize)>,
+    cache_key: Option<LyricsLineCacheKey>,
+    visible: bool,
+    has_state: bool,
+    y_start: f32,
+    y_end: f32,
+    y_time: Instant,
+    y_dur: f64,
+    op_start: f32,
+    op_end: f32,
+    op_time: Instant,
+    op_dur: f64,
+    sc_start: f32,
+    sc_end: f32,
+    sc_time: Instant,
+    sc_dur: f64,
+}
+
+impl LyricsLineSlot {
+    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
+        let visual = unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_line) failed")?;
+        let effect_group =
+            unsafe { dcomp.CreateEffectGroup() }.context("CreateEffectGroup(lyrics_line) failed")?;
+        let scale_transform = unsafe { dcomp.CreateScaleTransform() }
+            .context("CreateScaleTransform(lyrics_line) failed")?;
+        unsafe {
+            effect_group.SetOpacity2(0.0)?;
+            visual.SetEffect(&effect_group)?;
+            visual.SetTransform(&scale_transform)?;
+        }
+        let now = Instant::now();
+        Ok(Self {
+            visual,
+            effect_group,
+            scale_transform,
+            surface: None,
+            surface_w: 0,
+            surface_h: 0,
+            bound_key: None,
+            cache_key: None,
+            visible: false,
+            has_state: false,
+            y_start: 0.0,
+            y_end: 0.0,
+            y_time: now,
+            y_dur: 0.0,
+            op_start: 0.0,
+            op_end: 0.0,
+            op_time: now,
+            op_dur: 0.0,
+            sc_start: 1.0,
+            sc_end: 1.0,
+            sc_time: now,
+            sc_dur: 0.0,
+        })
+    }
+
+    fn hide(&mut self) -> Result<bool> {
+        if !self.visible {
+            return Ok(false);
+        }
+        unsafe {
+            self.effect_group.SetOpacity2(0.0)?;
+            self.visual.SetContent(None)?;
+        }
+        self.visible = false;
+        self.bound_key = None;
+        self.cache_key = None;
+        self.has_state = false;
+        Ok(true)
+    }
+}
+
+struct LyricsVisualTree {
+    root_visual: IDCompositionVisual,
+    root_effect: IDCompositionEffectGroup,
+    chrome_visual: IDCompositionVisual,
+    chrome_surface: Option<IDCompositionSurface>,
+    chrome_w: u32,
+    chrome_h: u32,
+    chrome_cache_hash: u64,
+    viewport_visual: IDCompositionVisual,
+    line_slots: Vec<LyricsLineSlot>,
+    visible: bool,
+    last_state_hash: u64,
+    last_active_index: Option<usize>,
+    last_active_change: Instant,
+}
+
+impl LyricsVisualTree {
+    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
+        let root_visual =
+            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_root) failed")?;
+        let root_effect = unsafe { dcomp.CreateEffectGroup() }
+            .context("CreateEffectGroup(lyrics_root) failed")?;
+        let chrome_visual =
+            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_chrome) failed")?;
+        let viewport_visual =
+            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_viewport) failed")?;
+
+        let mut line_slots = Vec::with_capacity(MAX_LYRICS_LINE_SLOTS);
+        for _ in 0..MAX_LYRICS_LINE_SLOTS {
+            line_slots.push(LyricsLineSlot::new(dcomp)?);
+        }
+
+        unsafe {
+            root_effect.SetOpacity2(0.0)?;
+            root_visual.SetEffect(&root_effect)?;
+            root_visual.AddVisual(&chrome_visual, false, None)?;
+            root_visual.AddVisual(&viewport_visual, true, Some(&chrome_visual))?;
+            for slot in &line_slots {
+                viewport_visual.AddVisual(&slot.visual, false, None)?;
+            }
+        }
+
+        Ok(Self {
+            root_visual,
+            root_effect,
+            chrome_visual,
+            chrome_surface: None,
+            chrome_w: 0,
+            chrome_h: 0,
+            chrome_cache_hash: 0,
+            viewport_visual,
+            line_slots,
+            visible: false,
+            last_state_hash: u64::MAX,
+            last_active_index: None,
+            last_active_change: Instant::now() - std::time::Duration::from_secs(5),
+        })
+    }
+
+    fn invalidate(&mut self) {
+        self.chrome_cache_hash = 0;
+        self.last_state_hash = u64::MAX;
+        for slot in &mut self.line_slots {
+            slot.cache_key = None;
+            slot.has_state = false;
+        }
+    }
+
+    fn hide_all(&mut self) -> Result<bool> {
+        if !self.visible {
+            return Ok(false);
+        }
+        unsafe {
+            self.root_effect.SetOpacity2(0.0)?;
+            self.chrome_visual.SetContent(None)?;
+        }
+        for slot in &mut self.line_slots {
+            let _ = slot.hide();
+        }
+        self.visible = false;
+        self.chrome_cache_hash = 0;
+        self.last_state_hash = u64::MAX;
+        self.last_active_index = None;
+        Ok(true)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverheadCacheKey {
@@ -180,10 +392,10 @@ pub struct DCompRenderer {
     dcomp_target: IDCompositionTarget,
     root_visual: IDCompositionVisual,
     _hud_visual: IDCompositionVisual,
+    lyrics_tree: LyricsVisualTree,
     overhead_slots: [OverheadVisualSlot; MAX_OVERHEAD_SLOTS],
     visual_attached: bool,
     text_engine: TextEngine,
-    lyrics_anim: LyricsAnimator,
     overhead_anim: OverheadAnimator,
     display_info: DisplayColorInfo,
     os_sdr_white_nits: f32,
@@ -288,6 +500,8 @@ impl DCompRenderer {
         let hud_visual = unsafe { dcomp_device.CreateVisual() }
             .context("CreateVisual(hud) failed")?;
 
+        let lyrics_tree = LyricsVisualTree::new(&dcomp_device)?;
+
         let overhead_slots = [
             OverheadVisualSlot::new(&dcomp_device)?,
             OverheadVisualSlot::new(&dcomp_device)?,
@@ -298,8 +512,9 @@ impl DCompRenderer {
         unsafe {
             hud_visual.SetContent(&swapchain)?;
             root_visual.AddVisual(&hud_visual, false, None)?;
+            root_visual.AddVisual(&lyrics_tree.root_visual, true, Some(&hud_visual))?;
             for slot in &overhead_slots {
-                root_visual.AddVisual(&slot.visual, true, Some(&hud_visual))?;
+                root_visual.AddVisual(&slot.visual, true, Some(&lyrics_tree.root_visual))?;
             }
             dcomp_target.SetRoot(&root_visual)?;
             dcomp_device.Commit()?;
@@ -324,10 +539,10 @@ impl DCompRenderer {
             dcomp_target,
             root_visual,
             _hud_visual: hud_visual,
+            lyrics_tree,
             overhead_slots,
             visual_attached: true,
             text_engine,
-            lyrics_anim: LyricsAnimator::default(),
             overhead_anim: OverheadAnimator::default(),
             display_info,
             os_sdr_white_nits,
@@ -398,6 +613,12 @@ impl DCompRenderer {
 
         self.width = width;
         self.height = height;
+        self.lyrics_tree.invalidate();
+        for slot in &mut self.overhead_slots {
+            slot.cache_key = None;
+            slot.has_pos = false;
+            slot.has_scale = false;
+        }
         self.bind_target_bitmap()?;
         unsafe {
             self.dcomp_device.Commit()?;
@@ -412,13 +633,18 @@ impl DCompRenderer {
             .with_white_mode(cfg.render.hdr_white_level, self.os_sdr_white_nits);
     }
 
-    /// Re-query display HDR status when window moves across monitors.
+    /// Re-query display HDR status when window moves across monitors or HDR is toggled.
     pub fn refresh_display_info(&mut self, rect: RECT, cfg: &LeonidaConfig) {
+        let use_mpo_bgra8 = self.force_sdr
+            || matches!(
+                cfg.render.hdr_white_level,
+                leonida_core::config::HdrWhiteLevelMode::Auto
+            );
         let (info, os_nits) = detect_display_color_info(
             &self.dxgi_factory,
             rect,
             cfg.render.hdr_white_level,
-            self.force_sdr,
+            use_mpo_bgra8,
         );
         self.os_sdr_white_nits = os_nits;
         if info.is_hdr == self.display_info.is_hdr {
@@ -449,25 +675,43 @@ impl DCompRenderer {
     }
 
     /// Returns true if the main HUD swapchain has an active ongoing animation
-    /// (lyrics scroll/equalizer or police visual-lost rail pulse).
+    /// (police visual-lost rail pulse; lyrics scroll runs on its own 120/144Hz DComp subtree).
     pub fn has_active_hud_animations(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
         if !snapshot.visible || cfg.render.opacity <= 0.01 {
             return false;
         }
-        let lyrics_active = self.lyrics_anim.is_animating(&snapshot.lyrics, &cfg.music);
-        let police_pulse = snapshot.police.visible
+        snapshot.police.visible
             && cfg.police.show_status_card
             && snapshot.police.card_alpha > 0.01
-            && snapshot.police.visual_state == leonida_core::snapshot::PoliceVisualState::VisualLost;
-        lyrics_active || police_pulse
+            && snapshot.police.visual_state == leonida_core::snapshot::PoliceVisualState::VisualLost
+    }
+
+    /// Explicitly hide and clear all lyrics visuals (e.g. on Alt-Tab/unfocus or radio off).
+    pub fn clear_lyrics(&mut self) {
+        if let Ok(true) = self.lyrics_tree.hide_all() {
+            unsafe {
+                let _ = self.dcomp_device.Commit();
+            }
+        }
+    }
+
+    /// Returns true if the independent DComp lyrics subtree should be visible or needs hiding.
+    pub fn has_active_lyrics(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        if !snapshot.visible || cfg.music.display == ChannelDisplayMode::Off || cfg.render.opacity <= 0.01 {
+            return self.lyrics_tree.visible;
+        }
+        (snapshot.lyrics.visible && snapshot.lyrics.alpha > 0.01) || self.lyrics_tree.visible
     }
 
     /// Returns true if any overhead NPC caption is active or currently fading out.
     pub fn has_active_overhead(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        if !snapshot.visible {
+            return false;
+        }
         if cfg.npc.display == ChannelDisplayMode::Off || cfg.render.opacity <= 0.01 {
             return self.overhead_slots.iter().any(|s| s.visible);
         }
-        (snapshot.visible && !snapshot.overhead_captions.is_empty())
+        !snapshot.overhead_captions.is_empty()
             || self.overhead_anim.has_any()
             || self.overhead_slots.iter().any(|s| s.visible)
     }
@@ -737,11 +981,19 @@ impl DCompRenderer {
                             | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                         colorContext: std::mem::ManuallyDrop::new(None),
                     };
-                    let surf_bitmap = unsafe {
+                    let surf_bitmap = match unsafe {
                         self.d2d_ctx
                             .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))
-                    }
-                    .context("CreateBitmapFromDxgiSurface(overhead) failed")?;
+                    } {
+                        Ok(bmp) => bmp,
+                        Err(e) => {
+                            drop(dxgi_surface);
+                            unsafe {
+                                let _ = surface.EndDraw();
+                            }
+                            return Err(e).context("CreateBitmapFromDxgiSurface(overhead) failed");
+                        }
+                    };
 
                     let outline_r = (item.font_px * 0.065).clamp(1.2, 2.4);
                     let shadow_y = (item.font_px * 0.08).clamp(1.2, 2.8);
@@ -789,13 +1041,20 @@ impl DCompRenderer {
 
                     unsafe {
                         let _ = self.d2d_ctx.EndDraw(None, None);
-                        let _ = surface.EndDraw();
                         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                         if let Some(ref main_bmp) = self.target_bitmap {
                             self.d2d_ctx.SetTarget(main_bmp);
                         } else {
                             self.d2d_ctx.SetTarget(None);
                         }
+                    }
+                    // Release all D2D/DXGI references to the composition surface before EndDraw()
+                    drop(surf_bitmap);
+                    drop(dxgi_surface);
+                    unsafe {
+                        surface
+                            .EndDraw()
+                            .context("IDCompositionSurface::EndDraw failed")?;
                     }
                     let _ = (item.primary_str, item.secondary_str);
                 }
@@ -844,12 +1103,15 @@ impl DCompRenderer {
                 slot.scale_dur_sec = 0.0;
             } else {
                 let vs = scale_delta / (interp_sec as f32);
-                let anim_s = unsafe { self.dcomp_device.CreateAnimation() }?;
+                let anim_sx = unsafe { self.dcomp_device.CreateAnimation() }?;
+                let anim_sy = unsafe { self.dcomp_device.CreateAnimation() }?;
                 unsafe {
-                    anim_s.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
-                    anim_s.End(interp_sec, item.target_scale)?;
-                    slot.scale_transform.SetScaleX(&anim_s)?;
-                    slot.scale_transform.SetScaleY(&anim_s)?;
+                    anim_sx.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
+                    anim_sx.End(interp_sec, item.target_scale)?;
+                    anim_sy.AddCubic(0.0, disp_scale, vs, 0.0, 0.0)?;
+                    anim_sy.End(interp_sec, item.target_scale)?;
+                    slot.scale_transform.SetScaleX(&anim_sx)?;
+                    slot.scale_transform.SetScaleY(&anim_sy)?;
                 }
                 slot.scale_start = disp_scale;
                 slot.scale_end = item.target_scale;
@@ -924,18 +1186,669 @@ impl DCompRenderer {
         Ok(any_changed)
     }
 
-    /// Render only the main HUD swapchain (lyrics, radio caption, police HUD, probe status).
-    /// Returns `Ok(false)` if `DXGI_ERROR_WAS_STILL_DRAWING` occurs so the caller retries next tick
-    /// instead of marking stale HUD content as clean.
+    /// Update only the independent 120/144/240 Hz GPU-scrolled lyrics visual subtree
+    /// without touching or presenting the 4K main HUD swapchain.
+    /// Zero CPU/GPU work when lyrics state has not changed.
+    pub fn update_lyrics_only(
+        &mut self,
+        snapshot: &HudSnapshot,
+        cfg: &LeonidaConfig,
+    ) -> Result<bool> {
+        self.sync_config(cfg);
+        let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
+        let panel_alpha = (snapshot.lyrics.alpha * global_opacity).clamp(0.0, 1.0);
+        let active_visible = snapshot.visible
+            && snapshot.lyrics.visible
+            && cfg.music.display != ChannelDisplayMode::Off
+            && panel_alpha > 0.01;
+
+        if !active_visible {
+            if self.lyrics_tree.hide_all()? {
+                unsafe {
+                    self.dcomp_device.Commit()?;
+                }
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
+        let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+        let active_idx = snapshot.lyrics.active_index.unwrap_or(0);
+        let max_half = (cfg.music.max_visible_lines / 2).clamp(2, 4);
+
+        let mut state_hasher = DefaultHasher::new();
+        snapshot.lyrics.track_title.hash(&mut state_hasher);
+        snapshot.lyrics.artist.hash(&mut state_hasher);
+        snapshot.lyrics.active_index.hash(&mut state_hasher);
+        snapshot.lyrics.lines.len().hash(&mut state_hasher);
+        for line in &snapshot.lyrics.lines {
+            if line.index.abs_diff(active_idx) <= max_half {
+                line.index.hash(&mut state_hasher);
+                line.source.hash(&mut state_hasher);
+                line.translated.hash(&mut state_hasher);
+            }
+        }
+        (cfg.music.display as u8).hash(&mut state_hasher);
+        cfg.music.show_header_card.hash(&mut state_hasher);
+        ui_scale.to_bits().hash(&mut state_hasher);
+        panel_alpha.to_bits().hash(&mut state_hasher);
+        self.display_info.white_scale.to_bits().hash(&mut state_hasher);
+        self.width.hash(&mut state_hasher);
+        self.height.hash(&mut state_hasher);
+        let state_hash = state_hasher.finish();
+
+        if self.lyrics_tree.visible && state_hash == self.lyrics_tree.last_state_hash {
+            return Ok(false);
+        }
+
+        let now = Instant::now();
+        let active_changed = self.lyrics_tree.last_active_index != snapshot.lyrics.active_index;
+        let (scroll_dur, op_dur) = if active_changed {
+            let since_prev = now
+                .saturating_duration_since(self.lyrics_tree.last_active_change)
+                .as_secs_f64();
+            self.lyrics_tree.last_active_change = now;
+            self.lyrics_tree.last_active_index = snapshot.lyrics.active_index;
+            if since_prev < 0.9 {
+                (LYRICS_FAST_SCROLL_DURATION_SEC, 0.24)
+            } else {
+                (LYRICS_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC)
+            }
+        } else {
+            (LYRICS_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC)
+        };
+
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let hud_scale = (w / 1920.0).min(h / 1080.0) * ui_scale;
+        let pad_x = (8.0 * hud_scale).ceil();
+        let pad_y = (6.0 * hud_scale).ceil();
+        let max_panel_w = (MAX_LYRICS_LINE_SURFACE_W as f32 - pad_x * 2.0).max(280.0);
+        let panel_w = (cfg.music.width_px.max(280.0) * hud_scale).min(max_panel_w);
+        let right_margin = cfg.music.right_margin_px * hud_scale;
+        let panel_x = (w - right_margin - panel_w).max(16.0 * hud_scale);
+        let lyrics_y = h * 0.32;
+        let lyrics_h = (h * 0.34).max(260.0 * hud_scale);
+
+        // 1. Update chrome surface (soft right-anchored veil + song title/artist/divider) only when track/size changes
+        let mut chrome_hasher = DefaultHasher::new();
+        snapshot.lyrics.track_title.hash(&mut chrome_hasher);
+        snapshot.lyrics.artist.hash(&mut chrome_hasher);
+        cfg.music.show_header_card.hash(&mut chrome_hasher);
+        ui_scale.to_bits().hash(&mut chrome_hasher);
+        self.display_info.white_scale.to_bits().hash(&mut chrome_hasher);
+        self.width.hash(&mut chrome_hasher);
+        self.height.hash(&mut chrome_hasher);
+        let chrome_hash = chrome_hasher.finish();
+
+        let veil_left = (panel_x - 36.0 * hud_scale).max(0.0);
+        let veil_top = (lyrics_y - 104.0 * hud_scale).max(0.0);
+        let veil_bottom = (lyrics_y + lyrics_h + 24.0 * hud_scale).min(h);
+        let chrome_w = ((w - veil_left).ceil() as u32).clamp(64, 2048);
+        let chrome_h = ((veil_bottom - veil_top).ceil() as u32).clamp(64, 2048);
+
+        if self.lyrics_tree.chrome_cache_hash != chrome_hash
+            || self.lyrics_tree.chrome_surface.is_none()
+            || self.lyrics_tree.chrome_w != chrome_w
+            || self.lyrics_tree.chrome_h != chrome_h
+        {
+            let surface = unsafe {
+                self.dcomp_device.CreateSurface(
+                    chrome_w,
+                    chrome_h,
+                    self.display_info.swapchain_format,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                )
+            }
+            .context("DComposition::CreateSurface(lyrics_chrome) failed")?;
+
+            let mut offset_pt = POINT::default();
+            let dxgi_surface: IDXGISurface = unsafe { surface.BeginDraw(None, &mut offset_pt) }
+                .context("IDCompositionSurface::BeginDraw(lyrics_chrome) failed")?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: self.display_info.swapchain_format,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let surf_bitmap = match unsafe {
+                self.d2d_ctx
+                    .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))
+            } {
+                Ok(bmp) => bmp,
+                Err(e) => {
+                    drop(dxgi_surface);
+                    unsafe {
+                        let _ = surface.EndDraw();
+                    }
+                    return Err(e).context("CreateBitmapFromDxgiSurface(lyrics_chrome) failed");
+                }
+            };
+
+            unsafe {
+                self.d2d_ctx.SetTarget(&surf_bitmap);
+                self.d2d_ctx.SetTransform(&Matrix3x2::translation(
+                    offset_pt.x as f32,
+                    offset_pt.y as f32,
+                ));
+                self.d2d_ctx.BeginDraw();
+                self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                }));
+            }
+
+            let _ = draw_contrast_veil(
+                &self.d2d_ctx,
+                &self.display_info,
+                D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: chrome_w as f32,
+                    bottom: chrome_h as f32,
+                },
+                1.0,
+            );
+            if cfg.music.show_header_card
+                && (!snapshot.lyrics.track_title.is_empty() || !snapshot.lyrics.artist.is_empty())
+            {
+                let local_panel_x = panel_x - veil_left;
+                let local_header_bottom = (lyrics_y - veil_top) - 10.0 * hud_scale;
+                let _ = draw_lyrics_header(
+                    &self.d2d_ctx,
+                    &self.text_engine,
+                    &self.display_info,
+                    &snapshot.lyrics.track_title,
+                    &snapshot.lyrics.artist,
+                    local_panel_x,
+                    local_header_bottom,
+                    panel_w,
+                    hud_scale,
+                    1.0,
+                );
+            }
+
+            unsafe {
+                let _ = self.d2d_ctx.EndDraw(None, None);
+                self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                if let Some(ref main_bmp) = self.target_bitmap {
+                    self.d2d_ctx.SetTarget(main_bmp);
+                } else {
+                    self.d2d_ctx.SetTarget(None);
+                }
+            }
+            drop(surf_bitmap);
+            drop(dxgi_surface);
+            unsafe {
+                surface
+                    .EndDraw()
+                    .context("IDCompositionSurface::EndDraw(lyrics_chrome) failed")?;
+                self.lyrics_tree.chrome_visual.SetContent(&surface)?;
+                self.lyrics_tree.chrome_visual.SetOffsetX2(veil_left)?;
+                self.lyrics_tree.chrome_visual.SetOffsetY2(veil_top)?;
+            }
+            self.lyrics_tree.chrome_surface = Some(surface);
+            self.lyrics_tree.chrome_w = chrome_w;
+            self.lyrics_tree.chrome_h = chrome_h;
+            self.lyrics_tree.chrome_cache_hash = chrome_hash;
+        }
+
+        // 2. Position and hardware-clip the lyrics viewport visual
+        unsafe {
+            self.lyrics_tree
+                .viewport_visual
+                .SetOffsetX2(panel_x - pad_x)?;
+            self.lyrics_tree.viewport_visual.SetOffsetY2(lyrics_y)?;
+            self.lyrics_tree.viewport_visual.SetClip2(&D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: panel_w + pad_x * 2.0,
+                bottom: lyrics_h,
+            })?;
+            self.lyrics_tree.root_effect.SetOpacity2(panel_alpha)?;
+        }
+
+        // 3. Measure visible window lines at real draw fonts and solve zero-overlap cumulative layout
+        let main_font_px = 30.0 * hud_scale;
+        let english_font_px = 25.0 * hud_scale;
+        let secondary_font_px = 20.0 * hud_scale;
+        let intra_gap = 6.0 * hud_scale;
+        let text_w = (panel_w - 8.0 * hud_scale).clamp(120.0, max_panel_w);
+
+        let mut track_hasher = DefaultHasher::new();
+        snapshot.lyrics.track_title.hash(&mut track_hasher);
+        snapshot.lyrics.artist.hash(&mut track_hasher);
+        let track_hash = track_hasher.finish();
+
+        struct PreparedLyric<'a> {
+            index: usize,
+            is_active: bool,
+            primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+            primary_h: f32,
+            secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+            total_h: f32,
+            cache_key: LyricsLineCacheKey,
+            _p: &'a str,
+        }
+
+        let mut prepared: Vec<PreparedLyric<'_>> = Vec::with_capacity(MAX_LYRICS_LINE_SLOTS);
+        let mut measure_inputs: Vec<LyricMeasureInput> = Vec::with_capacity(MAX_LYRICS_LINE_SLOTS);
+
+        for line in &snapshot.lyrics.lines {
+            if line.index.abs_diff(active_idx) > max_half {
+                continue;
+            }
+            if prepared.len() >= MAX_LYRICS_LINE_SLOTS {
+                break;
+            }
+            let is_active = line.index == active_idx;
+            let (primary_str, secondary_str) =
+                select_lyric_lines(&line.source, &line.translated, cfg.music.display, is_active);
+            if primary_str.is_empty() {
+                continue;
+            }
+
+            let p_px = if has_cjk(primary_str) {
+                main_font_px
+            } else {
+                english_font_px
+            };
+            let p_fam = if has_cjk(primary_str) {
+                self.text_engine.ui_family()
+            } else {
+                self.text_engine.english_family()
+            };
+            let p_fmt = self.text_engine.create_format(
+                p_fam,
+                p_px,
+                if is_active {
+                    TextEngine::weight_medium()
+                } else {
+                    TextEngine::weight_normal()
+                },
+                false,
+                TextAlign::Right,
+                true,
+                false,
+            )?;
+            let p_layout = self
+                .text_engine
+                .create_layout(primary_str, &p_fmt, text_w, p_px * 8.0)?;
+            let (_, ph) = TextEngine::measure_layout(&p_layout);
+
+            let (sec_layout, sh) = if let Some(sec) = secondary_str {
+                let s_fam = if has_cjk(sec) {
+                    self.text_engine.ui_family()
+                } else {
+                    self.text_engine.english_family()
+                };
+                let s_fmt = self.text_engine.create_format(
+                    s_fam,
+                    secondary_font_px,
+                    TextEngine::weight_normal(),
+                    !has_cjk(sec),
+                    TextAlign::Right,
+                    true,
+                    false,
+                )?;
+                let sl = self
+                    .text_engine
+                    .create_layout(sec, &s_fmt, text_w, secondary_font_px * 8.0)?;
+                let (_, sh_raw) = TextEngine::measure_layout(&sl);
+                (Some(sl), sh_raw)
+            } else {
+                (None, 0.0)
+            };
+
+            let total_h = ph + if sec_layout.is_some() { intra_gap + sh } else { 0.0 };
+
+            let mut th = DefaultHasher::new();
+            primary_str.hash(&mut th);
+            secondary_str.hash(&mut th);
+            let cache_key = LyricsLineCacheKey {
+                track_hash,
+                line_index: line.index,
+                text_hash: th.finish(),
+                is_active,
+                white_scale_bits: self.display_info.white_scale.to_bits(),
+                panel_w_px: panel_w.round() as u32,
+            };
+
+            measure_inputs.push(LyricMeasureInput {
+                index: line.index,
+                height: total_h,
+            });
+            prepared.push(PreparedLyric {
+                index: line.index,
+                is_active,
+                primary_layout: p_layout,
+                primary_h: ph,
+                secondary_layout: sec_layout,
+                total_h,
+                cache_key,
+                _p: primary_str,
+            });
+        }
+
+        let placed = solve_lyrics_layout(
+            &measure_inputs,
+            active_idx,
+            lyrics_h,
+            LYRICS_ACTIVE_GAP_1080P * hud_scale,
+            LYRICS_INACTIVE_GAP_1080P * hud_scale,
+        );
+
+        // 4. Bind slots stably by (track_hash, line.index)
+        let mut slot_assignment: [Option<usize>; MAX_LYRICS_LINE_SLOTS] =
+            [None; MAX_LYRICS_LINE_SLOTS];
+        let mut assigned = vec![false; placed.len()];
+        for (p_idx, p) in placed.iter().enumerate() {
+            let key = (track_hash, p.index);
+            if let Some(s_idx) = self
+                .lyrics_tree
+                .line_slots
+                .iter()
+                .position(|s| s.bound_key == Some(key))
+            {
+                if slot_assignment[s_idx].is_none() {
+                    slot_assignment[s_idx] = Some(p_idx);
+                    assigned[p_idx] = true;
+                }
+            }
+        }
+        for (p_idx, was_assigned) in assigned.iter().enumerate() {
+            if *was_assigned {
+                continue;
+            }
+            if let Some(s_idx) = slot_assignment.iter().position(|a| a.is_none()) {
+                slot_assignment[s_idx] = Some(p_idx);
+            }
+        }
+
+        // 5. Redraw only changed line surfaces & trigger 120/144/240 Hz Cubic Ease-Out animations
+        for (slot_idx, slot) in self.lyrics_tree.line_slots.iter_mut().enumerate() {
+            let Some(p_idx) = slot_assignment[slot_idx] else {
+                let _ = slot.hide();
+                continue;
+            };
+            let p_line = &placed[p_idx];
+            let Some(item) = prepared.iter().find(|it| it.index == p_line.index) else {
+                let _ = slot.hide();
+                continue;
+            };
+
+            let req_w = (((panel_w + pad_x * 2.0).ceil() as u32 + 63) & !63)
+                .clamp(64, MAX_LYRICS_LINE_SURFACE_W);
+            let req_h = (((item.total_h + pad_y * 2.0).ceil() as u32 + 31) & !31)
+                .clamp(32, MAX_LYRICS_LINE_SURFACE_H);
+
+            let needs_redraw = slot.cache_key != Some(item.cache_key)
+                || slot.surface.is_none()
+                || slot.surface_w < req_w
+                || slot.surface_h < req_h;
+
+            if needs_redraw {
+                let need_new_surf =
+                    slot.surface.is_none() || slot.surface_w < req_w || slot.surface_h < req_h;
+                if need_new_surf {
+                    let alloc_w = req_w.max(slot.surface_w).min(MAX_LYRICS_LINE_SURFACE_W);
+                    let alloc_h = req_h.max(slot.surface_h).min(MAX_LYRICS_LINE_SURFACE_H);
+                    let surface = unsafe {
+                        self.dcomp_device.CreateSurface(
+                            alloc_w,
+                            alloc_h,
+                            self.display_info.swapchain_format,
+                            DXGI_ALPHA_MODE_PREMULTIPLIED,
+                        )
+                    }
+                    .context("DComposition::CreateSurface(lyrics_line) failed")?;
+                    unsafe {
+                        slot.visual.SetContent(&surface)?;
+                    }
+                    slot.surface = Some(surface);
+                    slot.surface_w = alloc_w;
+                    slot.surface_h = alloc_h;
+                } else if !slot.visible {
+                    if let Some(ref surface) = slot.surface {
+                        unsafe {
+                            slot.visual.SetContent(surface)?;
+                        }
+                    }
+                }
+
+                if let Some(ref surface) = slot.surface {
+                    let mut offset_pt = POINT::default();
+                    let dxgi_surface: IDXGISurface =
+                        unsafe { surface.BeginDraw(None, &mut offset_pt) }
+                            .context("IDCompositionSurface::BeginDraw(lyrics_line) failed")?;
+                    let props = D2D1_BITMAP_PROPERTIES1 {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: self.display_info.swapchain_format,
+                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET
+                            | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                        colorContext: std::mem::ManuallyDrop::new(None),
+                    };
+                    let surf_bitmap = match unsafe {
+                        self.d2d_ctx
+                            .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))
+                    } {
+                        Ok(bmp) => bmp,
+                        Err(e) => {
+                            drop(dxgi_surface);
+                            unsafe {
+                                let _ = surface.EndDraw();
+                            }
+                            return Err(e)
+                                .context("CreateBitmapFromDxgiSurface(lyrics_line) failed");
+                        }
+                    };
+
+                    // Right-align text inside the surface so scale pivot stays anchored on right edge
+                    let draw_x = (slot.surface_w as f32 - pad_x - text_w).max(0.0);
+                    let draw_y = pad_y;
+                    let fg_hex = if item.is_active { 0xFAFAFA } else { 0xE5E5E5 };
+
+                    unsafe {
+                        self.d2d_ctx.SetTarget(&surf_bitmap);
+                        self.d2d_ctx.SetTransform(&Matrix3x2::translation(
+                            offset_pt.x as f32,
+                            offset_pt.y as f32,
+                        ));
+                        self.d2d_ctx.BeginDraw();
+                        self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }));
+                    }
+
+                    let _ = self.text_engine.draw_outlined_layout(
+                        &self.d2d_ctx,
+                        &item.primary_layout,
+                        draw_x,
+                        draw_y,
+                        self.display_info.hex(fg_hex, 1.0),
+                        outline_color(&self.display_info, 0.88),
+                        if item.is_active { 1.4 * hud_scale } else { 1.1 * hud_scale },
+                        if item.is_active { 1.2 * hud_scale } else { 0.0 },
+                    );
+                    if let Some(ref sl) = item.secondary_layout {
+                        let _ = self.text_engine.draw_outlined_layout(
+                            &self.d2d_ctx,
+                            sl,
+                            draw_x,
+                            draw_y + item.primary_h + intra_gap,
+                            self.display_info.hex(0xE5E5E5, 0.90),
+                            outline_color(&self.display_info, 0.80),
+                            1.1 * hud_scale,
+                            0.0,
+                        );
+                    }
+
+                    unsafe {
+                        let _ = self.d2d_ctx.EndDraw(None, None);
+                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                        if let Some(ref main_bmp) = self.target_bitmap {
+                            self.d2d_ctx.SetTarget(main_bmp);
+                        } else {
+                            self.d2d_ctx.SetTarget(None);
+                        }
+                    }
+                    drop(surf_bitmap);
+                    drop(dxgi_surface);
+                    unsafe {
+                        surface
+                            .EndDraw()
+                            .context("IDCompositionSurface::EndDraw(lyrics_line) failed")?;
+                    }
+                }
+                slot.cache_key = Some(item.cache_key);
+            } else if !slot.visible {
+                if let Some(ref surface) = slot.surface {
+                    unsafe {
+                        slot.visual.SetContent(surface)?;
+                    }
+                }
+            }
+
+            let target_x = (panel_w + pad_x * 2.0) - slot.surface_w as f32;
+            let target_y = p_line.top - pad_y;
+            let pivot_x = slot.surface_w as f32 - pad_x;
+            let pivot_y = pad_y + item.total_h * 0.5;
+            let is_new = !slot.has_state || slot.bound_key != Some((track_hash, p_line.index));
+
+            unsafe {
+                slot.visual.SetOffsetX2(target_x)?;
+                slot.scale_transform.SetCenterX2(pivot_x)?;
+                slot.scale_transform.SetCenterY2(pivot_y)?;
+            }
+
+            if is_new {
+                let fade_dur = 0.18;
+                let anim_fade = unsafe {
+                    create_cubic_ease_out(&self.dcomp_device, 0.0, p_line.target_opacity, fade_dur)
+                }?;
+                unsafe {
+                    slot.visual.SetOffsetY2(target_y)?;
+                    slot.effect_group.SetOpacity(&anim_fade)?;
+                    slot.scale_transform.SetScaleX2(p_line.target_scale)?;
+                    slot.scale_transform.SetScaleY2(p_line.target_scale)?;
+                }
+                slot.y_start = target_y;
+                slot.y_end = target_y;
+                slot.y_time = now;
+                slot.y_dur = 0.0;
+                slot.op_start = 0.0;
+                slot.op_end = p_line.target_opacity;
+                slot.op_time = now;
+                slot.op_dur = fade_dur;
+                slot.sc_start = p_line.target_scale;
+                slot.sc_end = p_line.target_scale;
+                slot.sc_time = now;
+                slot.sc_dur = 0.0;
+                slot.has_state = true;
+            } else {
+                let cur_y = eval_cubic_ease_out(slot.y_start, slot.y_end, slot.y_time, slot.y_dur, now);
+                let cur_op = eval_cubic_ease_out(slot.op_start, slot.op_end, slot.op_time, slot.op_dur, now);
+                let cur_sc = eval_cubic_ease_out(slot.sc_start, slot.sc_end, slot.sc_time, slot.sc_dur, now);
+
+                if (target_y - cur_y).abs() > 0.5 {
+                    let anim_y = unsafe {
+                        create_cubic_ease_out(&self.dcomp_device, cur_y, target_y, scroll_dur)
+                    }?;
+                    unsafe {
+                        slot.visual.SetOffsetY(&anim_y)?;
+                    }
+                    slot.y_start = cur_y;
+                    slot.y_end = target_y;
+                    slot.y_time = now;
+                    slot.y_dur = scroll_dur;
+                }
+
+                if (p_line.target_opacity - cur_op).abs() > 0.01 {
+                    let anim_op = unsafe {
+                        create_cubic_ease_out(
+                            &self.dcomp_device,
+                            cur_op,
+                            p_line.target_opacity,
+                            op_dur,
+                        )
+                    }?;
+                    unsafe {
+                        slot.effect_group.SetOpacity(&anim_op)?;
+                    }
+                    slot.op_start = cur_op;
+                    slot.op_end = p_line.target_opacity;
+                    slot.op_time = now;
+                    slot.op_dur = op_dur;
+                }
+
+                if (p_line.target_scale - cur_sc).abs() > 0.005 {
+                    let anim_sx = unsafe {
+                        create_cubic_ease_out(
+                            &self.dcomp_device,
+                            cur_sc,
+                            p_line.target_scale,
+                            op_dur,
+                        )
+                    }?;
+                    let anim_sy = unsafe {
+                        create_cubic_ease_out(
+                            &self.dcomp_device,
+                            cur_sc,
+                            p_line.target_scale,
+                            op_dur,
+                        )
+                    }?;
+                    unsafe {
+                        slot.scale_transform.SetScaleX(&anim_sx)?;
+                        slot.scale_transform.SetScaleY(&anim_sy)?;
+                    }
+                    slot.sc_start = cur_sc;
+                    slot.sc_end = p_line.target_scale;
+                    slot.sc_time = now;
+                    slot.sc_dur = op_dur;
+                }
+            }
+
+            unsafe {
+                slot.visual.SetTransform(&slot.scale_transform)?;
+                slot.visual.SetEffect(&slot.effect_group)?;
+            }
+            slot.bound_key = Some((track_hash, p_line.index));
+            slot.visible = true;
+        }
+
+        self.lyrics_tree.visible = true;
+        self.lyrics_tree.last_state_hash = state_hash;
+        unsafe {
+            self.dcomp_device.Commit()?;
+        }
+        Ok(true)
+    }
+
+    /// Render only the main HUD swapchain (radio caption, police HUD, probe status).
+    /// Lyrics and NPC overhead captions run on their own independent 120/144Hz DComp subtrees.
+    /// Returns `Ok(false)` if `DXGI_ERROR_WAS_STILL_DRAWING` occurs so the caller retries next tick.
     pub fn render_hud_frame(
         &mut self,
         snapshot: &HudSnapshot,
         cfg: &LeonidaConfig,
-        dt_sec: f32,
+        _dt_sec: f32,
         elapsed_sec: f32,
     ) -> Result<bool> {
         self.sync_config(cfg);
-        self.lyrics_anim.step(&snapshot.lyrics, dt_sec);
 
         let w = self.width as f32;
         let h = self.height as f32;
@@ -958,19 +1871,6 @@ impl DCompRenderer {
         }
 
         if snapshot.visible && global_opacity > 0.01 {
-            let _ = draw_lyrics_panel(
-                &self.d2d_ctx,
-                &self.text_engine,
-                &self.display_info,
-                &snapshot.lyrics,
-                &cfg.music,
-                &self.lyrics_anim,
-                w,
-                h,
-                ui_scale,
-                global_opacity,
-            );
-
             let _ = draw_radio_caption(
                 &self.d2d_ctx,
                 &self.text_engine,
@@ -1028,6 +1928,7 @@ impl DCompRenderer {
         elapsed_sec: f32,
     ) -> Result<()> {
         let _ = self.render_hud_frame(snapshot, cfg, dt_sec, elapsed_sec)?;
+        let _ = self.update_lyrics_only(snapshot, cfg)?;
         let _ = self.update_overhead_only(snapshot, cfg, dt_sec)?;
         Ok(())
     }

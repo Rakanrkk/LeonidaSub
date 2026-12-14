@@ -269,6 +269,91 @@ impl TextEngine {
         Ok(())
     }
 
+    /// Same as `draw_outlined_layout`, but applies `prefix_color` strictly to the top foreground
+    /// pass for `[0..prefix_utf16_len)` so the prefix keeps the exact same dark outline & shadow.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_outlined_layout_with_prefix_tint(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        layout: &IDWriteTextLayout,
+        x: f32,
+        y: f32,
+        fg_color: D2D1_COLOR_F,
+        prefix_color: D2D1_COLOR_F,
+        prefix_utf16_len: u32,
+        outline_color: D2D1_COLOR_F,
+        outline_radius: f32,
+        shadow_offset_y: f32,
+    ) -> Result<()> {
+        let fg_brush = solid_brush(ctx, fg_color)?;
+        let outline_brush = solid_brush(ctx, outline_color)?;
+
+        if shadow_offset_y > 0.0 {
+            let mut shadow_col = outline_color;
+            shadow_col.a *= 0.55;
+            let shadow_brush = solid_brush(ctx, shadow_col)?;
+            unsafe {
+                ctx.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x,
+                        y: y + shadow_offset_y,
+                    },
+                    layout,
+                    &shadow_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            }
+        }
+
+        if outline_radius > 0.0 {
+            let r = outline_radius;
+            let d = r * 0.7071;
+            let offsets = [
+                (-r, 0.0),
+                (r, 0.0),
+                (0.0, -r),
+                (0.0, r),
+                (-d, -d),
+                (d, -d),
+                (-d, d),
+                (d, d),
+            ];
+            for (ox, oy) in offsets {
+                unsafe {
+                    ctx.DrawTextLayout(
+                        D2D_POINT_2F { x: x + ox, y: y + oy },
+                        layout,
+                        &outline_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    );
+                }
+            }
+        }
+
+        if prefix_utf16_len > 0 {
+            let prefix_brush = solid_brush(ctx, prefix_color)?;
+            unsafe {
+                let _ = layout.SetDrawingEffect(
+                    &prefix_brush,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: prefix_utf16_len,
+                    },
+                );
+            }
+        }
+
+        unsafe {
+            ctx.DrawTextLayout(
+                D2D_POINT_2F { x, y },
+                layout,
+                &fg_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+        Ok(())
+    }
+
     /// Convenience helper to draw single/multi-line plain text inside a rect without outline.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text_rect(

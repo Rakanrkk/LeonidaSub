@@ -273,7 +273,8 @@ impl ViceHook {
             return None;
         }
         let n = (len as usize).min(buf.len() - 1);
-        Some(String::from_utf8_lossy(&buf[..n]).into_owned())
+        let s = String::from_utf8_lossy(&buf[..n]);
+        Some(s.split('\0').next().unwrap_or("").to_owned())
     }
 
     pub fn native_count(&self) -> Option<i32> {
@@ -288,7 +289,8 @@ impl ViceHook {
             return None;
         }
         let n = (len as usize).min(buf.len() - 1);
-        Some(String::from_utf8_lossy(&buf[..n]).into_owned())
+        let s = String::from_utf8_lossy(&buf[..n]);
+        Some(s.split('\0').next().unwrap_or("").to_owned())
     }
 }
 

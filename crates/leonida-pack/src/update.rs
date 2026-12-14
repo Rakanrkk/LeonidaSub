@@ -10,12 +10,98 @@ use flate2::read::DeflateDecoder;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Rakanrkk/LeonidaSub/releases/latest";
+const LATEST_RELEASE_WEB: &str =
+    "https://github.com/Rakanrkk/LeonidaSub/releases/latest";
+const RELEASE_DOWNLOAD_BASE: &str =
+    "https://github.com/Rakanrkk/LeonidaSub/releases/download";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct LatestReleaseInfo {
+    tag: String,
+    zip_url: String,
+    sums_url: String,
+}
+
+fn resolve_latest_release(agent: &ureq::Agent) -> Result<LatestReleaseInfo> {
+    let mut req = agent
+        .get(LATEST_RELEASE_API)
+        .set("Accept", "application/vnd.github+json");
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        let token = token.trim();
+        if !token.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+    }
+
+    if let Ok(resp) = req.call() {
+        if let Ok(body) = resp.into_string() {
+            if let Ok(rel) = serde_json::from_str::<Value>(&body) {
+                if let (Some(tag), Some(assets)) = (
+                    rel.get("tag_name").and_then(|v| v.as_str()),
+                    rel.get("assets").and_then(|v| v.as_array()),
+                ) {
+                    let zip_url = assets
+                        .iter()
+                        .find(|a| {
+                            a.get("name").and_then(|n| n.as_str())
+                                == Some("LeonidaSub-windows-x64.zip")
+                        })
+                        .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
+                        .context("LeonidaSub-windows-x64.zip not found in latest release")?;
+                    let sums_url = assets
+                        .iter()
+                        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("SHA256SUMS.txt"))
+                        .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
+                        .context(
+                            "SHA256SUMS.txt not found in latest release; refusing unverified update",
+                        )?;
+                    return Ok(LatestReleaseInfo {
+                        tag: tag.to_string(),
+                        zip_url: zip_url.to_string(),
+                        sums_url: sums_url.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Fallback: follow github.com/releases/latest redirect (zero GitHub API rate limit)
+    let web_resp = agent
+        .get(LATEST_RELEASE_WEB)
+        .call()
+        .context("failed to query GitHub latest release (API & web redirect both failed)")?;
+    let final_url = web_resp.get_url().to_string();
+    let tag = extract_tag_from_release_url(&final_url)
+        .with_context(|| format!("could not extract release tag from redirect URL: {final_url}"))?;
+    Ok(LatestReleaseInfo {
+        zip_url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/LeonidaSub-windows-x64.zip"),
+        sums_url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/SHA256SUMS.txt"),
+        tag,
+    })
+}
+
+fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let base = url.split(['?', '#']).next()?.trim_end_matches('/');
+    let (_, tag) = base.rsplit_once("/releases/tag/")?;
+    let tag = tag.trim();
+    if tag.is_empty() || tag.contains('/') {
+        return None;
+    }
+    Some(tag.to_string())
+}
 
 pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     println!("=== LeonidaSub Updater ===");
@@ -28,22 +114,12 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
         .user_agent(&format!("LeonidaSub-Pack/{CURRENT_VERSION}"))
         .build();
 
-    let resp = agent
-        .get(LATEST_RELEASE_API)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .context("failed to query GitHub latest release API")?;
-    let body = resp.into_string()?;
-    let rel: Value = serde_json::from_str(&body).context("invalid JSON from GitHub API")?;
-
-    let tag = rel
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .context("missing tag_name in release response")?;
-    let latest_ver = tag.trim_start_matches('v');
+    let rel = resolve_latest_release(&agent)?;
+    let tag = rel.tag.as_str();
+    let latest_ver = tag.trim_start_matches(['v', 'V']);
     println!("Latest release:    {tag}");
 
-    if latest_ver == CURRENT_VERSION {
+    if is_up_to_date(CURRENT_VERSION, latest_ver) {
         println!("Already up to date (v{CURRENT_VERSION}).");
         return Ok(());
     }
@@ -54,21 +130,8 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
         return Ok(());
     }
 
-    let assets = rel
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .context("missing assets array in release")?;
-
-    let zip_url = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("LeonidaSub-windows-x64.zip"))
-        .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
-        .context("LeonidaSub-windows-x64.zip not found in latest release")?;
-
-    let sums_url = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("SHA256SUMS.txt"))
-        .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()));
+    let zip_url = rel.zip_url.as_str();
+    let sums_url = rel.sums_url.as_str();
 
     println!("Downloading LeonidaSub-windows-x64.zip...");
     let mut zip_bytes = Vec::new();
@@ -80,23 +143,29 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
         .read_to_end(&mut zip_bytes)?;
 
     let actual_sha = sha256_hex(&zip_bytes);
-    if let Some(surl) = sums_url {
-        let sums_txt = agent
-            .get(surl)
-            .call()
-            .context("failed to download SHA256SUMS.txt")?
-            .into_string()?;
-        if let Some(expected_sha) = parse_sha256_for(&sums_txt, "LeonidaSub-windows-x64.zip") {
-            if !expected_sha.eq_ignore_ascii_case(&actual_sha) {
-                bail!("SHA-256 mismatch! expected={expected_sha}, got={actual_sha}");
-            }
-            println!("SHA-256 verified:  {actual_sha}");
-        }
+    let sums_txt = agent
+        .get(sums_url)
+        .call()
+        .context("failed to download SHA256SUMS.txt")?
+        .into_string()?;
+    let expected_sha = parse_sha256_for(&sums_txt, "LeonidaSub-windows-x64.zip")
+        .context("SHA256SUMS.txt does not contain a valid SHA-256 entry for LeonidaSub-windows-x64.zip")?;
+    if !expected_sha.eq_ignore_ascii_case(&actual_sha) {
+        bail!("SHA-256 mismatch! expected={expected_sha}, got={actual_sha}");
     }
+    println!("SHA-256 verified:  {actual_sha}");
 
     // Parse zip entries and apply updates without touching user's LeonidaSub.toml or LeonidaSub/db/
     let (cd_off, cd_size) = locate_central_directory(&zip_bytes)?;
-    let entries = parse_central_directory(&zip_bytes[cd_off as usize..(cd_off + cd_size) as usize])?;
+    let cd_start = usize::try_from(cd_off).context("ZIP central directory offset overflow")?;
+    let cd_len = usize::try_from(cd_size).context("ZIP central directory size overflow")?;
+    let cd_end = cd_start
+        .checked_add(cd_len)
+        .context("ZIP central directory end overflow")?;
+    let cd_slice = zip_bytes
+        .get(cd_start..cd_end)
+        .context("ZIP central directory out of bounds")?;
+    let entries = parse_central_directory(cd_slice)?;
     fs::create_dir_all(mods_dir)?;
 
     let ts = SystemTime::now()
@@ -115,33 +184,61 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
             println!("  [keep]   {name} (user config preserved)");
             continue;
         }
-        // Extract entry payload
-        let lfh = entry.lfh_offset as usize;
-        if lfh + 30 > zip_bytes.len() || &zip_bytes[lfh..lfh + 4] != b"PK\x03\x04" {
+        // Extract entry payload with checked bounds
+        let lfh = usize::try_from(entry.lfh_offset).context("ZIP LFH offset overflow")?;
+        let Some(lfh_hdr) = zip_bytes.get(lfh..lfh.saturating_add(30)) else {
+            continue;
+        };
+        if lfh_hdr.len() < 30 || &lfh_hdr[0..4] != b"PK\x03\x04" {
             continue;
         }
-        let l_fn = u16::from_le_bytes([zip_bytes[lfh + 26], zip_bytes[lfh + 27]]) as usize;
-        let l_ex = u16::from_le_bytes([zip_bytes[lfh + 28], zip_bytes[lfh + 29]]) as usize;
-        let start = lfh + 30 + l_fn + l_ex;
-        let end = (start + entry.comp_size as usize).min(zip_bytes.len());
-        let slice = &zip_bytes[start..end];
+        let l_fn = u16::from_le_bytes([lfh_hdr[26], lfh_hdr[27]]) as usize;
+        let l_ex = u16::from_le_bytes([lfh_hdr[28], lfh_hdr[29]]) as usize;
+        let start = lfh
+            .checked_add(30)
+            .and_then(|v| v.checked_add(l_fn))
+            .and_then(|v| v.checked_add(l_ex))
+            .context("ZIP entry payload start overflow")?;
+        let comp_len = usize::try_from(entry.comp_size).context("ZIP entry size overflow")?;
+        let end = start
+            .checked_add(comp_len)
+            .context("ZIP entry payload end overflow")?;
+        let slice = zip_bytes
+            .get(start..end)
+            .with_context(|| format!("ZIP entry '{name}' payload out of bounds"))?;
 
-        // On Windows, a loaded .asi or running .exe can be renamed aside before writing the new file
-        if dst.exists() && (name.ends_with(".asi") || name.ends_with(".exe")) {
-            let bak = mods_dir.join(format!("{name}.old_{ts}"));
-            let _ = fs::rename(&dst, &bak);
+        // Write to temporary .part file first so interrupted extraction never corrupts target
+        let part_path = mods_dir.join(format!("{name}.part_{ts}"));
+        let guard = TempFileGuard(part_path.clone());
+        {
+            let mut out = File::create(&part_path)
+                .with_context(|| format!("failed to create {}", part_path.display()))?;
+            match entry.method {
+                0 => io::copy(&mut io::Cursor::new(slice), &mut out)?,
+                8 => {
+                    let mut dec = DeflateDecoder::new(slice);
+                    io::copy(&mut dec, &mut out)?
+                }
+                m => bail!("unsupported zip method {m} for {name}"),
+            };
         }
 
-        let mut out = File::create(&dst)
-            .with_context(|| format!("failed to write {}", dst.display()))?;
-        match entry.method {
-            0 => io::copy(&mut io::Cursor::new(slice), &mut out)?,
-            8 => {
-                let mut dec = DeflateDecoder::new(slice);
-                io::copy(&mut dec, &mut out)?
+        // On Windows, a loaded .asi or running .exe can be renamed aside before moving the new file in
+        let lower = name.to_ascii_lowercase();
+        if dst.exists() {
+            if lower.ends_with(".asi") || lower.ends_with(".exe") {
+                let bak = mods_dir.join(format!("{name}.old_{ts}"));
+                fs::rename(&dst, &bak)
+                    .with_context(|| format!("failed to move in-use file {} aside", dst.display()))?;
+            } else {
+                fs::remove_file(&dst)
+                    .with_context(|| format!("failed to remove old {}", dst.display()))?;
             }
-            m => bail!("unsupported zip method {m} for {name}"),
-        };
+        }
+
+        fs::rename(&part_path, &dst)
+            .with_context(|| format!("failed to install {}", dst.display()))?;
+        std::mem::forget(guard);
         println!("  [update] {name}");
     }
 
@@ -160,12 +257,40 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     Ok(())
 }
 
+fn parse_semver(ver: &str) -> Option<(u64, u64, u64)> {
+    let core = ver
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_up_to_date(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(cur), Some(lat)) => lat <= cur,
+        _ => latest.eq_ignore_ascii_case(current),
+    }
+}
+
 fn parse_sha256_for<'a>(sums: &'a str, filename: &str) -> Option<&'a str> {
-    for line in sums.lines() {
+    for raw_line in sums.lines() {
+        let line = raw_line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?;
-        if name.trim_start_matches('*').eq_ignore_ascii_case(filename) && hash.len() == 64 {
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if name.trim_start_matches('*').eq_ignore_ascii_case(filename)
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Some(hash);
         }
     }
@@ -259,6 +384,41 @@ mod tests {
         assert_eq!(
             parse_sha256_for(txt, "LeonidaSub-windows-x64.zip"),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
+
+    #[test]
+    fn parses_sha256sums_with_bom_and_blank_lines() {
+        let txt = "\u{feff}\n# release checksums\n\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *LeonidaSub-windows-x64.zip\n";
+        assert_eq!(
+            parse_sha256_for(txt, "LeonidaSub-windows-x64.zip"),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
+
+    #[test]
+    fn semver_comparison_prevents_downgrade() {
+        assert!(is_up_to_date("0.2.0", "0.1.9"));
+        assert!(is_up_to_date("0.1.0", "v0.1.0"));
+        assert!(!is_up_to_date("0.1.0", "v0.1.1"));
+        assert!(!is_up_to_date("0.1.9", "0.2.0"));
+    }
+
+    #[test]
+    fn extracts_tag_from_github_redirect_url() {
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.2"),
+            Some("v0.1.2".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.2.0/?ref=latest#assets"
+            ),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/Rakanrkk/LeonidaSub/releases"),
+            None
         );
     }
 }

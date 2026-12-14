@@ -53,16 +53,22 @@ fn parse_args() -> CliArgs {
 }
 
 fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -> HudSnapshot {
-    // 1. Scrolling bilingual radio lyrics
+    // 1. Scrolling bilingual radio lyrics (includes wrapped multi-line stanzas to exercise dynamic layout)
     let lyric_entries = [
-        ("Cruising down the Vice City boulevard tonight", "今晚沿着罪恶都市大道一路巡航"),
-        ("Neon reflections dancing in the summer rain", "霓虹倒影在夏夜雨幕中起舞"),
+        (
+            "Cruising down the Vice City boulevard tonight with every neon palm reflection glowing on the wet asphalt",
+            "今晚沿着罪恶都市大道一路巡航，潮湿柏油路上每一道霓虹棕榈倒影都在夜色里闪烁",
+        ),
+        (
+            "Neon reflections dancing in the summer rain while the ocean breeze rolls through the open convertible roof",
+            "霓虹倒影在夏夜雨幕中起舞，海风正顺着敞篷车顶源源不断地吹进莱昂尼达的夜色里",
+        ),
         ("Turn the radio up, let the Leonida breeze roll in", "把电台声调大，让莱昂尼达的晚风吹进来"),
         ("Palm trees glowing under violet horizon skies", "棕榈树在紫罗兰色天际线下泛着微光"),
         ("We own the highway till the morning light arrives", "直到晨曦降临前，这条公路都属于我们"),
         ("Shadows fading fast in the rearview mirror glow", "后视镜微光里的暗影正飞速退去"),
     ];
-    let active_idx = ((t / 2.2) as usize) % lyric_entries.len();
+    let active_idx = ((t / 0.45) as usize) % lyric_entries.len();
     let lines: Vec<LyricsLine> = lyric_entries
         .iter()
         .enumerate()
@@ -100,8 +106,9 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
         alpha: 1.0,
     };
 
-    // 3. Minimalist GTA VI native-style 3D overhead pedestrian captions (drifting smoothly)
+    // 3. Minimalist GTA VI native-style 3D overhead pedestrian captions (drifting + zooming smoothly)
     let drift = (t * 0.8).sin() * 0.035;
+    let scale_wave = (0.88 + 0.14 * (t * 1.1).sin()).clamp(0.65, 1.05);
     let fade_wave = (0.75 + 0.25 * (t * 1.4).sin()).clamp(0.0, 1.0);
     let overhead_captions = vec![
         OverheadCaption {
@@ -109,10 +116,18 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
             screen_x: 0.34 + drift,
             screen_y: 0.42,
             distance_m: 6.5,
-            distance_scale: 1.0,
+            distance_scale: scale_wave,
             alpha: 1.0,
-            source: "Hey! Watch where you're driving that thing!".to_string(),
-            translated: "喂！开这破车看点路行不行！".to_string(),
+            source: if ((t / 0.5) as u32) % 2 == 0 {
+                "Hey! Watch where you're driving that thing!".to_string()
+            } else {
+                "Whoa, slow down! You almost clipped me!".to_string()
+            },
+            translated: if ((t / 0.5) as u32) % 2 == 0 {
+                "喂！开这破车看点路行不行！".to_string()
+            } else {
+                "慢点开！差点就擦到我了！".to_string()
+            },
         },
         OverheadCaption {
             entity_id: 102,

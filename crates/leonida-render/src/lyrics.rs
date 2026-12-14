@@ -1,4 +1,8 @@
-//! Right-side scrolling radio music lyrics panel.
+//! Right-side scrolling radio music lyrics layout engine and rendering helpers.
+//!
+//! Uses dynamic measured-height cumulative layout anchored at `active_index` so multi-line
+//! wrapped bilingual stanzas mathematically never overlap. Hardware 120/144/240 Hz cubic
+//! ease-out scrolling is driven by `DCompRenderer`'s independent lyrics visual subtree.
 
 use crate::hdr::DisplayColorInfo;
 use crate::text::{has_cjk, outline_color, solid_brush, TextAlign, TextEngine};
@@ -14,344 +18,128 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
 };
 
-/// Smooth animation state for scrolling lyrics and equalizer bars.
-#[derive(Debug, Default)]
-pub struct LyricsAnimator {
-    scroll_index: f32,
-    initialized: bool,
-    eq_phase: f32,
+/// Visual & motion constants tuned for crisp 120/144/240 Hz DComp lyrics scrolling.
+pub const LYRICS_INTRA_GAP_1080P: f32 = 4.0;
+pub const LYRICS_ACTIVE_GAP_1080P: f32 = 22.0;
+pub const LYRICS_INACTIVE_GAP_1080P: f32 = 14.0;
+pub const LYRICS_SCROLL_DURATION_SEC: f64 = 0.36;
+pub const LYRICS_FAST_SCROLL_DURATION_SEC: f64 = 0.26;
+pub const LYRICS_OPACITY_DURATION_SEC: f64 = 0.28;
+
+#[derive(Debug, Clone, Copy)]
+pub struct LyricMeasureInput {
+    pub index: usize,
+    pub height: f32,
 }
 
-impl LyricsAnimator {
-    fn target_scroll_index(state: &LyricsPanelState) -> f32 {
-        if let Some(i) = state.active_index {
-            i as f32
-        } else if !state.lines.is_empty() {
-            state.lines[state.lines.len() / 2].index as f32
-        } else {
-            0.0
-        }
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedLyricLine {
+    pub index: usize,
+    pub top: f32,
+    pub height: f32,
+    pub is_active: bool,
+    pub target_opacity: f32,
+    pub target_scale: f32,
+}
+
+impl PlacedLyricLine {
+    #[inline]
+    pub fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+}
+
+/// Pure cumulative layout solver anchored at `active_index` inside `[0, viewport_h]`.
+/// Mathematically guarantees zero overlap for arbitrary 1..3-line wrapped bilingual stanzas.
+pub fn solve_lyrics_layout(
+    items: &[LyricMeasureInput],
+    active_index: usize,
+    viewport_h: f32,
+    active_gap: f32,
+    inactive_gap: f32,
+) -> Vec<PlacedLyricLine> {
+    if items.is_empty() || viewport_h <= 1.0 {
+        return Vec::new();
     }
 
-    pub fn step(&mut self, state: &LyricsPanelState, dt_sec: f32) {
-        self.eq_phase = (self.eq_phase + dt_sec * 6.5) % 12.0;
-        let target = Self::target_scroll_index(state);
-        if !self.initialized || (target - self.scroll_index).abs() > 8.0 {
-            self.scroll_index = target;
-            self.initialized = true;
+    // Locate anchor position in `items` (nearest index if exact active_index is absent)
+    let anchor_pos = items
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, it)| it.index.abs_diff(active_index))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+
+    let anchor_h = items[anchor_pos].height.max(1.0);
+    let anchor_top = (viewport_h * 0.46) - anchor_h * 0.5;
+
+    let mut tops = vec![0.0f32; items.len()];
+    tops[anchor_pos] = anchor_top;
+
+    // Accumulate downward from anchor
+    for i in (anchor_pos + 1)..items.len() {
+        let gap = if i - 1 == anchor_pos {
+            active_gap
         } else {
-            let alpha = 1.0 - (-dt_sec * 10.5).exp();
-            self.scroll_index += (target - self.scroll_index) * alpha;
-            if (target - self.scroll_index).abs() < 0.002 {
-                self.scroll_index = target;
+            inactive_gap
+        };
+        tops[i] = tops[i - 1] + items[i - 1].height.max(1.0) + gap;
+    }
+
+    // Accumulate upward from anchor
+    for i in (0..anchor_pos).rev() {
+        let gap = if i + 1 == anchor_pos {
+            active_gap
+        } else {
+            inactive_gap
+        };
+        tops[i] = tops[i + 1] - gap - items[i].height.max(1.0);
+    }
+
+    let edge_band = (viewport_h * 0.22).max(24.0);
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let top = tops[i];
+            let h = it.height.max(1.0);
+            let is_active = it.index == active_index;
+            let dist = i.abs_diff(anchor_pos);
+            let (base_alpha, target_scale) = match dist {
+                0 => (1.0f32, 1.0f32),
+                1 => (0.55, 0.86),
+                2 => (0.30, 0.80),
+                _ => (0.14, 0.78),
+            };
+
+            // Smoothstep soft top/bottom viewport edge fade over outer 22%
+            let center_y = top + h * 0.5;
+            let smooth = |x: f32| {
+                let t = x.clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            let top_fade = smooth(center_y / edge_band);
+            let bot_fade = smooth((viewport_h - center_y) / edge_band);
+            let edge_fade = if is_active {
+                1.0
+            } else {
+                top_fade.min(bot_fade)
+            };
+
+            PlacedLyricLine {
+                index: it.index,
+                top,
+                height: h,
+                is_active,
+                target_opacity: (base_alpha * edge_fade).clamp(0.0, 1.0),
+                target_scale,
             }
-        }
-    }
-
-    pub fn is_animating(&self, state: &LyricsPanelState, cfg: &MusicLyricsConfig) -> bool {
-        if !state.visible || cfg.display == ChannelDisplayMode::Off || state.alpha <= 0.01 {
-            return false;
-        }
-        let target = Self::target_scroll_index(state);
-        let scrolling = !self.initialized || (target - self.scroll_index).abs() >= 0.002;
-        let has_eq = cfg.show_header_card && !state.track_title.is_empty();
-        scrolling || has_eq
-    }
+        })
+        .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_lyrics_panel(
-    ctx: &ID2D1DeviceContext,
-    text: &TextEngine,
-    display: &DisplayColorInfo,
-    state: &LyricsPanelState,
-    cfg: &MusicLyricsConfig,
-    animator: &LyricsAnimator,
-    width: f32,
-    height: f32,
-    ui_scale: f32,
-    global_opacity: f32,
-) -> Result<()> {
-    if !state.visible || cfg.display == ChannelDisplayMode::Off {
-        return Ok(());
-    }
-    let panel_alpha = (state.alpha * global_opacity).clamp(0.0, 1.0);
-    if panel_alpha <= 0.01 {
-        return Ok(());
-    }
-
-    let hud_scale = (width / 1920.0).min(height / 1080.0) * ui_scale;
-    let panel_w = cfg.width_px.max(280.0) * hud_scale;
-    let right_margin = cfg.right_margin_px * hud_scale;
-    let panel_x = (width - right_margin - panel_w).max(16.0 * hud_scale);
-    let lyrics_y = height * 0.34;
-    let lyrics_h = (height * 0.28).max(180.0 * hud_scale);
-
-    // 1. Soft right-anchored contrast veil (no hard rectangular box)
-    let veil_top = (lyrics_y - 96.0 * hud_scale).max(0.0);
-    let veil_bottom = (lyrics_y + lyrics_h + 24.0 * hud_scale).min(height);
-    let veil_rect = D2D_RECT_F {
-        left: (panel_x - 36.0 * hud_scale).max(0.0),
-        top: veil_top,
-        right: width,
-        bottom: veil_bottom,
-    };
-    draw_contrast_veil(ctx, display, veil_rect, panel_alpha)?;
-
-    let main_font_px = 30.0 * hud_scale;
-    let english_font_px = 25.0 * hud_scale;
-    let secondary_font_px = 20.0 * hud_scale;
-
-    // 2. Song metadata header (right-aligned: 4-bar equalizer + title + artist + subtle divider)
-    if cfg.show_header_card && (!state.track_title.is_empty() || !state.artist.is_empty()) {
-        let mut meta_y = lyrics_y - 12.0 * hud_scale;
-
-        // Divider at bottom of metadata block
-        let div_w = 96.0 * hud_scale;
-        let div_h = (1.0 * hud_scale).max(1.0);
-        meta_y -= 10.0 * hud_scale;
-        let div_brush = solid_brush(ctx, display.hex(0xFFFFFF, 0.18 * panel_alpha))?;
-        unsafe {
-            ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: panel_x + panel_w - div_w,
-                    top: meta_y,
-                    right: panel_x + panel_w,
-                    bottom: meta_y + div_h,
-                },
-                &div_brush,
-            );
-        }
-
-        // Artist
-        if !state.artist.is_empty() {
-            let artist_px = main_font_px * 0.5625;
-            let fam = if has_cjk(&state.artist) {
-                text.ui_family()
-            } else {
-                text.english_family()
-            };
-            let fmt = text.create_format(
-                fam,
-                artist_px,
-                TextEngine::weight_normal(),
-                false,
-                TextAlign::Right,
-                true,
-                false,
-            )?;
-            let layout = text.create_layout(&state.artist, &fmt, panel_w, artist_px * 2.5)?;
-            let (_, h) = TextEngine::measure_layout(&layout);
-            meta_y -= h + 4.0 * hud_scale;
-            text.draw_outlined_layout(
-                ctx,
-                &layout,
-                panel_x,
-                meta_y,
-                display.hex(0xC4C4C8, 0.68 * panel_alpha),
-                outline_color(display, 0.72 * panel_alpha),
-                1.0 * hud_scale,
-                0.0,
-            )?;
-        }
-
-        // Track title + equalizer
-        if !state.track_title.is_empty() {
-            let title_px = main_font_px * 0.75;
-            let fam = if has_cjk(&state.track_title) {
-                text.ui_family()
-            } else {
-                text.english_family()
-            };
-            let eq_w = 22.0 * hud_scale;
-            let eq_gap = 10.0 * hud_scale;
-            let max_title_w = (panel_w - eq_w - eq_gap).max(80.0 * hud_scale);
-            let fmt = text.create_format(
-                fam,
-                title_px,
-                TextEngine::weight_medium(),
-                false,
-                TextAlign::Right,
-                true,
-                false,
-            )?;
-            let layout = text.create_layout(&state.track_title, &fmt, max_title_w, title_px * 2.5)?;
-            let (tw, th) = TextEngine::measure_layout(&layout);
-            meta_y -= th + 3.0 * hud_scale;
-
-            let title_x = panel_x + panel_w - max_title_w;
-            text.draw_outlined_layout(
-                ctx,
-                &layout,
-                title_x,
-                meta_y,
-                display.hex(0xE5E5E5, 0.85 * panel_alpha),
-                outline_color(display, 0.80 * panel_alpha),
-                1.1 * hud_scale,
-                0.0,
-            )?;
-
-            // 4-bar equalizer immediately to the left of the rendered title text
-            let eq_x = (panel_x + panel_w - tw.min(max_title_w) - eq_gap - eq_w).max(panel_x);
-            let eq_h = main_font_px * 0.50;
-            let eq_bottom = meta_y + th * 0.85;
-            draw_equalizer(ctx, display, eq_x, eq_bottom, eq_h, hud_scale, animator.eq_phase, panel_alpha)?;
-        }
-    }
-
-    // 3. Scrolling lyrics viewport
-    if state.lines.is_empty() {
-        return Ok(());
-    }
-
-    let center_y = lyrics_y + lyrics_h * 0.48;
-    let row_step = 56.0 * hud_scale;
-    let max_half = (cfg.max_visible_lines / 2).max(1) as f32;
-
-    let clip_rect = D2D_RECT_F {
-        left: panel_x - 8.0 * hud_scale,
-        top: lyrics_y,
-        right: panel_x + panel_w + 8.0 * hud_scale,
-        bottom: lyrics_y + lyrics_h,
-    };
-    unsafe {
-        ctx.PushAxisAlignedClip(
-            &clip_rect,
-            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        );
-    }
-
-    for line in &state.lines {
-        let delta = line.index as f32 - animator.scroll_index;
-        if delta.abs() > max_half + 1.15 {
-            continue;
-        }
-
-        let (primary_str, secondary_str) = select_lyric_lines(
-            &line.source,
-            &line.translated,
-            cfg.display,
-            delta.abs() < 0.45,
-        );
-        if primary_str.is_empty() {
-            continue;
-        }
-
-        let is_current = delta.abs() < 0.45;
-        let line_scale = if is_current {
-            1.0
-        } else if delta < 0.0 {
-            0.62
-        } else {
-            0.68
-        };
-
-        let dist_fade = (1.0 - (delta.abs() / (max_half + 0.9))).clamp(0.0, 1.0);
-        let line_alpha = if is_current {
-            panel_alpha
-        } else {
-            panel_alpha * (0.28 + 0.36 * dist_fade)
-        };
-        if line_alpha <= 0.02 {
-            continue;
-        }
-
-        let base_px = if has_cjk(primary_str) {
-            main_font_px
-        } else {
-            english_font_px
-        };
-        let px = (base_px * line_scale).max(12.0);
-        let fam = if has_cjk(primary_str) {
-            text.ui_family()
-        } else {
-            text.english_family()
-        };
-
-        let fmt = text.create_format(
-            fam,
-            px,
-            if is_current {
-                TextEngine::weight_medium()
-            } else {
-                TextEngine::weight_normal()
-            },
-            false,
-            TextAlign::Right,
-            is_current,
-            false,
-        )?;
-        let layout = text.create_layout(primary_str, &fmt, panel_w, px * 2.6)?;
-        let (_, ph) = TextEngine::measure_layout(&layout);
-
-        let mut total_h = ph;
-        let sec_layout = if let Some(sec) = secondary_str {
-            let sec_px = (secondary_font_px * line_scale).max(11.0);
-            let sec_fam = if has_cjk(sec) {
-                text.ui_family()
-            } else {
-                text.english_family()
-            };
-            let sec_fmt = text.create_format(
-                sec_fam,
-                sec_px,
-                TextEngine::weight_normal(),
-                !has_cjk(sec),
-                TextAlign::Right,
-                true,
-                false,
-            )?;
-            let sl = text.create_layout(sec, &sec_fmt, panel_w, sec_px * 2.4)?;
-            let (_, sh) = TextEngine::measure_layout(&sl);
-            total_h += 4.0 * hud_scale + sh;
-            Some(sl)
-        } else {
-            None
-        };
-
-        // Extra vertical breathing room around the active bilingual line
-        let extra_gap = if delta > 0.35 {
-            16.0 * hud_scale
-        } else if delta < -0.35 {
-            -10.0 * hud_scale
-        } else {
-            0.0
-        };
-        let y = center_y + delta * row_step + extra_gap - total_h * 0.5;
-
-        let fg_hex = if is_current { 0xFAFAFA } else { 0xE5E5E5 };
-        text.draw_outlined_layout(
-            ctx,
-            &layout,
-            panel_x,
-            y,
-            display.hex(fg_hex, line_alpha),
-            outline_color(display, 0.85 * line_alpha),
-            if is_current { 1.4 * hud_scale } else { 1.0 * hud_scale },
-            if is_current { 1.2 * hud_scale } else { 0.0 },
-        )?;
-
-        if let Some(sl) = sec_layout {
-            text.draw_outlined_layout(
-                ctx,
-                &sl,
-                panel_x,
-                y + ph + 4.0 * hud_scale,
-                display.hex(0xE5E5E5, 0.88 * line_alpha),
-                outline_color(display, 0.80 * line_alpha),
-                1.1 * hud_scale,
-                0.0,
-            )?;
-        }
-    }
-
-    unsafe {
-        ctx.PopAxisAlignedClip();
-    }
-    Ok(())
-}
-
-fn select_lyric_lines<'a>(
+/// Select primary and optional secondary lyric text according to `ChannelDisplayMode`.
+pub fn select_lyric_lines<'a>(
     source: &'a str,
     translated: &'a str,
     mode: ChannelDisplayMode,
@@ -375,7 +163,27 @@ fn select_lyric_lines<'a>(
     }
 }
 
-fn draw_contrast_veil(
+/// Smooth animation state for equalizer bars (fallback/compat).
+#[derive(Debug, Default)]
+pub struct LyricsAnimator {
+    eq_phase: f32,
+}
+
+impl LyricsAnimator {
+    pub fn step(&mut self, _state: &LyricsPanelState, dt_sec: f32) {
+        self.eq_phase = (self.eq_phase + dt_sec * 6.5) % 12.0;
+    }
+
+    pub fn is_animating(&self, state: &LyricsPanelState, cfg: &MusicLyricsConfig) -> bool {
+        if !state.visible || cfg.display == ChannelDisplayMode::Off || state.alpha <= 0.01 {
+            return false;
+        }
+        cfg.show_header_card && !state.track_title.is_empty()
+    }
+}
+
+/// Draw the soft right-anchored contrast veil (no hard rectangular border).
+pub fn draw_contrast_veil(
     ctx: &ID2D1DeviceContext,
     display: &DisplayColorInfo,
     rect: D2D_RECT_F,
@@ -420,40 +228,173 @@ fn draw_contrast_veil(
     Ok(())
 }
 
+/// Draw song metadata header (title + artist + subtle divider) right-aligned inside `(x, y, w)`.
 #[allow(clippy::too_many_arguments)]
-fn draw_equalizer(
+pub fn draw_lyrics_header(
     ctx: &ID2D1DeviceContext,
+    text: &TextEngine,
     display: &DisplayColorInfo,
+    track_title: &str,
+    artist: &str,
     x: f32,
     bottom_y: f32,
-    max_h: f32,
+    panel_w: f32,
     hud_scale: f32,
-    phase: f32,
     alpha: f32,
-) -> Result<()> {
-    const LEVELS: [f32; 12] = [0.25, 0.60, 1.0, 0.70, 0.35, 0.80, 0.45, 0.95, 0.55, 0.30, 0.75, 0.50];
-    let bar_w = 3.0 * hud_scale;
-    let bar_step = 6.0 * hud_scale;
-    let fill_brush = solid_brush(ctx, display.hex(0xC4C4C8, 0.72 * alpha))?;
-    let border_brush = solid_brush(ctx, display.hex(0x141418, 0.60 * alpha))?;
+) -> Result<(f32, f32, f32)> {
+    let main_font_px = 30.0 * hud_scale;
+    let mut meta_y = bottom_y;
 
-    for i in 0..4usize {
-        let idx = ((phase as usize) + i * 3) % LEVELS.len();
-        let next_idx = (idx + 1) % LEVELS.len();
-        let frac = phase.fract();
-        let level = LEVELS[idx] + (LEVELS[next_idx] - LEVELS[idx]) * frac;
-        let h = (max_h * level).max(2.0 * hud_scale);
-        let bx = x + (i as f32) * bar_step;
-        let rect = D2D_RECT_F {
-            left: bx,
-            top: bottom_y - h,
-            right: bx + bar_w,
-            bottom: bottom_y,
+    // Divider at bottom of metadata block
+    let div_w = 96.0 * hud_scale;
+    let div_h = (1.0 * hud_scale).max(1.0);
+    meta_y -= 10.0 * hud_scale;
+    let div_brush = solid_brush(ctx, display.hex(0xFFFFFF, 0.18 * alpha))?;
+    unsafe {
+        ctx.FillRectangle(
+            &D2D_RECT_F {
+                left: x + panel_w - div_w,
+                top: meta_y,
+                right: x + panel_w,
+                bottom: meta_y + div_h,
+            },
+            &div_brush,
+        );
+    }
+
+    // Artist
+    if !artist.is_empty() {
+        let artist_px = main_font_px * 0.5625;
+        let fam = if has_cjk(artist) {
+            text.ui_family()
+        } else {
+            text.english_family()
         };
-        unsafe {
-            ctx.FillRectangle(&rect, &fill_brush);
-            ctx.DrawRectangle(&rect, &border_brush, (0.75 * hud_scale).max(0.75), None);
+        let fmt = text.create_format(
+            fam,
+            artist_px,
+            TextEngine::weight_normal(),
+            false,
+            TextAlign::Right,
+            true,
+            false,
+        )?;
+        let layout = text.create_layout(artist, &fmt, panel_w, artist_px * 2.4)?;
+        let (_, h) = TextEngine::measure_layout(&layout);
+        meta_y -= h + 4.0 * hud_scale;
+        text.draw_outlined_layout(
+            ctx,
+            &layout,
+            x,
+            meta_y,
+            display.hex(0xC4C4C8, 0.68 * alpha),
+            outline_color(display, 0.72 * alpha),
+            1.0 * hud_scale,
+            0.0,
+        )?;
+    }
+
+    // Track title (leave room on the left for the 4-bar GPU equalizer)
+    let mut eq_anchor = (x, meta_y, main_font_px * 0.50);
+    if !track_title.is_empty() {
+        let title_px = main_font_px * 0.75;
+        let fam = if has_cjk(track_title) {
+            text.ui_family()
+        } else {
+            text.english_family()
+        };
+        let eq_w = 22.0 * hud_scale;
+        let eq_gap = 10.0 * hud_scale;
+        let max_title_w = (panel_w - eq_w - eq_gap).max(80.0 * hud_scale);
+        let fmt = text.create_format(
+            fam,
+            title_px,
+            TextEngine::weight_medium(),
+            false,
+            TextAlign::Right,
+            true,
+            false,
+        )?;
+        let layout = text.create_layout(track_title, &fmt, max_title_w, title_px * 2.4)?;
+        let (tw, th) = TextEngine::measure_layout(&layout);
+        meta_y -= th + 3.0 * hud_scale;
+
+        let title_x = x + panel_w - max_title_w;
+        text.draw_outlined_layout(
+            ctx,
+            &layout,
+            title_x,
+            meta_y,
+            display.hex(0xE5E5E5, 0.85 * alpha),
+            outline_color(display, 0.80 * alpha),
+            1.1 * hud_scale,
+            0.0,
+        )?;
+
+        let eq_x = (x + panel_w - tw.min(max_title_w) - eq_gap - eq_w).max(x);
+        let eq_h = main_font_px * 0.50;
+        let eq_bottom = meta_y + th * 0.85;
+        eq_anchor = (eq_x, eq_bottom, eq_h);
+
+        // Draw 4 refined equalizer bars immediately to the left of the song title
+        const BAR_LEVELS: [f32; 4] = [0.42, 0.92, 0.64, 0.78];
+        let bar_w = (3.0 * hud_scale).max(1.5);
+        let bar_step = 6.0 * hud_scale;
+        let fill_brush = solid_brush(ctx, display.hex(0xC4C4C8, 0.74 * alpha))?;
+        let border_brush = solid_brush(ctx, display.hex(0x141418, 0.65 * alpha))?;
+        for (i, &lvl) in BAR_LEVELS.iter().enumerate() {
+            let bh = (eq_h * lvl).max(2.0 * hud_scale);
+            let bx = eq_x + (i as f32) * bar_step;
+            let rect = D2D_RECT_F {
+                left: bx,
+                top: eq_bottom - bh,
+                right: bx + bar_w,
+                bottom: eq_bottom,
+            };
+            unsafe {
+                ctx.FillRectangle(&rect, &fill_brush);
+                ctx.DrawRectangle(&rect, &border_brush, (0.75 * hud_scale).max(0.75), None);
+            }
         }
     }
-    Ok(())
+
+    Ok(eq_anchor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_lyrics_layout_never_overlaps_multi_line_stanzas() {
+        // Simulate 5 consecutive tall wrapped bilingual stanzas (2-3 lines each)
+        let items = vec![
+            LyricMeasureInput { index: 0, height: 84.0 },
+            LyricMeasureInput { index: 1, height: 112.0 },
+            LyricMeasureInput { index: 2, height: 126.0 }, // Active 3-line bilingual
+            LyricMeasureInput { index: 3, height: 98.0 },
+            LyricMeasureInput { index: 4, height: 76.0 },
+        ];
+        let active_gap = LYRICS_ACTIVE_GAP_1080P;
+        let inactive_gap = LYRICS_INACTIVE_GAP_1080P;
+        let placed = solve_lyrics_layout(&items, 2, 340.0, active_gap, inactive_gap);
+        assert_eq!(placed.len(), 5);
+
+        for pair in placed.windows(2) {
+            let gap = pair[1].top - pair[0].bottom();
+            let expected = if pair[0].is_active || pair[1].is_active {
+                active_gap
+            } else {
+                inactive_gap
+            };
+            assert!(
+                (gap - expected).abs() < 1e-3,
+                "Expected gap {expected}, got {gap} between lines {} and {}",
+                pair[0].index,
+                pair[1].index
+            );
+            assert!(gap >= inactive_gap - 1e-3);
+        }
+        assert!((placed[2].target_opacity - 1.0).abs() < 1e-6);
+    }
 }

@@ -3,7 +3,7 @@
 
 use crate::hdr::DisplayColorInfo;
 use crate::overhead::BASE_NATIVE_SUBTITLE_PX_1080P;
-use crate::text::{outline_color, solid_brush, TextAlign, TextEngine};
+use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, RadioCaptionConfig};
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
@@ -113,30 +113,19 @@ pub fn draw_radio_caption(
     let top_y = (bottom_y - block_h).max(height * 0.76);
     let block_x = (width - max_w) * 0.5;
 
-    // Soft warm off-white (#EAE4D3) only for clean human-readable speaker names
-    if prefix_len_utf16 > 0 {
-        let prefix_brush = solid_brush(ctx, display.hex(0xEAE4D3, alpha))?;
-        unsafe {
-            let _ = primary_layout.SetDrawingEffect(
-                &prefix_brush,
-                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: prefix_len_utf16,
-                },
-            );
-        }
-    }
-
     let outline_r = (primary_px * 0.065).clamp(1.2, 2.4);
     let shadow_y = (primary_px * 0.08).clamp(1.2, 2.8);
 
-    // Pure text + soft dark outline & native drop shadow (no box/pill background)
-    text.draw_outlined_layout(
+    // Pure text + soft dark outline & native drop shadow; prefix tint (#EAE4D3) applied strictly
+    // to the foreground pass so speaker prefix keeps the exact same dark outline & shadow.
+    text.draw_outlined_layout_with_prefix_tint(
         ctx,
         &primary_layout,
         block_x,
         top_y,
         display.hex(0xFAFAFA, alpha),
+        display.hex(0xEAE4D3, alpha),
+        prefix_len_utf16,
         outline_color(display, 0.92 * alpha),
         outline_r,
         shadow_y,

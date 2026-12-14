@@ -17,4 +17,4 @@ leonida-db = { path = "../leonida-db" }
 rusqlite.workspace = true
 ruzstd = "0.7"
 serde_json.workspace = true
-ureq = "2"
+ureq = "3"

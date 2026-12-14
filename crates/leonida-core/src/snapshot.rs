@@ -142,11 +142,17 @@ pub struct PoliceHudState {
     pub visual_state: PoliceVisualState,
     pub visual_headline: String,
     pub visual_age_sec: f32,
+    #[serde(default)]
+    pub report_age_sec: f32,
     pub mobility_text: Option<String>,
+    #[serde(default)]
+    pub mobility_age_sec: f32,
     pub location_text: Option<String>,
     pub location_age_sec: f32,
     #[serde(default)]
     pub tracker_text: Option<String>,
+    #[serde(default)]
+    pub tracker_age_sec: f32,
     pub threat_tags: Vec<String>,
     pub suspects_count_label: Option<String>,
     pub suspects: Vec<PoliceSuspectCard>,

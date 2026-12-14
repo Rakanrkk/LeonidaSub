@@ -116,6 +116,7 @@ fn playing_dispatch_survives_late_database_and_masks_the_stream_id() {
 #[test]
 fn dispatch_cues_follow_their_own_timestamps_without_refreshing_tactics() {
     let mut s = Scanner::new();
+    s.cfg.police.keep_intel_until_clear = false;
     s.cfg.police.fact_expire_sec = 1.0;
     let mut db = database();
     let cues = &mut db.police.tracks[0].cues;
@@ -136,6 +137,24 @@ fn dispatch_cues_follow_their_own_timestamps_without_refreshing_tactics() {
     assert_eq!(live.caption_translated, "第二句");
     assert!(live.location_text.is_none());
     assert!(!s.tick(2, None, 0.7).caption_visible);
+}
+
+#[test]
+fn the_last_report_survives_radio_silence_only_during_its_own_pursuit() {
+    let mut s = Scanner::new();
+    let db = database();
+    assert!(s.tick(2, Some(&db), 0.08).caption_visible);
+    put(&mut s.scanner, 0x260, 0u16.to_le_bytes());
+    for dt in [20.1, 10.0, 15.0, 15.0, 240.0] {
+        let quiet = s.tick(2, Some(&db), dt);
+        assert!(quiet.visible && quiet.card_alpha > 0.0);
+        assert_eq!(quiet.location_text.as_deref(), Some("港口"));
+        assert!(!quiet.caption_visible && !quiet.major_event.visible);
+    }
+    assert!(s.snapshot.police.report_age_sec >= 300.0);
+    assert!(!s.tick(0, Some(&db), 0.08).visible);
+    let next = s.tick(3, Some(&db), 0.08);
+    assert!(!next.visible && !next.has_dispatch_facts());
 }
 
 #[test]

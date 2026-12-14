@@ -12,9 +12,76 @@ use std::hash::{Hash, Hasher};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout};
 
+#[derive(Hash, Debug, Eq, PartialEq)]
+struct ReportTimes {
+    header: Option<u32>,
+    historical: bool,
+    separate_motion: bool,
+    place: Option<u32>,
+    motion: Option<u32>,
+    tracker: Option<u32>,
+}
+
+impl ReportTimes {
+    fn new(state: &PoliceHudState, cfg: &PoliceLayoutConfig) -> Self {
+        let sighting = state.has_sighting();
+        let quiet = state.report_age_sec >= cfg.status_idle_timeout_sec;
+        let historical = if sighting {
+            state.visual_age_sec >= cfg.fact_expire_sec.min(cfg.status_idle_timeout_sec)
+        } else {
+            quiet
+        };
+        let header = if sighting {
+            Some(state.visual_age_sec)
+        } else if quiet
+            && (!state.suspects.is_empty()
+                || state.suspects_count_label.is_some()
+                || !state.threat_tags.is_empty())
+        {
+            Some(state.report_age_sec)
+        } else {
+            None
+        };
+        let detail = |visible: bool, age: f32| {
+            (visible && age >= 5.0 && header.is_none_or(|h| (h - age).abs() >= 1.0))
+                .then(|| display_seconds(age))
+        };
+        let has_place = present(&state.location_text);
+        let has_motion = present(&state.mobility_text);
+        let separate_motion = has_place
+            && has_motion
+            && (state.mobility_age_sec - state.location_age_sec).abs() >= 1.0;
+        Self {
+            header: header.map(display_seconds),
+            historical: header.is_some() && historical,
+            separate_motion,
+            place: detail(has_place, state.location_age_sec),
+            motion: detail(
+                has_motion && (!has_place || separate_motion),
+                state.mobility_age_sec,
+            ),
+            tracker: detail(present(&state.tracker_text), state.tracker_age_sec),
+        }
+    }
+}
+
+fn present(field: &Option<String>) -> bool {
+    field.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn display_seconds(age: f32) -> u32 {
+    let seconds = age as u32;
+    if seconds < 60 {
+        seconds
+    } else {
+        seconds / 60 * 60
+    }
+}
+
 pub(crate) struct PoliceView<'a> {
     state: &'a PoliceHudState,
     anchor: OverlayAnchor,
+    times: ReportTimes,
     card_alpha: f32,
     event_alpha: f32,
     caption_alpha: f32,
@@ -51,6 +118,7 @@ impl<'a> PoliceView<'a> {
         Self {
             state,
             anchor: cfg.anchor,
+            times: ReportTimes::new(state, cfg),
             card_alpha: alpha(
                 cfg.show_status_card && state.has_dispatch_facts(),
                 state.card_alpha,
@@ -87,7 +155,9 @@ impl<'a> PoliceView<'a> {
     }
 
     pub(crate) fn pulsing(&self) -> bool {
-        self.card_alpha > 0.0 && self.state.visual_state == PoliceVisualState::VisualLost
+        self.card_alpha > 0.0
+            && !self.times.historical
+            && self.state.visual_state == PoliceVisualState::VisualLost
     }
 }
 
@@ -112,11 +182,8 @@ impl Hash for PoliceView<'_> {
                 (state.visual_state as u8).hash(h);
                 state.visual_headline.hash(h);
             }
-            visual_age(state).hash(h);
+            self.times.hash(h);
             state.location_text.hash(h);
-            if state.location_text.is_some() {
-                location_age(state).hash(h);
-            }
             state.mobility_text.hash(h);
             state.tracker_text.hash(h);
             state.threat_tags.hash(h);
@@ -133,7 +200,8 @@ impl Hash for PoliceView<'_> {
                 dep.stage_label.hash(h);
                 dep.direction.hash(h);
                 dep.is_urgent.hash(h);
-                (dep.age_sec as u32).hash(h);
+                display_seconds(dep.age_sec).hash(h);
+                (dep.remaining_sec > 0.0).hash(h);
             }
         }
     }
@@ -155,6 +223,8 @@ const GAP: f32 = 8.0;
 enum Icon {
     Signal(f32),
     Pin,
+    Motion,
+    Clock,
     Track,
     Person,
     Unit,
@@ -289,6 +359,17 @@ impl Panel {
         Ok(())
     }
 
+    fn report_row(
+        &mut self,
+        fonts: &Fonts,
+        icon: Icon,
+        value: &str,
+        age: Option<u32>,
+    ) -> Result<()> {
+        let suffix = age.map(age_text);
+        self.row(fonts, icon, value, suffix.as_deref().map(|s| (s, SUBTLE)))
+    }
+
     fn tags(&mut self, fonts: &Fonts, tags: &[String]) -> Result<()> {
         let mut x = CONTENT;
         let mut row_h = 0.0f32;
@@ -349,9 +430,11 @@ fn join_fields<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> String 
 
 fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> Result<Panel> {
     let state = view.state;
+    let times = &view.times;
+    let mobility = state.mobility_text.as_deref();
     let location = join_fields([
         state.location_text.as_deref(),
-        state.mobility_text.as_deref(),
+        mobility.filter(|_| !times.separate_motion),
     ]);
     let tracker = state.tracker_text.as_deref().unwrap_or_default().trim();
     let count = state
@@ -364,33 +447,36 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
     let compact = !details && !people && state.deployments.is_empty();
     let mut panel = Panel::new(BASE, view.card_alpha, width);
     panel.height = 10.0;
-    if state.has_sighting() {
+    if let Some(seconds) = times.header {
         let available = width - CONTENT - PAD;
-        let age = status_age(state)
-            .map(|s| fonts.label(&s, &fonts.meta, available * 0.43))
-            .transpose()?;
-        let age_w = age.as_ref().map_or(0.0, |a| a.width + 18.0);
-        let title = fonts.label(status_headline(state), &fonts.heading, available - age_w)?;
+        let age = fonts.label(&age_text(seconds), &fonts.meta, available * 0.43)?;
+        let age_w = age.width + 18.0;
+        let headline = if state.has_sighting() {
+            status_headline(state)
+        } else {
+            "上次通报"
+        };
+        let title = fonts.label(headline, &fonts.heading, available - age_w)?;
         if compact {
             panel.width = (CONTENT + title.width + age_w + PAD).ceil().min(width);
         }
-        let (color, opacity) = match state.visual_state {
-            PoliceVisualState::VisualLost => {
-                (AMBER, 0.78 + 0.22 * (elapsed * std::f32::consts::TAU).cos())
-            }
-            PoliceVisualState::VisualConfirmed => (CORAL, 1.0),
-            _ => (AMBER, 1.0),
+        let (icon, color) = if times.historical {
+            (Icon::Clock, SUBTLE)
+        } else if view.pulsing() {
+            (
+                Icon::Signal(0.78 + 0.22 * (elapsed * std::f32::consts::TAU).cos()),
+                AMBER,
+            )
+        } else if state.visual_state == PoliceVisualState::VisualConfirmed {
+            (Icon::Signal(1.0), CORAL)
+        } else {
+            (Icon::Signal(1.0), AMBER)
         };
-        let header_h = title
-            .height
-            .max(age.as_ref().map_or(0.0, |a| a.height))
-            .max(22.0);
+        let header_h = title.height.max(age.height).max(22.0);
         let cy = panel.height + header_h * 0.5;
-        panel.item(23.0, cy, Element::Icon(Icon::Signal(opacity), color));
-        if let Some(age) = age {
-            let x = panel.width - PAD - age.width;
-            panel.label(age, x, cy, SUBTLE);
-        }
+        panel.item(23.0, cy, Element::Icon(icon, color));
+        let x = panel.width - PAD - age.width;
+        panel.label(age, x, cy, SUBTLE);
         panel.label(title, CONTENT, cy, TEXT);
         panel.height += header_h;
         if details {
@@ -399,22 +485,27 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
     }
     if details {
         if !location.is_empty() {
-            let age = state
-                .location_text
-                .as_ref()
-                .and_then(|_| location_age(state));
-            panel.row(
-                fonts,
-                Icon::Pin,
-                &location,
-                age.as_deref().map(|s| (s, SUBTLE)),
-            )?;
+            let (icon, age) = if present(&state.location_text) {
+                (Icon::Pin, times.place)
+            } else {
+                (Icon::Motion, times.motion)
+            };
+            panel.report_row(fonts, icon, &location, age)?;
+            if times.separate_motion {
+                panel.height += 4.0;
+                panel.report_row(
+                    fonts,
+                    Icon::Motion,
+                    mobility.unwrap_or_default().trim(),
+                    times.motion,
+                )?;
+            }
         }
         if !tracker.is_empty() {
             if !location.is_empty() {
                 panel.height += 4.0;
             }
-            panel.row(fonts, Icon::Track, tracker, None)?;
+            panel.report_row(fonts, Icon::Track, tracker, times.tracker)?;
         }
         if !state.threat_tags.is_empty() {
             if !location.is_empty() || !tracker.is_empty() {
@@ -455,9 +546,15 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
                 Some(unit.stage_label.as_str()),
                 unit.direction.as_deref(),
             ]);
-            let age = age_text(unit.age_sec as u32);
-            let rgb = if unit.is_urgent { CORAL } else { TEAL };
-            panel.row(fonts, Icon::Unit, &name, Some((&age, rgb)))?;
+            let age = age_text(display_seconds(unit.age_sec));
+            let (icon, rgb) = if unit.remaining_sec <= 0.0 {
+                (Icon::Clock, SUBTLE)
+            } else if unit.is_urgent {
+                (Icon::Unit, CORAL)
+            } else {
+                (Icon::Unit, TEAL)
+            };
+            panel.row(fonts, icon, &name, Some((&age, rgb)))?;
         }
     }
     panel.height += if compact { 10.0 } else { 13.0 };
@@ -623,22 +720,6 @@ fn status_headline(state: &PoliceHudState) -> &str {
     }
 }
 
-fn location_age(state: &PoliceHudState) -> Option<String> {
-    let seconds = state.location_age_sec as u32;
-    if seconds < 5 || visual_age(state) == Some(seconds) {
-        return None;
-    }
-    Some(if seconds < 60 {
-        format!("{seconds} 秒前")
-    } else {
-        format!("{} 分钟前", seconds / 60)
-    })
-}
-
-fn status_age(state: &PoliceHudState) -> Option<String> {
-    visual_age(state).map(age_text)
-}
-
 fn age_text(seconds: u32) -> String {
     match seconds {
         0 => "刚刚".to_owned(),
@@ -659,18 +740,6 @@ fn clothing_items(clothing: &ClothingSnapshot) -> impl Iterator<Item = (&str, Op
     .filter(|(text, color)| !text.is_empty() || color.is_some())
 }
 
-fn visual_age(state: &PoliceHudState) -> Option<u32> {
-    if !state.has_sighting() {
-        return None;
-    }
-    let seconds = state.visual_age_sec as u32;
-    Some(if seconds < 60 {
-        seconds
-    } else {
-        seconds / 60 * 60
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +756,7 @@ mod tests {
         assert!(!PoliceView::new(&state, &cfg, 1.0).visible());
         state.visual_state = PoliceVisualState::Searching;
         assert!(!PoliceView::new(&state, &cfg, 1.0).visible());
+        let status_age = |s: &PoliceHudState| ReportTimes::new(s, &cfg).header.map(age_text);
         assert_eq!(status_age(&state), None);
         state.suspects_count_label = Some("2 名嫌疑人".into());
         assert!(PoliceView::new(&state, &cfg, 1.0).visible());
@@ -697,6 +767,45 @@ mod tests {
         assert_eq!(status_age(&state).as_deref(), Some("2 秒前"));
         state.visual_age_sec = 62.0;
         assert_eq!(status_age(&state).as_deref(), Some("1 分钟前"));
+    }
+
+    #[test]
+    fn old_reports_keep_their_context_without_looping_the_loss_beacon() {
+        let cfg = PoliceLayoutConfig::default();
+        let mut state = PoliceHudState {
+            visible: true,
+            card_alpha: 1.0,
+            visual_state: PoliceVisualState::VisualLost,
+            location_text: Some("海洋大道".into()),
+            mobility_text: Some("银色双门跑车".into()),
+            tracker_text: Some("追踪信号中断".into()),
+            ..Default::default()
+        };
+        assert!(PoliceView::new(&state, &cfg, 1.0).pulsing());
+        state.visual_age_sec = 31.0;
+        state.report_age_sec = 31.0;
+        assert!(!PoliceView::new(&state, &cfg, 1.0).pulsing());
+        state.report_age_sec = 0.0;
+        state.suspects_count_label = Some("一名嫌疑人".into());
+        assert!(!PoliceView::new(&state, &cfg, 1.0).pulsing());
+        state.visual_age_sec = 47.0;
+        state.location_age_sec = 47.0;
+        state.mobility_age_sec = 14.0;
+        state.tracker_age_sec = 78.5;
+        let old = PoliceView::new(&state, &cfg, 1.0);
+        assert!(old.visible() && !old.pulsing());
+        assert!(old.times.historical && old.times.separate_motion);
+        assert_eq!(old.times.header, Some(47));
+        assert_eq!(old.times.place, None);
+        assert_eq!(old.times.motion, Some(14));
+        assert_eq!(old.times.tracker, Some(60));
+        state.visual_state = PoliceVisualState::None;
+        state.mobility_age_sec = 47.0;
+        state.report_age_sec = 47.0;
+        let report = ReportTimes::new(&state, &cfg);
+        assert_eq!(report.header, Some(47));
+        assert!(report.historical && !report.separate_motion);
+        assert!(report.place.is_none() && report.motion.is_none());
     }
 
     #[test]

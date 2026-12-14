@@ -324,6 +324,37 @@ fn police_wanted_and_scanner_frames_draw_and_clear() -> Result<()> {
 }
 
 #[test]
+fn retained_reports_draw_after_five_minutes_and_clear_with_the_pursuit() -> Result<()> {
+    let render = offscreen_hud(1920, 1080)?;
+    let mut scanner = Scanner::new();
+    let mut db = database();
+    db.police.tracks[0].ui_annotation = Some(
+        r#"{
+            "visual":{"state":"lost","headline":"失去目视"},
+            "location":"海洋大道",
+            "mobility":"驾车 · 银色双门跑车",
+            "threat_tags":["高速逃逸"],
+            "deployments":[{"unit_label":"巡逻车","stage_label":"已到场","is_urgent":true}],
+            "major_event":{"title":"请求增援"}
+        }"#
+        .into(),
+    );
+    scanner.tick(2, Some(&db), 0.08);
+    put(&mut scanner.scanner, 0x260, 0u16.to_le_bytes());
+    let state = scanner.tick(2, Some(&db), 301.0);
+    assert!(state.card_alpha > 0.0 && !state.major_event.visible && !state.caption_visible);
+    assert_eq!(state.deployments.len(), 1);
+    let cfg = settings();
+    let ink = render(&frame(state), &cfg, "retained")?;
+    assert_eq!(ink.board_text.len(), 1, "{ink:?}");
+    assert!(ink.board_text[0] > 0 && ink.board_top > 162 && ink.board_bottom < 748);
+    assert_eq!(ink.police + ink.dialogue + ink.radio, 0);
+    let clean = render(&frame(scanner.tick(0, Some(&db), 0.08)), &cfg, "")?;
+    assert_eq!(clean.nontransparent, 0);
+    Ok(())
+}
+
+#[test]
 fn radio_and_dispatch_surround_dialogue_while_the_board_stays_clear_of_native_bars() -> Result<()> {
     let snap = preview();
     for (w, h) in [(1920, 1080), (3840, 2160)] {

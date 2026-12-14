@@ -1023,6 +1023,34 @@ mod tests {
     }
 
     #[test]
+    fn historical_reports_only_redraw_on_visible_age_or_alert_changes() {
+        let mut snap = wanted();
+        let cfg = LeonidaConfig::default();
+        let hash = |s: &HudSnapshot| compute_hud_content_hash(s, &cfg);
+        snap.police.deployments.push(DeploymentItem {
+            unit_label: "巡逻车".into(),
+            age_sec: 20.0,
+            remaining_sec: 0.02,
+            ..Default::default()
+        });
+        let fresh = hash(&snap);
+        snap.police.deployments[0].remaining_sec = 0.0;
+        assert_ne!(fresh, hash(&snap));
+        snap.police.deployments[0].age_sec = 60.3;
+        snap.police.mobility_text = Some("徒步".into());
+        snap.police.mobility_age_sec = 64.3;
+        snap.police.tracker_text = Some("定位中断".into());
+        snap.police.tracker_age_sec = 69.0;
+        let minute = hash(&snap);
+        snap.police.deployments[0].age_sec = 101.0;
+        snap.police.mobility_age_sec = 105.0;
+        snap.police.tracker_age_sec = 110.0;
+        assert_eq!(minute, hash(&snap));
+        snap.police.tracker_age_sec = 120.0;
+        assert_ne!(minute, hash(&snap));
+    }
+
+    #[test]
     fn only_visible_time_changes_trigger_redraws() {
         let mut snap = wanted();
         let cfg = LeonidaConfig::default();

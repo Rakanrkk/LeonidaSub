@@ -1,20 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 /// Mirrors GTA VI in-game Subtitle Size accessibility setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeSubtitleSize {
     Small,
+    #[default]
     Medium,
     Large,
     /// Custom or unknown value mapped to an explicit scale factor.
     Custom(u8),
-}
-
-impl Default for NativeSubtitleSize {
-    fn default() -> Self {
-        Self::Medium
-    }
 }
 
 impl NativeSubtitleSize {

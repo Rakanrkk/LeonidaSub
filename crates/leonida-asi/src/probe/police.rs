@@ -2,7 +2,8 @@ use super::{
     is_readable, natives, read_copy, read_ptr, Entity, HudSnapshot, LeonidaConfig, LiveProbeEngine,
     Ped, SubtitleDatabase,
 };
-use leonida_core::ChannelDisplayMode;
+use leonida_core::{ChannelDisplayMode, SubtitleCue};
+use leonida_db::PoliceDispatchFsm;
 use rustc_hash::FxHashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -20,11 +21,12 @@ struct ClipId {
     active: usize,
     player: usize,
     generation: u32,
-    wave: u32,
+    stream: u32,
 }
 
 struct Clip {
     id: ClipId,
+    wave: u32,
     source: Source,
     duration_ms: Option<u32>,
     elapsed_ms: u32,
@@ -32,16 +34,51 @@ struct Clip {
 
 #[derive(Default)]
 pub(super) struct Playback {
-    active: FxHashMap<ClipId, Lookup>,
+    active: FxHashMap<ClipId, Playing>,
     last_status: Option<Status>,
 }
 
-#[derive(PartialEq)]
+#[derive(Default)]
+struct Playing {
+    elapsed_sec: f32,
+    lookup: Lookup,
+}
+
+#[derive(Default)]
 enum Lookup {
+    #[default]
     Pending,
     Miss(Source, Option<u32>),
+    Loaded {
+        annotation: Option<String>,
+        cues: std::vec::IntoIter<SubtitleCue>,
+    },
     Applied,
     Suppressed,
+}
+
+impl Playing {
+    fn update(&mut self, fsm: &mut PoliceDispatchFsm, wanted: u8) {
+        let Lookup::Loaded { annotation, cues } = &mut self.lookup else {
+            return;
+        };
+        if wanted > 0 {
+            if let Some(report) = annotation.take() {
+                fsm.apply_annotation(&report, None, None, 0.0);
+            }
+        }
+        while cues
+            .as_slice()
+            .first()
+            .is_some_and(|c| c.start_sec <= self.elapsed_sec)
+        {
+            let cue = cues.next().unwrap();
+            fsm.set_caption(&cue.source, &cue.translated, cue.end_sec - self.elapsed_sec);
+        }
+        if annotation.is_none() && cues.len() == 0 {
+            self.lookup = Lookup::Applied;
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -128,8 +165,9 @@ impl LiveProbeEngine {
                 active,
                 player,
                 generation,
-                wave,
+                stream: wave & 0x1fff_ffff,
             },
+            wave,
             source,
             duration_ms: sound
                 .as_ref()
@@ -263,7 +301,8 @@ impl LiveProbeEngine {
         self.police_fsm.set_wanted_level(wanted);
         self.police_fsm.tick(dt_sec);
         let index = db.map(|db| &db.police).filter(|index| index.loaded);
-        let (reports, clips) = if cfg.police.display != ChannelDisplayMode::Off || force_dump {
+        let polling = cfg.police.display != ChannelDisplayMode::Off || force_dump;
+        let (reports, clips) = if polling {
             self.dispatch_clips(wanted)
         } else {
             (0, Vec::new())
@@ -272,67 +311,87 @@ impl LiveProbeEngine {
             active,
             last_status,
         } = &mut self.police_playback;
-        active.retain(|id, _| clips.iter().any(|clip| clip.id == *id));
-        if previous == 0 && wanted > 0 {
-            active.clear();
+        if polling {
+            active.retain(|id, _| clips.iter().any(|clip| clip.id == *id));
         }
         let clearing = previous > 0 && wanted == 0;
-        if clearing {
-            for state in active.values_mut() {
-                *state = Lookup::Suppressed;
+        for playing in active.values_mut() {
+            playing.elapsed_sec += dt_sec;
+            if clearing {
+                playing.lookup = Lookup::Suppressed;
             }
         }
         let mut matched = 0;
         for clip in clips.iter().rev() {
-            let state = active.entry(clip.id).or_insert(Lookup::Pending);
+            let playing = active.entry(clip.id).or_default();
+            let state = &mut playing.lookup;
             if clearing || matches!(state, Lookup::Applied | Lookup::Suppressed) {
                 continue;
             }
-            let Some(index) = index else { continue };
-            let wave = clip.id.wave;
-            let miss = Lookup::Miss(clip.source, clip.duration_ms);
-            if !force_dump && *state == miss {
+            if clip.elapsed_ms != u32::MAX {
+                playing.elapsed_sec = playing.elapsed_sec.max(clip.elapsed_ms as f32 / 1000.0);
+            }
+            if matches!(state, Lookup::Loaded { .. }) {
+                playing.update(&mut self.police_fsm, wanted);
                 continue;
             }
-            let Some(track) = index
+            let Some(index) = index else { continue };
+            let wave = clip.wave;
+            if !force_dump
+                && matches!(state, Lookup::Miss(source, ms) if *source == clip.source && *ms == clip.duration_ms)
+            {
+                continue;
+            }
+            let Some(mut track) = index
                 .resolve_dispatch(wave, clip.duration_ms)
                 .filter(|track| {
                     matches!(clip.source, Source::Phrase | Source::Scanner) || track.is_dispatch()
                 })
             else {
-                *state = miss;
-                if force_dump || cfg.general.probe_mode {
+                let scanner_owned =
+                    clip.source != Source::SpeechPool || self.anchors.g_police_scanner.is_some();
+                if force_dump
+                    || cfg.general.probe_mode
+                    || (scanner_owned && matches!(state, Lookup::Pending))
+                {
                     self.logger.line(&format!(
                         "[M3_MISS] W={wanted} via={:?} wave={wave:08X} ms={:?}",
                         clip.source, clip.duration_ms
                     ));
                 }
+                *state = Lookup::Miss(clip.source, clip.duration_ms);
                 continue;
             };
-            let cue = track
+            track
                 .cues
-                .iter()
-                .find(|c| !c.source.trim().is_empty() || !c.translated.trim().is_empty());
-            if cue.is_none() && track.ui_annotation.is_none() {
-                *state = miss;
+                .retain(|c| !c.source.trim().is_empty() || !c.translated.trim().is_empty());
+            if track.cues.is_empty() && track.ui_annotation.is_none() {
+                *state = Lookup::Miss(clip.source, clip.duration_ms);
                 continue;
             }
             let duration = clip
                 .duration_ms
                 .map_or(track.duration_sec, |ms| ms as f32 / 1000.0);
-            let elapsed = clip.elapsed_ms as f32 / 1000.0;
-            self.police_fsm.apply_annotation(
-                track.ui_annotation.as_deref().unwrap_or("{}"),
-                cue.map(|c| c.source.as_str()),
-                cue.map(|c| c.translated.as_str()),
-                duration - elapsed,
-            );
-            *state = Lookup::Applied;
+            let elapsed = playing.elapsed_sec;
+            if let [single] = track.cues.as_mut_slice() {
+                if single.start_sec <= 0.0 {
+                    single.end_sec = if elapsed == 0.0 {
+                        duration.max(1.5)
+                    } else {
+                        duration
+                    };
+                }
+            }
             matched += 1;
             self.logger.line(&format!(
-                "[M3_HIT] W={wanted} via={:?} wave={wave:08X} id={} t={:.2}/{:.2} caption={} metadata={}",
-                clip.source, track.id, elapsed, duration, cue.is_some(), track.ui_annotation.is_some()
+                "[M3_HIT] W={wanted} via={:?} wave={wave:08X} id={} t={:.2}/{:.2} caption={} metadata={} sound_ms={}",
+                clip.source, track.id, elapsed, duration, !track.cues.is_empty(), track.ui_annotation.is_some(), clip.duration_ms.unwrap_or_default()
             ));
+            *state = Lookup::Loaded {
+                annotation: track.ui_annotation,
+                cues: track.cues.into_iter(),
+            };
+            playing.update(&mut self.police_fsm, wanted);
         }
 
         snapshot.police = self.police_fsm.snapshot();
@@ -358,7 +417,10 @@ impl LiveProbeEngine {
             format!(
                 "W:{wanted} Q:{reports} playing={} matched={}",
                 clips.len(),
-                active.values().filter(|v| **v == Lookup::Applied).count()
+                active
+                    .values()
+                    .filter(|v| matches!(v.lookup, Lookup::Applied | Lookup::Loaded { .. }))
+                    .count()
             )
         } else {
             String::new()

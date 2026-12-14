@@ -50,6 +50,7 @@ width_px = 440.0
 show_header_card = true
 
 [radio]
+# Car radio captions sit above the main dialogue. Both radio channels share max_width_px.
 # Display mode: "off" | "target_only" | "source_only" | "bilingual"
 display = "target_only"
 bottom_margin_px = 130.0
@@ -81,6 +82,9 @@ head_z_offset_m = 0.34
 [police]
 # Display mode: "off" | "target_only" | "source_only" | "bilingual"
 display = "target_only"
+# Police speech is centered below the game's dialogue. Margins use 1080p reference pixels.
+show_caption = true
+caption_bottom_margin_px = 12.0
 show_status_card = true
 show_major_event_banner = true
 # Anchor: "top_left" | "top_right" | "bottom_left" | "bottom_right" | "above_minimap" | "below_wanted"

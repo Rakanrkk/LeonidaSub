@@ -114,6 +114,31 @@ fn playing_dispatch_survives_late_database_and_masks_the_stream_id() {
 }
 
 #[test]
+fn dispatch_cues_follow_their_own_timestamps_without_refreshing_tactics() {
+    let mut s = Scanner::new();
+    s.cfg.police.fact_expire_sec = 1.0;
+    let mut db = database();
+    let cues = &mut db.police.tracks[0].cues;
+    cues[0].start_sec = 0.35;
+    cues[0].end_sec = 0.8;
+    cues.push(SubtitleCue {
+        start_sec: 1.35,
+        end_sec: 1.9,
+        translated: "第二句".into(),
+        ..cues[0].clone()
+    });
+    let live = s.tick(2, Some(&db), 0.08);
+    assert!(!live.caption_visible);
+    assert_eq!(live.location_text.as_deref(), Some("港口"));
+    assert_eq!(s.tick(2, None, 0.42).caption_translated, "调度");
+    assert!(!s.tick(2, None, 0.48).caption_visible);
+    let live = s.tick(2, None, 0.50);
+    assert_eq!(live.caption_translated, "第二句");
+    assert!(live.location_text.is_none());
+    assert!(!s.tick(2, None, 0.7).caption_visible);
+}
+
+#[test]
 fn preloading_finished_and_unreadable_entries_are_not_subtitles() {
     let mut s = Scanner::new();
     let db = database();
@@ -146,6 +171,45 @@ fn clearing_stars_suppresses_the_old_clip_but_not_a_new_scanner_call() {
     assert!(new_call.location_text.is_none());
     assert!(s.tick(0, Some(&db), 0.08).caption_visible);
     assert!(!s.tick(0, Some(&db), 3.1).visible);
+}
+
+#[test]
+fn a_new_pursuit_does_not_restore_a_suppressed_clip() {
+    let db = database();
+    for disabled in [false, true] {
+        let mut s = Scanner::new();
+        assert!(s.tick(2, Some(&db), 0.08).caption_visible);
+        if disabled {
+            s.cfg.police.display = leonida_core::ChannelDisplayMode::Off;
+        }
+        assert!(!s.tick(0, Some(&db), 0.08).visible);
+        s.cfg.police.display = leonida_core::ChannelDisplayMode::TargetOnly;
+        let live = s.tick(1, Some(&db), 0.08);
+        assert!(live.card_alpha > 0.0);
+        assert!(!live.caption_visible && live.location_text.is_none());
+        put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
+        assert!(s.tick(1, Some(&db), 0.08).caption_visible);
+    }
+}
+
+#[test]
+fn gaining_stars_promotes_the_report_without_restarting_its_caption() {
+    let mut s = Scanner::new();
+    let db = database();
+    assert!(s.tick(0, Some(&db), 0.08).caption_visible);
+    let live = s.tick(1, Some(&db), 1.6);
+    assert!(live.caption_visible);
+    assert_eq!(live.location_text.as_deref(), Some("港口"));
+    assert!(!s.tick(1, Some(&db), 1.4).caption_visible);
+}
+
+#[test]
+fn a_wave_flag_change_is_not_a_new_line() {
+    let mut s = Scanner::new();
+    let db = database();
+    assert!(s.tick(1, Some(&db), 0.08).caption_visible);
+    put(&mut s.player, 0xa38, (WAVE & 0x1fff_ffff).to_le_bytes());
+    assert!(!s.tick(1, Some(&db), 3.1).caption_visible);
 }
 
 #[test]
@@ -332,4 +396,26 @@ fn real_scanner_wave_lookup_and_hud() {
     let (_, track) = db.police.resolve_u32(WAVE).unwrap();
     assert_eq!(track.id, "audio_68c21000_0978ff02");
     assert_eq!(live.caption_translated, track.cues[0].translated);
+
+    put(&mut s.player, 0xa38, 0x9ce7_0da3u32.to_le_bytes());
+    let vehicle = s.tick(2, Some(&db), 0.08);
+    assert!(vehicle.caption_translated.contains("肌肉车"));
+    assert_eq!(vehicle.mobility_text.as_deref(), Some("驾车 · 肌肉车"));
+    put(&mut s.player, 0xa38, 0x81ab_c8fcu32.to_le_bytes());
+    assert_eq!(
+        s.tick(2, Some(&db), 0.08).visual_state,
+        PoliceVisualState::VisualLost
+    );
+
+    let shared = 0x8a57_1a11;
+    assert!(db.police.resolve_dispatch(shared, None).is_none());
+    assert!(db.police.resolve_dispatch(shared, Some(500)).is_none());
+    assert_eq!(
+        db.police.resolve_dispatch(shared, Some(4040)).unwrap().id,
+        "audio_2912f000_0a571a11"
+    );
+    let mut s = Scanner::new();
+    put(&mut s.player, 0xa38, 0x8646_9336u32.to_le_bytes());
+    assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
+    assert!(s.tick(0, Some(&db), 0.55).caption_visible);
 }

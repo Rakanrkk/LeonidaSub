@@ -41,6 +41,20 @@ impl PoliceTrack {
     }
 }
 
+struct Variant {
+    id: Box<str>,
+    duration_ms: u32,
+}
+
+impl Variant {
+    fn new(id: String) -> Self {
+        Self {
+            id: id.into_boxed_str(),
+            duration_ms: 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PoliceIndex {
     pub loaded: bool,
@@ -54,7 +68,7 @@ pub struct PoliceIndex {
     /// Compact on-demand index for the 1.1M-row production police DB: `wave_hash(u32) -> bank(u64)`.
     /// Reconstructs `audio_<bank:x>_<wave:08x>` in O(1) without holding 3 GB of SQLite rows in RAM.
     wave_to_bank: FxHashMap<u32, u64>,
-    alternate_sources: FxHashMap<u32, Vec<String>>,
+    alternate_sources: FxHashMap<u32, Vec<Variant>>,
     sub_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
 }
@@ -93,7 +107,7 @@ impl PoliceIndex {
                 {
                     let mut wave_to_bank: FxHashMap<u32, u64> = FxHashMap::default();
                     wave_to_bank.reserve(1_120_000);
-                    let mut alternate_sources: FxHashMap<u32, Vec<String>> = FxHashMap::default();
+                    let mut alternate_sources: FxHashMap<u32, Vec<Variant>> = FxHashMap::default();
                     let mut indexed_sources = 0usize;
 
                     {
@@ -109,15 +123,28 @@ impl PoliceIndex {
                                     {
                                         slot.insert(bank);
                                     } else {
-                                        alternate_sources.entry(wave).or_default().push(aid);
+                                        alternate_sources
+                                            .entry(wave)
+                                            .or_default()
+                                            .push(Variant::new(aid));
                                     }
                                 } else if let Some(wave) = variant_stream(&aid) {
                                     indexed_sources += 1;
-                                    alternate_sources.entry(wave).or_default().push(aid);
+                                    alternate_sources
+                                        .entry(wave)
+                                        .or_default()
+                                        .push(Variant::new(aid));
                                 }
                             }
                         }
                     }
+
+                    for (&wave, variants) in &mut alternate_sources {
+                        if let Some(bank) = wave_to_bank.remove(&wave) {
+                            variants.push(Variant::new(format!("audio_{bank:x}_{wave:08x}")));
+                        }
+                    }
+                    index_variant_durations(&sub_conn, &mut alternate_sources)?;
 
                     let meta_conn = if meta_path.is_file() {
                         open_ro(&meta_path).ok().map(Mutex::new)
@@ -320,22 +347,20 @@ impl PoliceIndex {
         } else {
             stream
         };
-        let bank = self.wave_to_bank.get(&key);
-        let Some(others) = self.alternate_sources.get(&key) else {
-            return self.load_source(format!("audio_{:x}_{key:08x}", bank?));
-        };
-        if bank.is_none() && others.len() == 1 {
-            return self.load_source(others[0].clone());
+        if let Some(bank) = self.wave_to_bank.get(&key) {
+            return self.load_source(format!("audio_{bank:x}_{key:08x}"));
+        }
+        let variants = self.alternate_sources.get(&key)?;
+        if let [single] = variants.as_slice() {
+            return self.load_source(single.id.to_string());
         }
         let expected = duration_ms.filter(|&ms| ms > 0)?;
-        let mut matches = bank
-            .into_iter()
-            .map(|b| format!("audio_{b:x}_{key:08x}"))
-            .chain(others.iter().cloned())
-            .filter_map(|id| self.load_source(id))
-            .filter(|track| (track.duration_sec * 1000.0).round() as u32 == expected);
+        let mut matches = variants.iter().filter(|v| v.duration_ms == expected);
         let unique = matches.next()?;
-        matches.next().is_none().then_some(unique)
+        if matches.next().is_some() {
+            return None;
+        }
+        self.load_source(unique.id.to_string())
     }
 
     fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
@@ -399,6 +424,63 @@ impl PoliceIndex {
             ui_annotation,
         })
     }
+}
+
+fn index_variant_durations(
+    conn: &Connection,
+    variants: &mut FxHashMap<u32, Vec<Variant>>,
+) -> Result<()> {
+    if variants.is_empty()
+        || conn
+            .prepare("SELECT audio_id, b FROM subtitle_cue LIMIT 0")
+            .is_err()
+    {
+        return Ok(());
+    }
+    let indexed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('subtitle_cue') i, pragma_index_info(i.name) c
+            WHERE i.partial=0 AND c.seqno=0 AND c.name='audio_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !indexed {
+        let mut query = conn.prepare("SELECT audio_id, b FROM subtitle_cue")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let Ok(id) = row.get_ref(0)?.as_str() else {
+                continue;
+            };
+            let wave = parse_audio_bank_wave(id)
+                .map(|(_, wave)| wave)
+                .or_else(|| variant_stream(id));
+            let Some(shared) = wave.and_then(|w| variants.get_mut(&w)) else {
+                continue;
+            };
+            if let Some(variant) = shared.iter_mut().find(|v| v.id.as_ref() == id) {
+                let duration = row.get::<_, f32>(1).unwrap_or_default();
+                variant.duration_ms = variant.duration_ms.max((duration * 1000.0).round() as u32);
+            }
+        }
+        return Ok(());
+    }
+    // Read in B-tree order on the loader thread. The script thread only fetches the winning row.
+    let mut shared: Vec<_> = variants
+        .values_mut()
+        .filter(|v| v.len() > 1)
+        .flatten()
+        .collect();
+    shared.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut query = tx.prepare("SELECT MAX(b) FROM subtitle_cue WHERE audio_id = ?1")?;
+        for variant in shared {
+            let end: Option<f32> =
+                query.query_row([variant.id.as_ref()], |row| Ok(row.get(0).ok()))?;
+            variant.duration_ms = (end.unwrap_or_default() * 1000.0).round() as u32;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn open_ro(path: &Path) -> Result<Connection> {

@@ -24,19 +24,14 @@ pub enum OverlayAnchor {
     BelowWanted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "nits", rename_all = "snake_case")]
 pub enum HdrWhiteLevelMode {
     /// Follow Windows DISPLAYCONFIG_SDR_WHITE_LEVEL automatically.
+    #[default]
     Auto,
     /// Fixed paper white in nits (e.g. 500.0 to match RenoDX renodx_paper_white=500).
     FixedNits(f32),
-}
-
-impl Default for HdrWhiteLevelMode {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +180,8 @@ impl Default for NpcOverheadConfig {
 #[serde(default)]
 pub struct PoliceLayoutConfig {
     pub display: ChannelDisplayMode,
+    pub show_caption: bool,
+    pub caption_bottom_margin_px: f32,
     pub show_status_card: bool,
     pub show_major_event_banner: bool,
     pub anchor: OverlayAnchor,
@@ -198,6 +195,8 @@ impl Default for PoliceLayoutConfig {
     fn default() -> Self {
         Self {
             display: ChannelDisplayMode::TargetOnly,
+            show_caption: true,
+            caption_bottom_margin_px: 12.0,
             show_status_card: true,
             show_major_event_banner: true,
             anchor: OverlayAnchor::TopLeft,
@@ -317,7 +316,7 @@ impl ConfigWatcher {
 
     pub fn poll_reload(&mut self) -> Option<LeonidaConfig> {
         let mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok()?;
-        if self.last_mtime.map_or(true, |prev| mtime != prev) {
+        if self.last_mtime != Some(mtime) {
             self.last_mtime = Some(mtime);
             if let Ok(cfg) = LeonidaConfig::load_or_default(&self.path) {
                 return Some(cfg);
@@ -332,7 +331,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_approved_spec() {
+    fn default_channels_and_language() {
         let cfg = LeonidaConfig::default();
         assert_eq!(cfg.general.language, "zh-Hans");
         assert_eq!(cfg.music.display, ChannelDisplayMode::Bilingual);
@@ -340,6 +339,14 @@ mod tests {
         assert_eq!(cfg.npc.display, ChannelDisplayMode::TargetOnly);
         assert_eq!(cfg.police.display, ChannelDisplayMode::TargetOnly);
         assert!(cfg.npc.follow_native_subtitle_size);
+    }
+
+    #[test]
+    fn older_layouts_keep_the_independent_dispatch_line() {
+        let cfg: LeonidaConfig = toml::from_str("[police]\nshow_status_card = false").unwrap();
+        assert!(!cfg.police.show_status_card);
+        assert!(cfg.police.show_caption);
+        assert_eq!(cfg.police.caption_bottom_margin_px, 12.0);
     }
 
     #[test]

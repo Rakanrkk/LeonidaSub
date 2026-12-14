@@ -1,0 +1,120 @@
+"""Usage: python -m unittest discover -s scripts -p test_package_release.py"""
+
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import package_release as release
+
+
+def fixture(name: str) -> bytes:
+    data = bytearray(128)
+    data[:2] = b"MZ"
+    data[60] = 64
+    data[64:70] = b"PE\0\0\x64\x86"
+    if name.endswith(".asi"):
+        data[87] = 0x20
+        data.extend(b"LeonidaSub=")
+    else:
+        data.extend(b"LeonidaSub-Pack/")
+    data.extend(release.PACKAGE["version"].encode())
+    return bytes(data)
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_flat_archive_with_defaults_and_repeatable_hash(self):
+        real_payload = release.payload
+
+        def payload(name):
+            if name in release.BINS:
+                return fixture(name)
+            return real_payload(name)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, "payload", payload),
+            patch.object(release, "third_party_licenses", return_value=b"test notice"),
+        ):
+            root = Path(tmp)
+            release.package(root)
+            sums = (root / release.SUMS).read_bytes()
+            with zipfile.ZipFile(root / release.ARCHIVE) as archive:
+                self.assertEqual(len(archive.namelist()), 12)
+                self.assertEqual(archive.read(release.LICENSES), b"test notice")
+                self.assertTrue(all("/" not in name for name in archive.namelist()))
+                self.assertEqual(
+                    archive.read("LeonidaSub.toml"),
+                    archive.read("LeonidaSub.example.toml"),
+                )
+                for name in ("install-subtitles.bat", "update-leonidasub.bat"):
+                    self.assertNotIn(b"\n", archive.read(name).replace(b"\r\n", b""))
+            release.package(root)
+            self.assertEqual(sums, (root / release.SUMS).read_bytes())
+            (root / release.ARCHIVE).write_bytes(b"broken")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                release.verify(root)
+
+    def test_rejects_wrong_architecture_version_and_private_paths(self):
+        name = "LeonidaSub.asi"
+        data = fixture(name)
+        for invalid in (
+            data[:68] + b"\x4c\x01" + data[70:],
+            data + b"0",
+            data + b"C:\\Users\\tester\\.cargo\\src",
+            data + "d:/Users/测试/project".encode("utf-16-le"),
+            fixture("leonidasub-pack.exe"),
+        ):
+            with self.assertRaises(ValueError):
+                release.validate(name, invalid)
+
+    def test_tag_mismatch_stops_before_build(self):
+        with (
+            patch.dict(os.environ, GITHUB_REF="refs/tags/v0.0.0-invalid"),
+            patch("sys.argv", ["package_release.py"]),
+            patch("sys.stderr", new_callable=io.StringIO) as errors,
+            patch.object(release, "build") as build,
+        ):
+            with self.assertRaises(SystemExit):
+                release.main()
+            self.assertIn("Cargo version", errors.getvalue())
+            build.assert_not_called()
+
+    def test_notes_are_limited_to_exact_tag(self):
+        body = "### Changes\n\n- English\n\n### 更新\n\n- 中文\n"
+        heading = f"## {release.TAG} (2026-12-14)"
+        changelog = f"## {release.TAG}0 (Unreleased)\n\nLater\n\n{heading}\n\n{body}\n## Earlier\n\nEarlier"
+        self.assertEqual(release.release_notes(changelog, publishing=True), body)
+        for invalid in (
+            changelog.replace("2026-12-14", "Unreleased"),
+            changelog.replace(heading, "## Other"),
+            changelog + "\n" + heading + "\n\nTwice",
+            changelog.replace(body, ""),
+        ):
+            with self.assertRaises(ValueError):
+                release.release_notes(invalid, publishing=True)
+
+    def test_archive_links_follow_the_tag(self):
+        markdown = """<img src="docs/assets/hud.png">
+![HUD](./docs/assets/hud.png)
+[Report](.github/ISSUE_TEMPLATE/bug.yml)
+[Security](SECURITY.md#report)
+[Guide](README.md)
+[Section](#readme)
+[External](https://example.com/guide)
+"""
+        actual = release.portable_links(markdown, in_zip=True)
+        repo = release.PACKAGE["repository"]
+        raw = repo.replace("github.com", "raw.githubusercontent.com")
+        self.assertEqual(actual.count(f"{raw}/{release.TAG}/docs/assets/hud.png"), 2)
+        for name in (".github/ISSUE_TEMPLATE/bug.yml", "SECURITY.md#report"):
+            self.assertIn(f"{repo}/blob/{release.TAG}/{name}", actual)
+        for link in ("README.md", "#readme", "https://example.com/guide"):
+            self.assertIn(f"]({link})", actual)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,68 +2,133 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   build-windows-x64:
     runs-on: windows-latest
-    permissions:
-      contents: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      - name: Install Rust 1.98.1
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt, clippy
 
-      - name: Run tests
-        run: cargo test --workspace
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Build release artifacts
-        run: cargo build --release -p leonida-asi -p leonida-pack -p leonida-render
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
-      - name: Package release archive
-        shell: pwsh
-        run: |
-          $stage = "dist"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/LeonidaSub.dll" "$stage/LeonidaSub.asi"
-          Copy-Item "target/release/leonidasub-pack.exe" "$stage/leonidasub-pack.exe"
-          Copy-Item "LeonidaSub.example.toml" "$stage/LeonidaSub.toml"
-          Copy-Item "LeonidaSub.example.toml" "$stage/LeonidaSub.example.toml"
-          Copy-Item "scripts/install-subtitles.bat" "$stage/install-subtitles.bat"
-          Copy-Item "scripts/update-leonidasub.bat" "$stage/update-leonidasub.bat"
-          Copy-Item "LICENSE" "$stage/LICENSE"
-          Copy-Item "NOTICE.md" "$stage/NOTICE.md"
-          Copy-Item "README.md" "$stage/README.md"
-          Copy-Item "README.zh-CN.md" "$stage/README.zh-CN.md"
-          Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
+      - name: Lint all Rust targets
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
-          Compress-Archive -Path "$stage/*" -DestinationPath "LeonidaSub-windows-x64.zip" -Force
+      - name: Run workspace tests
+        run: cargo test --locked --workspace
 
-          $zipHash = (Get-FileHash -Algorithm SHA256 "LeonidaSub-windows-x64.zip").Hash.ToLowerInvariant()
-          "$zipHash  LeonidaSub-windows-x64.zip" | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
+      - name: Test release packaging
+        run: python -m unittest discover -s scripts -p "test_*.py"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Build and verify release archive
+        run: python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
+
+      - name: Exercise the updater against the packaged release
+        env:
+          LEONIDASUB_TEST_RELEASE_DIR: target/dist
+        run: cargo test --locked -p leonida-pack installs_packaged_release
+
+      - name: Upload verified build
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LeonidaSub-windows-x64
+          overwrite: true
+          if-no-files-found: error
           path: |
-            LeonidaSub-windows-x64.zip
-            SHA256SUMS.txt
+            target/dist/LeonidaSub-windows-x64.zip
+            target/dist/SHA256SUMS.txt
+            target/dist/RELEASE_NOTES.md
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: build-windows-x64
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Download verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          generate_release_notes: true
-          files: |
-            LeonidaSub-windows-x64.zip
-            SHA256SUMS.txt
+          artifact-ids: ${{ needs.build-windows-x64.outputs.artifact-id }}
+          digest-mismatch: error
+          merge-multiple: true
+
+      - name: Verify, stage and publish the tagged release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          zip=LeonidaSub-windows-x64.zip
+          notes=RELEASE_NOTES.md
+          test -s "$notes"
+          verify_archive() {
+            local sum
+            sum=$(sha256sum "$zip")
+            test "${sum%% *}  $zip" = "$(cat SHA256SUMS.txt)"
+          }
+          verify_archive
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+
+          state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -rs --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] |
+              if length == 0 then "new"
+              elif length > 1 then error("Duplicate releases for tag")
+              elif .[0].draft then "draft"
+              else "published" end')
+          if [[ "$state" == new ]]; then
+            gh release create "$tag" --verify-tag --draft --title "LeonidaSub $tag" --notes-file "$notes"
+          elif [[ "$state" == draft ]]; then
+            gh release edit "$tag" --tag "$tag" --verify-tag --title "LeonidaSub $tag" --notes-file "$notes"
+          fi
+          if [[ "$state" != published ]]; then
+            test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+            gh release upload "$tag" "$zip" SHA256SUMS.txt --clobber
+          fi
+
+          gh release view "$tag" --json assets |
+            jq -e --arg zip "$zip" '([.assets[].name] | sort) == [$zip, "SHA256SUMS.txt"]'
+          gh release download "$tag" --pattern "$zip" --pattern SHA256SUMS.txt --dir remote
+          (cd remote && verify_archive)
+          if [[ "$state" == published ]]; then
+            echo "$tag already published. Verified existing assets."
+            exit 0
+          fi
+          cmp "$zip" "remote/$zip"
+          cmp SHA256SUMS.txt remote/SHA256SUMS.txt
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release edit "$tag" --tag "$tag" --verify-tag --draft=false --prerelease=false
+          gh release view "$tag" --json isDraft,isPrerelease,url |
+            jq -er 'select(.isDraft == false and .isPrerelease == false) | .url'

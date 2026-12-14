@@ -1,20 +1,43 @@
-# Third-Party Notices & Attributions
+# Third-party notices
 
-LeonidaSub is an original, clean-room, MIT-licensed `.asi` plugin written in Rust.
-This repository does not contain or redistribute game binaries, audio assets, proprietary fonts, or third-party subtitle databases.
+LeonidaSub's own code is licensed under the [MIT License](LICENSE).
+Release archives include `THIRD-PARTY-LICENSES.txt` for the dependencies of
+`LeonidaSub.asi` and `leonidasub-pack.exe`.
 
-## Core Ecosystem & ABI References
+## ViceHook and GTA VI NativeDB
 
-- **ViceHook** ([`0x000NULL/vicehook`](https://github.com/0x000NULL/vicehook)) — **MIT License**
-  - Script hook ABI specification, `.asi` plugin lifecycle, and dynamic export table for GTA VI PC compatibility layers.
-- **GTA VI NativeDB** (distributed via ViceHook `data/natives-1794606036.json`) — **CC BY 4.0**
-  - Native hash registry, RAGE 9 parameter layout, and 1.0.2.1 RVA metadata.
+[ViceHook](https://github.com/0x000NULL/vicehook) provides the plugin API and is installed separately.
+© 2026 Ethan Aldrich. [MIT License](https://github.com/0x000NULL/vicehook/blob/main/LICENSE).
 
-## External Community Subtitle Datasets & Design Credits
+The [ScriptHook VI contributors](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md)
+license the [GTA VI NativeDB for build 1794606036](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/db/1794606036/native_table_full.json)
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+LeonidaSub converts selected names and IDs from [ViceHook's copy](https://github.com/0x000NULL/vicehook/blob/main/data/natives-1794606036.json)
+into Rust constants. The license covers the contributors' rights in the database.
+Rockstar Games and Take-Two Interactive retain their rights in the game and its trademarks.
 
-- **Veyra-LocalizationPlus** ([`liusihang/Veyra-LocalizationPlus`](https://github.com/liusihang/Veyra-LocalizationPlus)) & **GTAVI-LocalizationPlus-Translations** ([`liusihang/GTAVI-LocalizationPlus-Translations`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)) — **GPL-3.0 / Community Translation Packs**
-  - LeonidaSub contains zero source code copied from `Veyra-LocalizationPlus`.
-  - Its right-side lyrics panel layout and top-left 3-part police tactical dispatch card design were inspired by the community HUD conventions established by `Veyra-LocalizationPlus`, re-implemented clean-room in Rust + Direct2D/DirectComposition.
-  - `leonidasub-pack` fetches or strips user-installed external SQLite subtitle tables from the official upstream GitHub Releases at runtime. Users are responsible for complying with the license terms of any third-party subtitle translation packs they install.
-- **Kerosene** ([`ACDevkit/Kerosene`](https://github.com/ACDevkit/Kerosene)) & **VODKA / LarpCity / Darner / VIctory**
-  - Compatibility testing and hotkey de-confliction across GTA VI PC compatibility layers.
+NativeDB rates the selected names as `corroborated` with the following exceptions.
+
+| Rating | Names |
+| --- | --- |
+| `verified-medium` | `PLAYER_PED_ID`, `GET_ENTITY_COORDS`, `GET_PLAYER_WANTED_LEVEL` |
+| `inferred-medium` | `GET_PLAYER_RADIO_STATION_GENRE`, `GET_AMBIENT_VOICE_NAME_HASH`, `ENABLE_MOVIE_SUBTITLES` |
+| `guide` | `_GET_LAST_PLAYED_SPEECH_FOR_PED`, `_GET_CRIME_DISPATCH_TYPE_FOR_PLAYER` |
+
+## Subtitle databases and HUD credits
+
+[Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)
+inspired the lyrics panel and police dispatch display.
+[Richard Lew (`@liusihang`)](https://github.com/liusihang/Veyra-LocalizationPlus/blob/main/THIRD_PARTY_NOTICES.md)
+authored LocalizationPlus, with contributions from `@zeke-chin` to the lyrics layout.
+Veyra software © 2026 Likely7 and Veyra contributors.
+[GPL-3.0-only](https://github.com/liusihang/Veyra-LocalizationPlus/blob/main/NOTICE.md).
+
+Subtitle databases are installed separately. `leonidasub-pack` can extract data from the
+[LocalizationPlus 2026.12.7 release](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7)
+or from a local GameSub installation.
+
+[GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)
+contributors license their original translations and glossary entries under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) to the extent they hold the rights.
+The license excludes third-party material such as game dialogue, transcripts, lyrics and names.

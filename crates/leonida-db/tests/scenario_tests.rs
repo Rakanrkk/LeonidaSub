@@ -33,8 +33,10 @@ fn build_test_npc_index() -> NpcIndex {
     idx.tracks.push(track);
     idx.by_container_hash.insert(0xAABB_CCDD, 0);
     idx.by_stream_id.insert(0x1122_3344, 0);
-    idx.by_container_stream.insert((0xAABB_CCDD, 0x1122_3344), 0);
-    idx.by_voice_ctx_var.insert((0x5555_6666, 0x7777_8888, 1), 0);
+    idx.by_container_stream
+        .insert((0xAABB_CCDD, 0x1122_3344), 0);
+    idx.by_voice_ctx_var
+        .insert((0x5555_6666, 0x7777_8888, 1), 0);
     idx
 }
 
@@ -67,6 +69,206 @@ fn npc_multi_cue_progression_and_noisy_small_int_isolation() {
     // Noisy small integers alone without matching voice/ctx must NOT resolve anything
     let noise_only = [1u32, 2, 3, 0, 0xFFFF_FFFF];
     assert!(idx.resolve_exact_from_words(&noise_only, 0, 0).is_none());
+}
+
+#[test]
+fn npc_resolve_speech_exact_distinguishes_sequential_takes_without_wrong_fallback() {
+    let mut idx = NpcIndex::default();
+    let voice = 0x1555_1234;
+    let ctx = 0x2666_5678;
+    let ch = 0x3777_3456;
+    for (i, (sid, name)) in [
+        (0x0512_88F6u32, "ambient_01"),
+        (0x168D_EBEDu32, "ambient_02"),
+        (0x03DF_C691u32, "ambient_03"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        idx.tracks.push(NpcTrack {
+            n: i as i64 + 1,
+            audio_id: format!("sample_{sid:08x}"),
+            title: name.to_string(),
+            original_name: name.to_string(),
+            duration_sec: 4.0,
+            cue_start: 0,
+            cue_len: 0,
+        });
+        idx.by_container_stream.insert((ch, sid), i);
+        idx.by_voice_stream.insert((voice, sid), i);
+        idx.by_voice_ctx_var.insert((voice, ctx, (i + 1) as u16), i);
+        idx.by_voice_context.entry((voice, ctx)).or_insert(2); // intentionally points at _03
+    }
+
+    // 1. Exact (container_hash, 32-bit wave_hash masked to 29-bit) -> take _01
+    let r1 = idx
+        .resolve_speech_exact(ch, voice, 0, 0xC512_88F6, ctx, 1)
+        .expect("take 01 must match");
+    assert_eq!(r1.0, "container+stream");
+    assert_eq!(r1.1, 0);
+
+    // 2. Exact (voice_hash, wave_hash) without container_hash -> take _02
+    let r2 = idx
+        .resolve_speech_exact(0, voice, 0, 0xD68D_EBED, ctx, 2)
+        .expect("take 02 must match");
+    assert_eq!(r2.0, "voice+stream");
+    assert_eq!(r2.1, 1);
+
+    // 3. Exact (voice_hash, ctx_hash, variation) -> take _03
+    let r3 = idx
+        .resolve_speech_exact(0, voice, 0, 0, ctx, 3)
+        .expect("take 03 must match");
+    assert_eq!(r3.0, "voice+ctx+var");
+    assert_eq!(r3.1, 2);
+
+    // 4. Unindexed variation _09 must return None (NEVER fall back to wrong take _03!)
+    assert!(idx.resolve_speech_exact(0, voice, 0, 0, ctx, 9).is_none());
+    idx.by_voice_hash.insert(voice, 0);
+    assert!(idx
+        .resolve_exact_from_words_with_var(&[voice], ctx, 0, Some(9))
+        .is_none());
+}
+
+#[test]
+fn npc_wave_disagreement_cannot_replay_an_older_take() {
+    let mut idx = build_test_npc_index();
+    let voice = 0x5555_6666;
+    let ctx = 0x7777_8888;
+    assert!(idx
+        .resolve_speech_exact(0x1436, voice, 0, 0xabcd_0001, ctx, 1)
+        .is_none());
+    idx.by_voice_ctx_var.insert((voice, ctx, 301), 0);
+    assert!(idx.resolve_speech_exact(0, voice, 0, 0, ctx, 301).is_some());
+    assert!(idx
+        .resolve_speech_exact(0, voice, 0, 0, ctx, 65537)
+        .is_none());
+}
+
+#[test]
+fn npc_database_rejects_colliding_tracks_and_reads_explicit_take() {
+    let root = std::env::temp_dir().join(format!("leonida_npc_collision_{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("tracks.sqlite")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+        INSERT INTO tracks VALUES
+            (1,'first','',1,'{"original_name":"first_01","bank":"111","stream_id":"01234567","voice_hashes":["11111111"],"container_hash":"22222222","context_hash":"33333333"}'),
+            (2,'second','',1,'{"original_name":"second_01","bank":"222","stream_id":"01234567","voice_hashes":["11111111"],"container_hash":"22222222","context_hash":"33333333"}'),
+            (3,'third','',1,'{"original_name":"variant","stream_id":"12345678","voice_hashes":["11111111"],"context_hash":"33333333","take":4}');"#,
+    ).unwrap();
+    drop(db);
+    let idx = NpcIndex::load(&root, "zh-Hans").unwrap();
+    std::fs::remove_file(root.join("tracks.sqlite")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+    let voice = 0x1111_1111;
+    let ctx = 0x3333_3333;
+    assert!(idx
+        .resolve_speech_exact(0x2222_2222, voice, 0, 0x8123_4567, ctx, 1)
+        .is_none());
+    assert!(idx.resolve_speech_exact(0, voice, 0, 0, ctx, 1).is_none());
+    assert!(idx.resolve_exact_from_words(&[voice], ctx, 0).is_none());
+    assert_eq!(
+        idx.resolve_speech_exact(0, voice, 0, 0, ctx, 4)
+            .unwrap()
+            .2
+            .audio_id,
+        "third"
+    );
+    assert_eq!(
+        idx.resolve_speech_exact(0, voice, 0, 0x9234_5678, 0, 0)
+            .unwrap()
+            .2
+            .audio_id,
+        "third"
+    );
+}
+
+#[test]
+fn npc_real_lookup_distinguishes_streams_from_unindexed_speech() {
+    let Some(root) = std::env::var_os("LEONIDASUB_TEST_DB_DIR") else {
+        return;
+    };
+    let idx = NpcIndex::load(&std::path::Path::new(&root).join("npc"), "zh-Hans").unwrap();
+    let started = std::time::Instant::now();
+    for (&(voice, stream), &i) in &idx.by_voice_stream {
+        assert_eq!(
+            idx.resolve_speech_exact(0, voice, 0, stream | 0xe000_0000, 0, 0)
+                .map(|t| t.1),
+            Some(i)
+        );
+    }
+    for (&(container, stream), &i) in &idx.by_container_stream {
+        assert_eq!(
+            idx.resolve_speech_exact(container, 0, 0, stream | 0x8000_0000, 0, 0)
+                .map(|t| t.1),
+            Some(i)
+        );
+    }
+    eprintln!(
+        "{} NPC voice and container lookups in {:?}",
+        idx.by_voice_stream.len() + idx.by_container_stream.len(),
+        started.elapsed()
+    );
+    for track in &idx.tracks {
+        for cue in idx.track_cues(track) {
+            assert!(std::ptr::eq(idx.cue_at(track, cue.start_sec).unwrap(), cue));
+            assert!(!idx
+                .cue_at(track, cue.end_sec)
+                .is_some_and(|c| std::ptr::eq(c, cue)));
+        }
+    }
+    for (voice, wave, expected) in [
+        (0x2c62_e49b, 0xa44d_2338, "audio_3bfeac000_044d2338"),
+        (0x64ae_229c, 0x6d4e_135b, "audio_41afc0000_0d4e135b"),
+    ] {
+        let (_, _, track) = idx.resolve_speech_exact(0, voice, 0, wave, 0, 0).unwrap();
+        assert_eq!(track.audio_id, expected);
+    }
+    let (_, _, track) = idx
+        .resolve_speech_exact(0, 0x5a6c_098e, 0, 0, 0x94bf_efde, 1)
+        .unwrap();
+    assert_eq!(track.audio_id, "audio_36d45e000_0408719a");
+    assert!(idx.cue_at(track, 0.0).is_none());
+    assert!(idx.cue_at(track, 0.15).is_some());
+    assert!(idx
+        .resolve_speech_exact(0x1436, 0x1472_cd9f, 0, 0x3563_6454, 0x5406_0c58, 1)
+        .is_none());
+}
+
+#[test]
+fn npc_diagnostic_can_find_exact_evidence_after_noisy_candidates() {
+    let mut idx = build_test_npc_index();
+    let mut words = Vec::new();
+    for i in 1..=10 {
+        let container = 0xaaaa_0000 + i;
+        let stream = 0x1555_0000 + i;
+        idx.by_container_hash.insert(container, 0);
+        idx.by_stream_id.insert(stream, 0);
+        words.extend([container, stream]);
+    }
+    words.extend([0xaabb_ccdd, 0xd122_3344]);
+    assert_eq!(
+        idx.resolve_exact_from_words(&words, 0, 0).map(|x| x.1),
+        Some(0)
+    );
+}
+
+#[test]
+fn npc_does_not_choose_between_conflicting_active_speakers() {
+    let mut idx = build_test_npc_index();
+    let mut other = idx.tracks[0].clone();
+    other.audio_id = "other".into();
+    idx.tracks.push(other);
+    idx.by_voice_stream.insert((0x5555_6666, 0x1122_3344), 0);
+    idx.by_voice_stream.insert((0x9999_aaaa, 0x1122_3344), 1);
+    idx.by_voice_ctx_var
+        .insert((0x9999_aaaa, 0x7777_8888, 1), 1);
+    assert!(idx
+        .resolve_speech_exact(0, 0x5555_6666, 0x9999_aaaa, 0x1122_3344, 0, 0)
+        .is_none());
+    assert!(idx
+        .resolve_speech_exact(0, 0x5555_6666, 0x9999_aaaa, 0, 0x7777_8888, 1)
+        .is_none());
 }
 
 #[test]

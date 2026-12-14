@@ -1,0 +1,276 @@
+use super::*;
+use crate::anchors::ResolvedAnchors;
+use std::path::PathBuf;
+
+#[test]
+fn npc_active_slot_after_four_waiting_slots_can_supply_voice() {
+    let engine = LiveProbeEngine::new(ResolvedAnchors::default(), PathBuf::new());
+    let mut active = vec![0u8; 0x2b0];
+    let mut player = vec![0u8; 0xa48];
+    player[0xa30..0xa34].copy_from_slice(&0x12345678u32.to_le_bytes());
+    player[0xa38..0xa3c].copy_from_slice(&0xe1234567u32.to_le_bytes());
+    active[0x1c8..0x1d0].copy_from_slice(&(player.as_ptr() as usize).to_le_bytes());
+    active[0x214..0x218].copy_from_slice(&5u32.to_le_bytes());
+    active[0x2ac] = 2;
+    let entries = Box::new([0, 0, 0, 0, active.as_ptr() as usize]);
+    let mut speech = [0u8; 0x60];
+    speech[0x10..0x18].copy_from_slice(&(entries.as_ptr() as usize).to_le_bytes());
+    speech[0x18..0x1c].copy_from_slice(&[5, 0, 5, 0]);
+    speech[0x58] = 2;
+    let info = engine.read_active_speech_info(speech.as_ptr() as usize);
+    assert!(info.is_some());
+}
+
+fn index() -> NpcIndex {
+    let mut idx = NpcIndex::default();
+    for (name, voice) in [("first", 0x1111_1111), ("second", 0x2222_2222)] {
+        let i = idx.tracks.len();
+        idx.tracks.push(leonida_db::NpcTrack {
+            n: i as i64,
+            audio_id: name.into(),
+            title: name.into(),
+            original_name: name.into(),
+            duration_sec: 4.0,
+            cue_start: idx.cues_pool.len() as u32,
+            cue_len: 2,
+        });
+        for (a, b, suffix) in [(0.6, 1.0, "A"), (2.0, 3.5, "B")] {
+            idx.cues_pool.push(SubtitleCue {
+                start_sec: a,
+                end_sec: b,
+                source: format!("{name}-{suffix}"),
+                translated: String::new(),
+                speaker: None,
+            });
+        }
+        idx.by_voice_stream.insert((voice, 0x1234567), i);
+        idx.by_container_stream.insert((voice, 0x1234567), i);
+        idx.by_voice_ctx_var.insert((voice, 0x3456789a, 1), i);
+    }
+    idx
+}
+
+fn speaker() -> Speaker {
+    Speaker {
+        source: Source {
+            audio_id: 123,
+            speech: 0,
+            ped: None,
+        },
+        playback: None,
+        seen: true,
+    }
+}
+
+fn speech() -> Speech {
+    Speech {
+        id: Instance {
+            active: 1,
+            player: 2,
+            handle: 3,
+            sound: None,
+        },
+        keys: Keys {
+            voice0: 0x1111_1111,
+            wave: 0xc1234567,
+            context: 0x3456_789a,
+            take: 1,
+            ..Default::default()
+        },
+        elapsed_ms: None,
+    }
+}
+
+fn line<'a>(speaker: &Speaker, index: &'a NpcIndex, now: Instant) -> Option<&'a str> {
+    speaker.cue(index, now).map(|cue| cue.source.as_str())
+}
+
+#[test]
+fn leading_silence_gaps_and_boundaries_follow_the_clock() {
+    let idx = index();
+    let mut sp = speaker();
+    let mut say = speech();
+    let now = Instant::now();
+    sp.update(say, &idx, now, |hit| {
+        assert_eq!(hit, Some(("voice+stream", 0)))
+    });
+    for (millis, expected) in [
+        (0, None),
+        (300, None),
+        (599, None),
+        (600, Some("first-A")),
+        (1000, None),
+        (1999, None),
+        (2000, Some("first-B")),
+        (3500, None),
+    ] {
+        assert_eq!(
+            line(&sp, &idx, now + Duration::from_millis(millis)),
+            expected
+        );
+    }
+    say.id.sound = Some(11);
+    for (ms, expected) in [
+        (0, None),
+        (670, Some("first-A")),
+        (1700, None),
+        (2400, Some("first-B")),
+        (0, None),
+    ] {
+        say.elapsed_ms = Some(ms);
+        sp.update(say, &idx, now, |_| panic!("same lookup"));
+        assert_eq!(line(&sp, &idx, now), expected);
+    }
+}
+
+#[test]
+fn changing_keys_retry_negative_results_and_reused_slots_restart_the_clock() {
+    let idx = index();
+    let mut sp = speaker();
+    let mut say = speech();
+    say.keys.voice0 = 0;
+    let t = Instant::now();
+    sp.update(say, &idx, t, |hit| assert_eq!(hit, None));
+    let later = t + Duration::from_millis(750);
+    sp.update(say, &idx, later, |_| panic!("cached miss"));
+    say.keys.voice1 = 0x1111_1111;
+    sp.update(say, &idx, later, |hit| {
+        assert_eq!(hit, Some(("voice+stream", 0)))
+    });
+    assert_eq!(line(&sp, &idx, later), Some("first-A"));
+    say.keys.voice1 = 0;
+    sp.update(say, &idx, later, |hit| assert_eq!(hit, None));
+    say.keys.container = 0x2222_2222;
+    say.elapsed_ms = Some(2220);
+    sp.update(say, &idx, later, |hit| {
+        assert_eq!(hit, Some(("container+stream", 1)))
+    });
+    assert_eq!(line(&sp, &idx, later), Some("second-B"));
+    say.elapsed_ms = None;
+    say.id.handle += 1;
+    sp.update(say, &idx, later, |hit| assert!(hit.is_some()));
+    assert_eq!(line(&sp, &idx, later), None);
+    assert_eq!(
+        line(&sp, &idx, later + Duration::from_millis(640)),
+        Some("second-A")
+    );
+    say.id.sound = Some(123);
+    sp.update(say, &idx, later, |_| panic!("same handle"));
+    say.id.sound = Some(124);
+    let next = later + Duration::from_millis(700);
+    sp.update(say, &idx, next, |hit| assert!(hit.is_some()));
+    assert_eq!(line(&sp, &idx, next), None);
+}
+
+#[test]
+fn no_active_channel_or_no_database_drops_all_speakers() {
+    let mut engine = LiveProbeEngine::new(Default::default(), PathBuf::new());
+    let db = SubtitleDatabase {
+        npc: index(),
+        ..Default::default()
+    };
+    let mut cfg = LeonidaConfig::default();
+    let mut snapshot = HudSnapshot::default();
+    for (mode, max_speakers, db) in [
+        (ChannelDisplayMode::Off, 1, Some(&db)),
+        (ChannelDisplayMode::TargetOnly, 0, Some(&db)),
+        (ChannelDisplayMode::TargetOnly, 1, None),
+    ] {
+        engine.npc.remember(77, speaker().source);
+        engine.npc.last_player_pos = Some(ScrVector3::new(1.0, 1.0, 1.0));
+        cfg.npc.display = mode;
+        cfg.npc.max_simultaneous = max_speakers;
+        engine.poll_ped_speech(Ped::NONE, db, &cfg, &mut snapshot, true, false);
+        assert!(engine.npc.speakers.is_empty() && engine.npc.last_player_pos.is_none());
+        assert!(snapshot.overhead_captions.is_empty());
+    }
+}
+
+#[test]
+fn database_switch_keeps_runtime_identity_but_forgets_all_tracks() {
+    let anchors = ResolvedAnchors {
+        game_base: 42,
+        ..Default::default()
+    };
+    let mut engine = LiveProbeEngine::new(anchors, PathBuf::new());
+    let start = engine.logger.start;
+    engine.npc.remember(123, speaker().source);
+    engine.active_music = Some((100, "music".into()));
+    engine.active_radio = Some((200, "radio".into()));
+    engine.last_wanted_level = 4;
+    engine.last_slow_poll = Some(Instant::now());
+    engine.db_was_ready = true;
+    engine.reset_for_database();
+    assert_eq!(engine.anchors.game_base, 42);
+    assert_eq!(engine.logger.start, start);
+    assert!(engine.npc.speakers.is_empty());
+    assert!(engine.active_music.is_none() && engine.active_radio.is_none());
+    assert_eq!(engine.last_wanted_level, 0);
+    assert!(engine.last_slow_poll.is_none() && !engine.db_was_ready);
+}
+
+fn put<const N: usize>(buf: &mut [u8], offset: usize, value: [u8; N]) {
+    buf[offset..offset + N].copy_from_slice(&value);
+}
+
+#[test]
+fn only_matching_live_sound_slots_supply_the_clock() {
+    let mut player = vec![0u8; 0xa48];
+    let mut active = vec![0u8; 0x2b0];
+    let mut bucket = vec![0u8; 0x8ad0];
+    let mut sound = vec![0u8; 0x130];
+    let mut request = [0x01234567u32, 0, 0x00001436];
+    let table = [0x130u32, 12, 1];
+    let root = bucket.as_ptr() as usize;
+    let anchors = ResolvedAnchors {
+        g_sound_slot_stride: Some(table.as_ptr() as usize),
+        g_sound_pool_buckets_slot: Some((&root as *const usize) as usize),
+        vt_speech_sound: Some(0x12345678),
+        ..Default::default()
+    };
+    let engine = LiveProbeEngine::new(anchors, PathBuf::new());
+    put(&mut bucket, 0x8aa8, 1u16.to_le_bytes());
+    put(&mut bucket, 0x8aae, 1u16.to_le_bytes());
+    put(&mut bucket, 0x8ab8, (sound.as_ptr() as usize).to_le_bytes());
+    put(
+        &mut bucket,
+        0x8ac0,
+        (request.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut bucket, 0x6208, 88u32.to_le_bytes());
+    put(&mut sound, 0, 0x12345678usize.to_le_bytes());
+    put(&mut sound, 0x114, 710u32.to_le_bytes());
+    put(&mut sound, 0x118, 3600u32.to_le_bytes());
+    sound[0xfe] = 2;
+    put(&mut player, 0x1c8, 88u64.to_le_bytes());
+    put(&mut player, 0xa30, 0x11111111u32.to_le_bytes());
+    put(&mut player, 0xa38, 0xc1234567u32.to_le_bytes());
+    put(&mut active, 0x1c8, (player.as_ptr() as usize).to_le_bytes());
+    put(&mut active, 0x214, 5u32.to_le_bytes());
+    active[0x2ac] = 2;
+    let p = active.as_ptr() as usize;
+    let clip = engine.read_speech(p).unwrap();
+    assert_eq!(clip.keys.container, 0x1436);
+    assert_eq!(clip.elapsed_ms, Some(710));
+    let idx = index();
+    let mut sp = speaker();
+    let now = Instant::now();
+    sp.update(clip, &idx, now, |hit| {
+        assert_eq!(hit, Some(("voice+stream", 0)))
+    });
+    assert_eq!(line(&sp, &idx, now), Some("first-A"));
+    request[0] = 0x8765_4321;
+    assert!(engine.read_speech(p).is_none());
+    request[0] = 0xe1234567;
+    put(&mut bucket, 0x6208, 89u32.to_le_bytes());
+    assert_eq!(engine.read_speech(p).unwrap().elapsed_ms, None);
+    put(&mut player, 0x1c8, 89u64.to_le_bytes());
+    put(&mut sound, 0x114, 0u32.to_le_bytes());
+    let replay = engine.read_speech(p).unwrap();
+    assert_ne!(replay.id, clip.id);
+    sp.update(replay, &idx, now, |hit| assert!(hit.is_some()));
+    assert_eq!(line(&sp, &idx, now), None);
+    active[0x214] = 6;
+    assert!(engine.read_speech(p).is_none());
+    std::hint::black_box(request);
+}

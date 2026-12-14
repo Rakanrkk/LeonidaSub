@@ -1,6 +1,7 @@
 //! Script-thread polling for radio, ambient speech and police dispatch.
 
 mod audio;
+mod npc;
 mod police;
 
 use crate::anchors::ResolvedAnchors;
@@ -10,7 +11,7 @@ use leonida_core::snapshot::{
     NativeSubtitleSize, OverheadCaption, PoliceHudState, PoliceSuspectCard, PoliceVisualState,
     RadioCaptionState,
 };
-use leonida_core::{finalize_joaat, joaat, partial_joaat};
+use leonida_core::{joaat, partial_joaat};
 use leonida_db::{PoliceDispatchFsm, SubtitleDatabase};
 use leonida_vicehook::memory::{
     is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_count,
@@ -26,35 +27,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod police_tests;
 
-const DEFAULT_HEAD_Z_FALLBACK: f32 = 0.72;
 const VERIFIED_SKEL_HEAD_BONE_IDX: u32 = 218;
-
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Default)]
-struct AlignedVec4([f32; 4]);
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct PedSphereHit {
-    node: usize,
-    dist_sq: f32,
-    _pad: u32,
-}
-
-type FindPedsInSphereFn = unsafe extern "C" fn(
-    grid: *mut core::ffi::c_void,
-    center: *const AlignedVec4,
-    radius: f32,
-    out_buf: *mut PedSphereHit,
-    max_count: i32,
-    flag: u8,
-) -> i32;
-
-type GetBoneWorldPosFn = unsafe extern "C" fn(
-    skel: *mut core::ffi::c_void,
-    out_pos: *mut AlignedVec4,
-    bone_idx: u32,
-);
 
 pub struct ProbeLogger {
     start: Instant,
@@ -98,8 +71,8 @@ impl ProbeLogger {
                 }
                 hex_part.push_str(&format!("{b:02X}"));
             }
-            for w in chunk.chunks_exact(4) {
-                let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+            for &word in chunk.as_chunks::<4>().0 {
+                let v = u32::from_le_bytes(word);
                 u32_part.push_str(&format!(" {v:08X}"));
             }
             if let Some(ref mut f) = self.file {
@@ -112,18 +85,11 @@ impl ProbeLogger {
     }
 }
 
-#[derive(Clone, Copy)]
-struct TrackedSpeaker {
-    cped: usize,
-    track_idx: usize,
-    started: Instant,
-}
-
 pub struct LiveProbeEngine {
     pub anchors: ResolvedAnchors,
     pub logger: ProbeLogger,
-    last_tick: Instant,
-    last_slow_poll: Instant,
+    preview_active: bool,
+    last_slow_poll: Option<Instant>,
 
     // Head bone discovery & DB readiness latch
     head_bone_probed: bool,
@@ -143,15 +109,7 @@ pub struct LiveProbeEngine {
     active_music: Option<(usize, String)>,
     active_radio: Option<(usize, String)>,
 
-    // M2 Multi-Ped Speech state
-    last_speech_q_count: u32,
-    last_nearby_speech: (u64, u32),
-    last_player_speech: u32,
-    last_player_pos: Option<[f32; 3]>,
-    speaker_start_times: FxHashMap<(usize, u32, usize), Instant>,
-    speaker_resolved: FxHashMap<(usize, u32, usize), usize>,
-    npc_exact_log_budget: u8,
-    tracked_speakers: Vec<TrackedSpeaker>,
+    npc: npc::NpcState,
 
     // M3 Police Scanner state
     police_fsm: PoliceDispatchFsm,
@@ -177,6 +135,18 @@ impl LiveProbeEngine {
         for line in anchors.summary_lines() {
             logger.line(&line);
         }
+        Self::with_logger(anchors, logger)
+    }
+
+    pub fn reset_for_database(&mut self) {
+        let logger = ProbeLogger {
+            start: self.logger.start,
+            file: self.logger.file.take(),
+        };
+        *self = Self::with_logger(std::mem::take(&mut self.anchors), logger);
+    }
+
+    fn with_logger(anchors: ResolvedAnchors, logger: ProbeLogger) -> Self {
         let mut station_name_cache = FxHashMap::default();
         station_name_cache.insert(0x5869_FB39, "V-Rock".to_string());
         station_name_cache.insert(0xE3D4_F136, "Circoloco Records Radio".to_string());
@@ -185,8 +155,8 @@ impl LiveProbeEngine {
         Self {
             anchors,
             logger,
-            last_tick: Instant::now(),
-            last_slow_poll: Instant::now() - std::time::Duration::from_secs(1),
+            preview_active: false,
+            last_slow_poll: None,
             head_bone_probed: false,
             head_bone_idx: None,
             db_was_ready: false,
@@ -201,14 +171,7 @@ impl LiveProbeEngine {
             station_name_cache,
             active_music: None,
             active_radio: None,
-            last_speech_q_count: 0,
-            last_nearby_speech: (0, 0),
-            last_player_speech: 0,
-            last_player_pos: None,
-            speaker_start_times: FxHashMap::default(),
-            speaker_resolved: FxHashMap::default(),
-            npc_exact_log_budget: 5,
-            tracked_speakers: Vec::new(),
+            npc: npc::NpcState::default(),
             police_fsm: PoliceDispatchFsm::default(),
             last_wanted_level: 0,
             last_wanted_poll: Instant::now() - std::time::Duration::from_secs(1),
@@ -234,17 +197,16 @@ impl LiveProbeEngine {
         smoke_preview: bool,
     ) {
         let now = Instant::now();
-        let dt_sec = (now - self.last_tick).as_secs_f32().clamp(0.001, 0.25);
-        self.last_tick = now;
-
-        snapshot.native_subtitle_size = cfg.npc.native_subtitle_size;
-
+        let was_preview = std::mem::replace(&mut self.preview_active, smoke_preview);
         if smoke_preview {
-            snapshot.revision = snapshot.revision.wrapping_add(1);
-            fill_smoke_preview_snapshot(snapshot, cfg.npc.native_subtitle_size);
-            self.last_slow_poll = now - Duration::from_secs(1);
+            if !was_preview || snapshot.native_subtitle_size != cfg.npc.native_subtitle_size {
+                snapshot.revision = snapshot.revision.wrapping_add(1);
+                self.npc.clear();
+                fill_smoke_preview_snapshot(snapshot, cfg.npc.native_subtitle_size);
+            }
             return;
         }
+        snapshot.native_subtitle_size = cfg.npc.native_subtitle_size;
 
         let prev_probe = snapshot.probe_status.clone();
         let prev_lyrics_vis = snapshot.lyrics.visible;
@@ -253,14 +215,8 @@ impl LiveProbeEngine {
         let prev_radio_text = snapshot.radio_caption.translated.clone();
         let prev_police_vis = snapshot.police.visible;
 
-        let slow_due = force_dump || self.last_slow_poll.elapsed().as_millis() >= 75;
-        let slow_dt_sec = if slow_due {
-            let d = self.last_slow_poll.elapsed().as_secs_f32().clamp(0.001, 0.5);
-            self.last_slow_poll = now;
-            d
-        } else {
-            dt_sec
-        };
+        let slow_elapsed = poll_elapsed(&mut self.last_slow_poll, now, force_dump || was_preview);
+        let slow_due = slow_elapsed.is_some();
 
         snapshot.overhead_captions.clear();
         if slow_due {
@@ -270,13 +226,21 @@ impl LiveProbeEngine {
 
         let player = natives::player_ped_id().unwrap_or(Entity::NONE);
         if !player.is_valid() {
-            self.tracked_speakers.clear();
+            self.last_slow_poll = None;
+            self.last_station_idx = -2;
+            self.active_music = None;
+            self.active_radio = None;
+            self.npc.clear();
             self.reset_police();
             snapshot.lyrics = LyricsPanelState::default();
             snapshot.radio_caption = RadioCaptionState::default();
             snapshot.police = PoliceHudState::default();
             snapshot.probe_status = None;
-            if snapshot.probe_status != prev_probe || prev_police_vis || prev_lyrics_vis || !prev_radio_text.is_empty() {
+            if snapshot.probe_status != prev_probe
+                || prev_police_vis
+                || prev_lyrics_vis
+                || !prev_radio_text.is_empty()
+            {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
             }
             return;
@@ -292,7 +256,9 @@ impl LiveProbeEngine {
         }
 
         // 1. One-time real GTA VI head bone discovery
-        if !self.head_bone_probed || force_dump {
+        if force_dump
+            || (!self.head_bone_probed && cfg.npc.display != leonida_core::ChannelDisplayMode::Off)
+        {
             self.probe_head_bone_once(player);
         }
 
@@ -312,7 +278,7 @@ impl LiveProbeEngine {
 
         // 4. M3 Police Scanner + PoliceDispatchFsm (12.5 Hz)
         let t_pol = Instant::now();
-        let police_summary = if slow_due {
+        let police_summary = if let Some(slow_dt_sec) = slow_elapsed {
             self.poll_police_scanner(player, db, cfg, snapshot, slow_dt_sec, force_dump)
         } else {
             String::new()
@@ -334,7 +300,11 @@ impl LiveProbeEngine {
             if force_window {
                 self.perf_initial_windows -= 1;
             }
-            if cfg.general.probe_mode || force_window || self.perf_max_total_us >= 500 || vq_calls > 100 {
+            if cfg.general.probe_mode
+                || force_window
+                || self.perf_max_total_us >= 500
+                || vq_calls > 100
+            {
                 let n = self.perf_ticks as u64;
                 self.logger.line(&format!(
                     "[PERF] ticks={n} avg_total={}us max_total={}us (radio={}us ped={}us[hits={}] police={}us) vq={vq_calls}",
@@ -420,7 +390,7 @@ impl LiveProbeEngine {
         if tracklist_ptr > 0x1_0000_0000 && is_readable(tracklist_ptr, 0x200) {
             let mut buf = [0u8; 0x200];
             if read_bytes(tracklist_ptr, &mut buf) {
-                for entry in buf.chunks_exact(0x20) {
+                for entry in buf.as_chunks::<0x20>().0 {
                     let bank_hash = u32::from_le_bytes(entry[0x14..0x18].try_into().unwrap());
                     // Ignore cross-station transition context hashes (to_news / to_ads)
                     if bank_hash != 0
@@ -466,7 +436,11 @@ impl LiveProbeEngine {
             return None;
         }
         let offset_sec = read_copy::<f64>(sp + 0x88).unwrap_or(0.0);
-        let off = if offset_sec.is_finite() { offset_sec } else { 0.0 };
+        let off = if offset_sec.is_finite() {
+            offset_sec
+        } else {
+            0.0
+        };
         Some(((now_sec - start_time) + off).max(0.0))
     }
 
@@ -499,8 +473,10 @@ impl LiveProbeEngine {
                     // Resolve player's audRadioAudioEntity* lock-free via 0x4FD4560 (fallback: mgr+0x0F90)
                     let ent = if let Some(fn_ent_addr) = self.anchors.fn_get_player_radio_entity {
                         unsafe {
-                            let f: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void =
-                                core::mem::transmute(fn_ent_addr);
+                            let f: unsafe extern "C" fn(
+                                *mut core::ffi::c_void,
+                            )
+                                -> *mut core::ffi::c_void = core::mem::transmute(fn_ent_addr);
                             f(mgr as *mut core::ffi::c_void) as usize
                         }
                     } else {
@@ -525,10 +501,14 @@ impl LiveProbeEngine {
 
                     if station_ptr != 0 && is_readable(station_ptr, 0x3B0) {
                         // Resolve station index from mgr+0x40 array (lock-free linear scan, <= 256 ptrs)
-                        let station_count = read_copy::<u32>(mgr + 0x840).unwrap_or(0).min(256) as usize;
+                        let station_count =
+                            read_copy::<u32>(mgr + 0x840).unwrap_or(0).min(256) as usize;
                         if station_count > 0 && is_readable(mgr + 0x40, station_count * 8) {
                             let arr = unsafe {
-                                core::slice::from_raw_parts((mgr + 0x40) as *const usize, station_count)
+                                core::slice::from_raw_parts(
+                                    (mgr + 0x40) as *const usize,
+                                    station_count,
+                                )
                             };
                             if let Some(pos) = arr.iter().position(|&p| p == station_ptr) {
                                 st_idx = pos as i32;
@@ -561,22 +541,15 @@ impl LiveProbeEngine {
                                     dur_legacy
                                 };
                                 let play_t = self.read_slot_play_time_sec(sp);
-                                slot_diag[i] = (
-                                    sp,
-                                    st_state,
-                                    play_t.unwrap_or(-1.0),
-                                    dur,
-                                    t80,
-                                    stream318,
-                                );
+                                slot_diag[i] =
+                                    (sp, st_state, play_t.unwrap_or(-1.0), dur, t80, stream318);
 
                                 // Exact active-slot identification: station+0x398 (play_b) equals the
                                 // active ring slot's +0x80 start timestamp while slot+0x94 == 2 (Playing).
                                 let matches_play_b =
                                     play_b > 0.0 && t80 > 0.0 && (t80 - play_b).abs() < 0.05;
-                                let in_bounds = play_t.is_some_and(|pt| {
-                                    dur > 1.0 && pt >= 0.0 && pt <= dur + 1.0
-                                });
+                                let in_bounds = play_t
+                                    .is_some_and(|pt| dur > 1.0 && pt >= 0.0 && pt <= dur + 1.0);
                                 let mut score: i32 = 0;
                                 if matches_play_b && st_state == 2 {
                                     score += 1000;
@@ -612,9 +585,8 @@ impl LiveProbeEngine {
                                 || force_dump)
                             && db.is_some()
                         {
-                            let mut s = format!(
-                                "[RADIO_SLOTS] play_a={play_a:.2} play_b={play_b:.2}"
-                            );
+                            let mut s =
+                                format!("[RADIO_SLOTS] play_a={play_a:.2} play_b={play_b:.2}");
                             for (i, (sp, st, pt, dur, t80, s318)) in slot_diag.iter().enumerate() {
                                 s.push_str(&format!(
                                     " | [{i}]sp=0x{sp:X} st={st} pt={pt:.2}/{dur:.3} t80={t80:.2} s318=0x{s318:X}"
@@ -817,13 +789,10 @@ impl LiveProbeEngine {
             }
         }
 
-        let st_log_label = self
-            .resolved_station_name
-            .clone()
-            .unwrap_or(fallback_label);
+        let st_log_label = self.resolved_station_name.clone().unwrap_or(fallback_label);
         let ui_station_name = self.resolved_station_name.as_deref().unwrap_or("");
 
-        let pos_sec = if slot_play_pos >= 0.0 && slot_play_pos < 7200.0 {
+        let pos_sec = if (0.0..7200.0).contains(&slot_play_pos) {
             if slot_duration > 1.0 {
                 (slot_play_pos as f32).clamp(0.0, slot_duration as f32)
             } else {
@@ -834,7 +803,8 @@ impl LiveProbeEngine {
         };
 
         let slot_playing = active_slot_state == 2
-            && (slot_duration <= 1.0 || (slot_play_pos >= 0.0 && slot_play_pos <= slot_duration + 1.0));
+            && (slot_duration <= 1.0
+                || (slot_play_pos >= 0.0 && slot_play_pos <= slot_duration + 1.0));
 
         if !natives::is_gameplay_cam_rendering() {
             snapshot.lyrics.visible = false;
@@ -914,687 +884,33 @@ impl LiveProbeEngine {
             }
         }
     }
+}
 
-    /// Directly query a `CPed*`'s bone world position via verified vtable[+0xA8] + `GetBoneWorldPos (0x4FB4F10)`.
-    unsafe fn get_cped_bone_world_pos(&self, cped: usize, bone_idx: u32) -> Option<[f32; 3]> {
-        let fn_bone_addr = self.anchors.fn_get_bone_world_pos?;
-        if cped < 0x1_0000_0000 || !is_readable(cped, 0x10) {
-            return None;
-        }
-        let vtable = read_ptr(cped)?;
-        if vtable < self.anchors.game_base
-            || vtable >= self.anchors.game_base.saturating_add(self.anchors.image_size)
-            || !is_readable(vtable + 0xA8, 8)
-        {
-            return None;
-        }
-        let get_skel_addr = read_ptr(vtable + 0xA8)?;
-        if get_skel_addr < 0x1_0000_0000 {
-            return None;
-        }
-        let get_skel: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void =
-            core::mem::transmute(get_skel_addr);
-        let skel = get_skel(cped as *mut core::ffi::c_void) as usize;
-        if skel < 0x1_0000_0000 || !is_readable(skel + 0x1D4, 4) {
-            return None;
-        }
-        let bone_count = read_copy::<u32>(skel + 0x1D4).unwrap_or(0);
-        if bone_idx >= bone_count {
-            return None;
-        }
-        let get_bone_pos: GetBoneWorldPosFn = core::mem::transmute(fn_bone_addr);
-        let mut out = AlignedVec4::default();
-        get_bone_pos(skel as *mut core::ffi::c_void, &mut out, bone_idx);
-        let [x, y, z, _] = out.0;
-        if x.is_finite() && y.is_finite() && z.is_finite() && (x != 0.0 || y != 0.0 || z != 0.0) {
-            Some([x, y, z])
-        } else {
-            None
-        }
+fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(last.unwrap_or(now));
+    if !force && last.is_some() && elapsed < Duration::from_millis(75) {
+        return None;
     }
-
-    fn poll_ped_speech(
-        &mut self,
-        player: Ped,
-        db: Option<&SubtitleDatabase>,
-        cfg: &LeonidaConfig,
-        snapshot: &mut HudSnapshot,
-        slow_due: bool,
-        force_dump: bool,
-    ) -> String {
-        // 1. Optional diagnostic watch of g_SpeechEventQueue (probe_mode / force_dump only)
-        if (cfg.general.probe_mode || force_dump) && slow_due {
-            if let Some(q_base) = self.anchors.g_speech_event_queue {
-                let cap = read_copy::<u32>(q_base).unwrap_or(0);
-                let count = read_copy::<u32>(q_base + 0x04).unwrap_or(0);
-                if (count != self.last_speech_q_count && count > 0) || (force_dump && count > 0) {
-                    self.last_speech_q_count = count;
-                    let idx = (count.saturating_sub(1) as usize)
-                        .min(cap.saturating_sub(1) as usize)
-                        .min(31);
-                    let entry_va = q_base + 0x10 + idx * 0x1E0;
-                    let mut ebuf = [0u8; 0x1E0];
-                    if read_bytes(entry_va, &mut ebuf) {
-                        let ped_pool_handle = u32::from_le_bytes(ebuf[0..4].try_into().unwrap());
-                        self.logger.line(&format!(
-                            "[SPEECH_Q] cap={cap} count={count} idx={idx} pedPoolHandle=0x{ped_pool_handle:08X}"
-                        ));
-                        self.logger
-                            .hex_dump(&format!("g_SpeechEventQueue[{idx}]"), entry_va, &ebuf);
-                        if let Some(db) = db {
-                            self.scan_u32s_against_npc(db, "speechQ", &ebuf);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Fast-path exit on non-slow frames when no active ped speakers are tracked (0 us)
-        if !slow_due && self.tracked_speakers.is_empty() {
-            return "Speech:idle".to_string();
-        }
-
-        let gameplay_cam = natives::is_gameplay_cam_rendering();
-        if !gameplay_cam {
-            if slow_due {
-                self.tracked_speakers.clear();
-            }
-            return "Speech:nocam".to_string();
-        }
-
-        let bone_idx = self
-            .head_bone_idx
-            .map(|i| i as u32)
-            .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX);
-
-        // 2. Slow-tier (12.5 Hz): Zero-GC Multi-Pedestrian Spatial Discovery via g_PedSpatialGrid
-        let mut used_spatial = true;
-        if slow_due {
-            let player_pos = natives::get_entity_coords(player, true);
-            let player_cped: usize = self
-                .anchors
-                .fn_resolve_ped_handle
-                .map(|fn_resolve| unsafe {
-                    let resolve: extern "C" fn(*const Entity) -> *mut core::ffi::c_void =
-                        core::mem::transmute(fn_resolve);
-                    resolve(&player) as usize
-                })
-                .unwrap_or(0);
-
-            used_spatial = if let (
-                Some(grid_slot),
-                Some(fn_find_addr),
-                Some(fn_speech_addr),
-                Some(ppos),
-                Some(db),
-            ) = (
-                self.anchors.g_ped_spatial_grid_slot,
-                self.anchors.fn_find_peds_in_sphere,
-                self.anchors.fn_get_speech_audio_entity,
-                player_pos,
-                db,
-            ) {
-                if let Some(grid_ptr) = read_ptr(grid_slot) {
-                    if grid_ptr > 0x1_0000_0000 {
-                        let mut hits = [PedSphereHit::default(); 64];
-                        let center = AlignedVec4([ppos.x, ppos.y, ppos.z, 0.0]);
-                        let count = unsafe {
-                            let find_fn: FindPedsInSphereFn = core::mem::transmute(fn_find_addr);
-                            find_fn(
-                                grid_ptr as *mut core::ffi::c_void,
-                                &center,
-                                cfg.npc.max_distance_m,
-                                hits.as_mut_ptr(),
-                                hits.len() as i32,
-                                0,
-                            )
-                        };
-                        let get_speech: unsafe extern "C" fn(u32) -> *mut core::ffi::c_void =
-                            unsafe { core::mem::transmute(fn_speech_addr) };
-
-                        let mut seen_keys: Vec<(usize, u32, usize)> = Vec::new();
-                        let mut next_tracked: Vec<TrackedSpeaker> = Vec::new();
-                        let n = (count.max(0) as usize).min(hits.len());
-                        self.perf_last_ped_hits = n;
-                        for hit in &hits[..n] {
-                            if hit.node < 0x1_0000_0020 {
-                                continue;
-                            }
-                            let Some(raw) = read_ptr(hit.node - 0x20) else {
-                                continue;
-                            };
-                            let cped = raw & !0xFusize;
-                            if cped < 0x1_0000_0000 || cped == player_cped {
-                                continue;
-                            }
-                            let Some(audio_id) = read_copy::<u32>(cped + 0x9C) else {
-                                continue;
-                            };
-                            let speech_ptr = unsafe { get_speech(audio_id) } as usize;
-                            if speech_ptr < 0x1_0000_0000 {
-                                continue;
-                            }
-                            let Some(bits) = read_copy::<u32>(speech_ptr + 0x58) else {
-                                continue;
-                            };
-                            // Ambient speech bit (0x2); explicitly exclude scripted story dialogue (0x4)
-                            if (bits & 0x2) == 0 || (bits & 0x4) != 0 {
-                                continue;
-                            }
-                            let pre_final = read_copy::<u32>(speech_ptr + 0x94).unwrap_or(0);
-                            if pre_final == 0 {
-                                continue;
-                            }
-                            let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0);
-                            let (first_active_ptr, sound_player_ptr) =
-                                Self::first_active_speech_and_sound(speech_ptr);
-                            if active_count > 0 && first_active_ptr == 0 {
-                                continue;
-                            }
-                            let key_tag = if sound_player_ptr != 0 {
-                                sound_player_ptr
-                            } else {
-                                first_active_ptr
-                            };
-                            let key = (cped, pre_final, key_tag);
-                            seen_keys.push(key);
-                            let resolved_idx = if let Some(&cached) = self.speaker_resolved.get(&key) {
-                                Some(cached)
-                            } else {
-                                let res = self.resolve_ped_speech_exact(db, speech_ptr, pre_final);
-                                if let Some(idx) = res {
-                                    self.speaker_resolved.insert(key, idx);
-                                }
-                                res
-                            };
-                            if let Some(track_idx) = resolved_idx {
-                                let started = *self
-                                    .speaker_start_times
-                                    .entry(key)
-                                    .or_insert_with(Instant::now);
-                                next_tracked.push(TrackedSpeaker {
-                                    cped,
-                                    track_idx,
-                                    started,
-                                });
-                            }
-                        }
-                        self.speaker_start_times
-                            .retain(|k, _| seen_keys.contains(k));
-                        self.speaker_resolved
-                            .retain(|k, _| seen_keys.contains(k));
-                        self.tracked_speakers = next_tracked;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-
-            if !used_spatial {
-                self.tracked_speakers.clear();
-            }
-            if !used_spatial || force_dump {
-                let cam_pos = natives::get_final_rendered_cam_coord().or(player_pos);
-                self.poll_closest_ped_fallback(
-                    player,
-                    player_pos,
-                    cam_pos,
-                    gameplay_cam,
-                    db,
-                    cfg,
-                    snapshot,
-                    force_dump,
-                );
-            }
-        }
-
-        // 3. Fast-tier (EVERY native game frame ~40 Hz): project tracked active speakers' real
-        //    SKEL_Head bone to screen coords so DirectComposition's 144 Hz GPU animator glides
-        //    without frame-skipping.
-        if let Some(ppos) = natives::get_entity_coords(player, true) {
-            if let Some([lx, ly, lz]) = self.last_player_pos {
-                let dx = ppos.x - lx;
-                let dy = ppos.y - ly;
-                let dz = ppos.z - lz;
-                if dx * dx + dy * dy + dz * dz > 2500.0 {
-                    // Scene switch / teleport (> 50 m in a single frame): drop stale CPed* immediately
-                    self.tracked_speakers.clear();
-                }
-            }
-            self.last_player_pos = Some([ppos.x, ppos.y, ppos.z]);
-        }
-
-        let mut active_speakers: usize = 0;
-        if let Some(db) = db {
-            if !self.tracked_speakers.is_empty() {
-                let cam_pos = natives::get_final_rendered_cam_coord()
-                    .or_else(|| natives::get_entity_coords(player, true));
-                for sp in &self.tracked_speakers {
-                    let Some(track) = db.npc.tracks.get(sp.track_idx) else {
-                        continue;
-                    };
-                    if sp.cped < 0x1_0000_0000 || !is_readable(sp.cped, 0x10) {
-                        continue;
-                    }
-                    let Some(vt) = read_ptr(sp.cped) else {
-                        continue;
-                    };
-                    if vt < 0x1_0000_0000 || !is_readable(vt, 0xB0) {
-                        continue;
-                    }
-                    let elapsed_sec = sp.started.elapsed().as_secs_f32();
-                    if elapsed_sec > track.duration_sec.max(1.0) + 0.5 {
-                        continue;
-                    }
-                    let Some(cue) = db.npc.cue_at(track, elapsed_sec).or_else(|| {
-                        if elapsed_sec < 0.35 {
-                            db.npc.track_cues(track).first()
-                        } else {
-                            None
-                        }
-                    }) else {
-                        continue;
-                    };
-                    if let Some([bx, by, bz]) =
-                        unsafe { self.get_cped_bone_world_pos(sp.cped, bone_idx) }
-                    {
-                        let hz = bz + cfg.npc.head_z_offset_m;
-                        let dist = cam_pos.map_or(8.0, |c| {
-                            let dx = bx - c.x;
-                            let dy = by - c.y;
-                            let dz = hz - c.z;
-                            (dx * dx + dy * dy + dz * dz).sqrt()
-                        });
-                        if dist <= cfg.npc.max_distance_m {
-                            if let Some((sx, sy)) =
-                                natives::get_screen_coord_from_world_coord(bx, by, hz)
-                            {
-                                let dist_scale = (1.0
-                                    - (dist / cfg.npc.max_distance_m) * 0.35)
-                                    .clamp(0.65, 1.0);
-                                let alpha = if dist <= cfg.npc.fade_start_distance_m {
-                                    1.0
-                                } else {
-                                    let span = (cfg.npc.max_distance_m
-                                        - cfg.npc.fade_start_distance_m)
-                                        .max(0.5);
-                                    (1.0 - (dist - cfg.npc.fade_start_distance_m) / span)
-                                        .clamp(0.0, 1.0)
-                                };
-                                snapshot.overhead_captions.push(OverheadCaption {
-                                    entity_id: (sp.cped & 0xFFFF_FFFF) as u32,
-                                    screen_x: sx,
-                                    screen_y: sy,
-                                    distance_m: dist,
-                                    distance_scale: dist_scale,
-                                    alpha,
-                                    source: cue.source.clone(),
-                                    translated: cue.translated.clone(),
-                                });
-                                active_speakers += 1;
-                            }
-                        }
-                    }
-                }
-                snapshot.overhead_captions.sort_by(|a, b| {
-                    a.distance_m
-                        .partial_cmp(&b.distance_m)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-                snapshot
-                    .overhead_captions
-                    .truncate(cfg.npc.max_simultaneous.max(1));
-            }
-        }
-
-        let _ = used_spatial;
-        if active_speakers > 0 {
-            format!("Speech:spatial({active_speakers})")
-        } else if !snapshot.overhead_captions.is_empty() {
-            format!("Speech:active({})", snapshot.overhead_captions.len())
-        } else {
-            "Speech:idle".to_string()
-        }
-    }
-
-    /// Returns `(active_speech_ptr, sound_player_ptr)` for the first playing `audActiveSpeech*`
-    /// (`+0x2AC & 2 != 0` and `+0x214 == 5` Playing, or non-null `*(act + 0x1C8)` sound player).
-    fn first_active_speech_and_sound(speech_ptr: usize) -> (usize, usize) {
-        let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0).min(4) as usize;
-        if active_count > 0 {
-            if let Some(arr_ptr) = read_ptr(speech_ptr + 0x10) {
-                if arr_ptr > 0x1_0000_0000 && is_readable(arr_ptr, active_count * 8) {
-                    for i in 0..active_count {
-                        if let Some(act) = read_ptr(arr_ptr + i * 8) {
-                            if act > 0x1_0000_0000 && is_readable(act, 0x2B0) {
-                                let flags = read_copy::<u8>(act + 0x2AC).unwrap_or(0);
-                                let state = read_copy::<u32>(act + 0x214).unwrap_or(6);
-                                let sound_player = read_ptr(act + 0x1C8)
-                                    .filter(|&p| p > 0x1_0000_0000)
-                                    .unwrap_or(0);
-                                if (flags & 2) != 0 && (state == 5 || (state != 6 && sound_player != 0)) {
-                                    return (act, sound_player);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        (0, 0)
-    }
-
-    /// Resolve the exact spoken NPC track by scanning `audActiveSpeech*` (`+0x10/+0x18`),
-    /// its active `audSpeechSound*` (`*(act + 0x1C8)` + streaming sub-pointer `+0x48 -> +0xC0 -> +0x04`),
-    /// and `audSpeechAudioEntity` (`+0x00..+0x180`).
-    fn resolve_ped_speech_exact(
-        &mut self,
-        db: &SubtitleDatabase,
-        speech_ptr: usize,
-        pre_final: u32,
-    ) -> Option<usize> {
-        let mut words: [u32; 512] = [0; 512];
-        let mut wlen = 0usize;
-
-        fn push_region(words: &mut [u32; 512], wlen: &mut usize, base: usize, byte_len: usize) {
-            if base < 0x1_0000_0000 || !is_readable(base, byte_len) {
-                return;
-            }
-            let mut raw = [0u8; 0x2C0];
-            let n = byte_len.min(raw.len());
-            if read_bytes(base, &mut raw[..n]) {
-                for chunk in raw[..n].chunks_exact(4) {
-                    if *wlen >= words.len() {
-                        break;
-                    }
-                    let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    if v > 32 && v != 0xFFFF_FFFF {
-                        words[*wlen] = v;
-                        *wlen += 1;
-                    }
-                }
-            }
-        }
-
-        // 1. Inspect active `audActiveSpeech*` instances and dereference `sound_player = *(act + 0x1C8)`
-        let active_count = read_copy::<u16>(speech_ptr + 0x18).unwrap_or(0).min(4) as usize;
-        let mut first_sound_player: usize = 0;
-        if active_count > 0 {
-            if let Some(arr_ptr) = read_ptr(speech_ptr + 0x10) {
-                if arr_ptr > 0x1_0000_0000 && is_readable(arr_ptr, active_count * 8) {
-                    for i in 0..active_count {
-                        if let Some(act) = read_ptr(arr_ptr + i * 8) {
-                            if act > 0x1_0000_0000 && is_readable(act, 0x2B0) {
-                                let flags = read_copy::<u8>(act + 0x2AC).unwrap_or(0);
-                                let state = read_copy::<u32>(act + 0x214).unwrap_or(6);
-                                let sound_player = read_ptr(act + 0x1C8)
-                                    .filter(|&p| p > 0x1_0000_0000)
-                                    .unwrap_or(0);
-                                if (flags & 2) != 0 && (state == 5 || (state != 6 && sound_player != 0)) {
-                                    if sound_player != 0 {
-                                        if first_sound_player == 0 {
-                                            first_sound_player = sound_player;
-                                        }
-                                        push_region(&mut words, &mut wlen, sound_player, 0x220);
-                                        // Dereference primary speech metadata/stream pointer at `sound_player + 0x1C0`
-                                        if is_readable(sound_player + 0x1C0, 8) {
-                                            if let Some(meta_1c0) = read_ptr(sound_player + 0x1C0)
-                                                .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0x180))
-                                            {
-                                                push_region(&mut words, &mut wlen, meta_1c0, 0x180);
-                                            }
-                                        }
-                                        // Scan 7 wave/stream playback slots at `sound_player + 0xD00..0xE20` (stride 0x30)
-                                        if is_readable(sound_player + 0xD00, 0x120) {
-                                            push_region(&mut words, &mut wlen, sound_player + 0xD00, 0x120);
-                                        }
-                                        // Also check streaming wave player chain: +0x48 -> +0xC0 -> +0x04
-                                        if let Some(p48) = read_ptr(sound_player + 0x48)
-                                            .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0xD0))
-                                        {
-                                            if let Some(pc0) = read_ptr(p48 + 0xC0)
-                                                .filter(|&p| p > 0x1_0000_0000 && is_readable(p, 0x10))
-                                            {
-                                                if let Some(sid) = read_copy::<u32>(pc0 + 0x04) {
-                                                    if sid > 32 && sid != 0xFFFF_FFFF && wlen < words.len() {
-                                                        words[wlen] = sid;
-                                                        wlen += 1;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    push_region(&mut words, &mut wlen, act, 0x2B0);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Also include `speech_ptr[0x00..0x180]` (contains voice_hash & speech metadata)
-        push_region(&mut words, &mut wlen, speech_ptr, 0x180);
-
-        let finalized = finalize_joaat(pre_final);
-        if let Some((kind, idx, tr)) =
-            db.npc.resolve_exact_from_words(&words[..wlen], pre_final, finalized)
-        {
-            if self.npc_exact_log_budget > 0 {
-                self.npc_exact_log_budget -= 1;
-                self.logger.line(&format!(
-                    "[M2_NPC_EXACT] kind={kind} ctx=0x{pre_final:08X} active_cnt={active_count} sp=0x{first_sound_player:X} -> {} ({})",
-                    tr.audio_id, tr.original_name
-                ));
-                if kind != "container+stream" && first_sound_player != 0 && is_readable(first_sound_player, 0x60) {
-                    let mut sample = [0u8; 0x60];
-                    if read_bytes(first_sound_player, &mut sample) {
-                        self.logger.hex_dump("audSpeechSound[0..0x60]", first_sound_player, &sample);
-                    }
-                }
-            }
-            return Some(idx);
-        }
-
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn poll_closest_ped_fallback(
-        &mut self,
-        player: Ped,
-        player_pos: Option<leonida_vicehook::types::ScrVector3>,
-        cam_pos: Option<leonida_vicehook::types::ScrVector3>,
-        gameplay_cam: bool,
-        db: Option<&SubtitleDatabase>,
-        cfg: &LeonidaConfig,
-        snapshot: &mut HudSnapshot,
-        force_dump: bool,
-    ) {
-        let mut candidates: Vec<(&'static str, Ped)> = vec![("player", player)];
-        if let Some(pos) = player_pos {
-            if let Some(closest) = natives::get_closest_ped(
-                pos.x,
-                pos.y,
-                pos.z,
-                cfg.npc.max_distance_m,
-                true,
-                true,
-                false,
-                false,
-                -1,
-            ) {
-                if closest != player {
-                    candidates.push(("nearby", closest));
-                }
-            }
-        }
-
-        for (tag, ped) in candidates {
-            let ambient = natives::is_ambient_speech_playing(ped);
-            let scripted = natives::is_scripted_speech_playing(ped);
-            let speaking = ambient || scripted || natives::is_any_speech_playing(ped);
-            let last_speech = natives::get_last_played_speech_for_ped(ped);
-
-            let changed = if tag == "player" {
-                last_speech != 0 && last_speech != self.last_player_speech
-            } else {
-                (ped.a != self.last_nearby_speech.0 || last_speech != self.last_nearby_speech.1)
-                    && (speaking || last_speech != 0)
-            };
-
-            let mut pre_final_hash: u32 = 0;
-            if let (Some(fn_resolve), Some(fn_speech)) = (
-                self.anchors.fn_resolve_ped_handle,
-                self.anchors.fn_get_speech_audio_entity,
-            ) {
-                if speaking || changed || force_dump {
-                    unsafe {
-                        let resolve: extern "C" fn(*const Entity) -> *mut core::ffi::c_void =
-                            core::mem::transmute(fn_resolve);
-                        let get_speech: extern "C" fn(u32) -> *mut core::ffi::c_void =
-                            core::mem::transmute(fn_speech);
-                        let cped = resolve(&ped) as usize;
-                        if cped != 0 && is_readable(cped, 0xA0) {
-                            if let Some(audio_id) = read_copy::<u32>(cped + 0x9C) {
-                                let speech_ptr = get_speech(audio_id) as usize;
-                                if speech_ptr != 0 && is_readable(speech_ptr, 0x1B0) {
-                                    pre_final_hash =
-                                        read_copy::<u32>(speech_ptr + 0x94).unwrap_or(0);
-                                    if changed || (force_dump && speaking) {
-                                        if tag == "player" {
-                                            self.last_player_speech = last_speech;
-                                        } else {
-                                            self.last_nearby_speech = (ped.a, last_speech);
-                                        }
-                                        let ctrl_ptr = read_ptr(speech_ptr + 0x1A0).unwrap_or(0);
-                                        let meta_ptr = read_ptr(speech_ptr + 0x0C0).unwrap_or(0);
-                                        self.logger.line(&format!(
-                                            "[SPEECH] {tag} amb={ambient} scr={scripted} +0x94=0x{pre_final_hash:08X} fin=0x{last_speech:08X} ctrl1A0=0x{ctrl_ptr:X} metaC0=0x{meta_ptr:X}"
-                                        ));
-                                        if ctrl_ptr > 0x1_0000_0000 && is_readable(ctrl_ptr, 0x100)
-                                        {
-                                            let mut cbuf = [0u8; 0x100];
-                                            if read_bytes(ctrl_ptr, &mut cbuf) {
-                                                self.logger.hex_dump(
-                                                    &format!("speech+0x1A0({tag})"),
-                                                    ctrl_ptr,
-                                                    &cbuf,
-                                                );
-                                                if let Some(db) = db {
-                                                    self.scan_u32s_against_npc(
-                                                        db,
-                                                        "speech+1A0",
-                                                        &cbuf,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if ambient && tag == "nearby" && gameplay_cam && snapshot.overhead_captions.is_empty() {
-                if let Some(db) = db {
-                    let hit = (pre_final_hash != 0)
-                        .then(|| db.npc.lookup_any_u32(pre_final_hash))
-                        .flatten()
-                        .or_else(|| {
-                            (last_speech != 0)
-                                .then(|| db.npc.lookup_any_u32(last_speech))
-                                .flatten()
-                        });
-                    if let Some((_, _, track)) = hit {
-                        if let Some(cue) = db.npc.track_cues(track).first() {
-                            let head_pos = self
-                                .head_bone_idx
-                                .and_then(|idx| natives::get_world_position_of_entity_bone(ped, idx))
-                                .or_else(|| {
-                                    natives::get_entity_coords(ped, true).map(|mut p| {
-                                        p.z += DEFAULT_HEAD_Z_FALLBACK;
-                                        p
-                                    })
-                                });
-                            if let Some(mut head) = head_pos {
-                                head.z += cfg.npc.head_z_offset_m;
-                                let dist = cam_pos.map_or(6.0, |c| {
-                                    let dx = head.x - c.x;
-                                    let dy = head.y - c.y;
-                                    let dz = head.z - c.z;
-                                    (dx * dx + dy * dy + dz * dz).sqrt()
-                                });
-                                let los_ok = !cfg.npc.require_line_of_sight
-                                    || natives::has_entity_clear_los_to_entity(player, ped, 1);
-                                if los_ok && dist <= cfg.npc.max_distance_m {
-                                    if let Some((sx, sy)) =
-                                        natives::get_screen_coord_from_world_coord(
-                                            head.x, head.y, head.z,
-                                        )
-                                    {
-                                        let dist_scale = (1.0
-                                            - (dist / cfg.npc.max_distance_m) * 0.35)
-                                            .clamp(0.65, 1.0);
-                                        let alpha = if dist <= cfg.npc.fade_start_distance_m {
-                                            1.0
-                                        } else {
-                                            let span = (cfg.npc.max_distance_m
-                                                - cfg.npc.fade_start_distance_m)
-                                                .max(0.5);
-                                            (1.0 - (dist - cfg.npc.fade_start_distance_m) / span)
-                                                .clamp(0.0, 1.0)
-                                        };
-                                        snapshot.overhead_captions.push(OverheadCaption {
-                                            entity_id: ped.a as u32,
-                                            screen_x: sx,
-                                            screen_y: sy,
-                                            distance_m: dist,
-                                            distance_scale: dist_scale,
-                                            alpha,
-                                            source: cue.source.clone(),
-                                            translated: cue.translated.clone(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn scan_u32s_against_npc(&mut self, db: &SubtitleDatabase, label: &str, buf: &[u8]) {
-        for off in (0..buf.len().saturating_sub(3)).step_by(4) {
-            let val = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
-            if val == 0 || val == 0xFFFF_FFFF {
-                continue;
-            }
-            if let Some((kind, _, tr)) = db.npc.lookup_any_u32(val) {
-                self.logger.line(&format!(
-                    "[M2_NPC_HIT!!] {label}+0x{off:03X}:{kind}=0x{val:08X} -> {} ({})",
-                    tr.audio_id, tr.original_name
-                ));
-            }
-        }
-    }
+    *last = Some(now);
+    Some(elapsed.as_secs_f32())
 }
 
 fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
     snapshot.native_subtitle_size = native_size;
+    snapshot.radio_caption = RadioCaptionState {
+        visible: true,
+        station_name: "Coast FM".into(),
+        program_name: "Night Drive".into(),
+        speaker: Some("DJ".into()),
+        source: "Clear skies tonight. Take the long way home.".into(),
+        translated: "今晚天晴，绕点远路回家吧。".into(),
+        alpha: 1.0,
+    };
     snapshot.lyrics = LyricsPanelState {
         visible: true,
-        station_name: "AFROBANK FM".to_string(),
-        track_title: "Talk Talk".to_string(),
-        artist: "Talk Talk".to_string(),
+        station_name: "Coast FM".to_string(),
+        track_title: "Causeway".to_string(),
+        artist: "Night Ferry".to_string(),
         position_sec: 42.0,
         duration_sec: 183.0,
         active_index: Some(1),
@@ -1604,8 +920,8 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 index: 0,
                 start_sec: 35.0,
                 end_sec: 40.0,
-                source: "All you do to me is talk talk".to_string(),
-                translated: "你对我做的不过是空谈".to_string(),
+                source: "Headlights stretch across the bay".to_string(),
+                translated: "车灯在海湾上连成一线".to_string(),
                 is_active: false,
                 progress: 1.0,
             },
@@ -1613,8 +929,8 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 index: 1,
                 start_sec: 40.0,
                 end_sec: 46.0,
-                source: "Talk talk, talk talk".to_string(),
-                translated: "满口空谈，说个没完".to_string(),
+                source: "The last bridge turns to gold".to_string(),
+                translated: "最后一座桥染上了金色".to_string(),
                 is_active: true,
                 progress: 0.45,
             },
@@ -1622,8 +938,8 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 index: 2,
                 start_sec: 46.0,
                 end_sec: 52.0,
-                source: "I wish I could feel the same".to_string(),
-                translated: "我真希望我也有同样的感受".to_string(),
+                source: "And the city slips away".to_string(),
+                translated: "城市渐渐退向身后".to_string(),
                 is_active: false,
                 progress: 0.0,
             },
@@ -1643,27 +959,27 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         visible: true,
         wanted_level: 2,
         visual_state: PoliceVisualState::VisualConfirmed,
-        visual_headline: "警方目击锁定".to_string(),
+        visual_headline: "目视追捕".to_string(),
         visual_age_sec: 2.0,
-        mobility_text: Some("徒步逃窜 · Vice Beach".to_string()),
-        location_text: Some("Ocean Drive".to_string()),
+        mobility_text: Some("向北步行".to_string()),
+        location_text: Some("罪恶海滩 · 海洋大道".to_string()),
         location_age_sec: 2.0,
         tracker_text: None,
         threat_tags: vec!["持械".to_string()],
         suspects_count_label: Some("1 名嫌疑人".to_string()),
         suspects: vec![PoliceSuspectCard {
             label: "嫌疑人".to_string(),
-            appearance: "深色短袖 · 蓝色牛仔裤".to_string(),
+            appearance: "男性 · 中等身材".to_string(),
             clothing: ClothingSnapshot {
-                top: Some("深色上衣".to_string()),
+                top: Some("深色短袖".to_string()),
                 top_color_hex: Some(0x2B3A4A),
-                bottom: Some("蓝色下装".to_string()),
+                bottom: Some("蓝色牛仔裤".to_string()),
                 bottom_color_hex: Some(0x3B6EA5),
                 ..Default::default()
             },
         }],
         deployments: vec![DeploymentItem {
-            unit_label: "巡逻单位".to_string(),
+            unit_label: "巡逻车".to_string(),
             stage_label: "正在接近".to_string(),
             direction: Some("北侧".to_string()),
             remaining_sec: 18.0,
@@ -1671,18 +987,56 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         }],
         major_event: MajorEventBanner {
             visible: true,
-            title: "请求支援".to_string(),
-            detail: "海洋大道".to_string(),
+            title: "请求增援".to_string(),
+            detail: "海洋大道北段".to_string(),
             alpha: 1.0,
         },
-        caption_source: "Dispatch, suspect spotted heading north on Ocean Drive.".to_string(),
-        caption_translated: "调度中心，发现嫌疑人沿海洋大道向北逃窜。".to_string(),
+        caption_source: "Suspect spotted heading north on Ocean Drive.".to_string(),
+        caption_translated: "发现嫌疑人，正沿海洋大道北行。".to_string(),
         caption_visible: true,
         card_alpha: 1.0,
         caption_alpha: 1.0,
     };
-    snapshot.probe_status = Some(
-        "LeonidaSub Layout Preview [End exit | PageUp hide | PageDown bilingual]"
-            .to_string(),
-    );
+    snapshot.probe_status = Some("LeonidaSub  ·  布局预览".to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_populates_each_channel_without_live_text() {
+        let mut snap = HudSnapshot::default();
+        snap.radio_caption.translated = "live".into();
+        fill_smoke_preview_snapshot(&mut snap, NativeSubtitleSize::Medium);
+        assert!(snap.radio_caption.visible);
+        assert_ne!(snap.radio_caption.translated, "live");
+        assert!(!snap.radio_caption.source.trim().is_empty());
+        assert!(snap.lyrics.visible && !snap.lyrics.lines.is_empty());
+        assert!(!snap.overhead_captions.is_empty());
+        assert!(snap.police.visible && snap.police.caption_visible);
+    }
+
+    #[test]
+    fn poll_counts_hidden_time_and_refreshes_even_after_a_short_preview() {
+        let start = Instant::now();
+        let mut last = None;
+        assert_eq!(poll_elapsed(&mut last, start, false), Some(0.0));
+        assert_eq!(
+            poll_elapsed(&mut last, start + Duration::from_millis(60), false),
+            None
+        );
+        assert_eq!(
+            poll_elapsed(&mut last, start + Duration::from_millis(70), true),
+            Some(0.07)
+        );
+        assert_eq!(
+            poll_elapsed(&mut last, start + Duration::from_millis(145), false),
+            Some(0.075)
+        );
+        assert_eq!(
+            poll_elapsed(&mut last, start + Duration::from_millis(60_145), false),
+            Some(60.0)
+        );
+    }
 }

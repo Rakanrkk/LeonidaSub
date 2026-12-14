@@ -46,7 +46,8 @@ impl RadioIndex {
         let mut cue_count = 0usize;
 
         if sub_path.is_file() {
-            let sub_conn = Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let sub_conn =
+                Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let mut stmt = sub_conn.prepare_cached(
                 "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
             )?;
@@ -67,7 +68,9 @@ impl RadioIndex {
         }
 
         let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut stmt = conn.prepare_cached("SELECT n, id, COALESCE(title, ''), COALESCE(duration, 0.0), info FROM tracks")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT n, id, COALESCE(title, ''), COALESCE(duration, 0.0), info FROM tracks",
+        )?;
         let mut rows = stmt.query([])?;
 
         let mut index = Self {
@@ -94,7 +97,11 @@ impl RadioIndex {
                     if let Some(est) = v.get("duration_estimate").and_then(|x| x.as_f64()) {
                         raw_dur_est = Some(est as f32);
                     }
-                    if let Some(t) = v.get("display_title").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+                    if let Some(t) = v
+                        .get("display_title")
+                        .and_then(|x| x.as_str())
+                        .filter(|x| !x.is_empty())
+                    {
                         title = t.to_string();
                     }
                     let mut station_name: Option<String> = None;
@@ -103,10 +110,17 @@ impl RadioIndex {
                             if let Some(p) = first_ref.get("program").and_then(|x| x.as_str()) {
                                 program_name = p.to_string();
                             }
-                            if let Some(st) = first_ref.get("station").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                            if let Some(st) = first_ref
+                                .get("station")
+                                .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
                                 station_name = Some(st.to_string());
                                 station_name_owned = st.to_string();
-                                let cat = first_ref.get("category").and_then(|x| x.as_str()).unwrap_or_default();
+                                let cat = first_ref
+                                    .get("category")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or_default();
                                 is_station_specific = !matches!(cat, "advert" | "news");
                             }
                         }
@@ -115,12 +129,19 @@ impl RadioIndex {
                         v.get("bank").and_then(|x| x.as_str()),
                         v.get("stream_id").and_then(|x| x.as_str()),
                     ) {
-                        if let (Some(bk), Some(sid)) = (crate::parse_bank_key(b), crate::parse_hex_u32(st)) {
+                        if let (Some(bk), Some(sid)) =
+                            (crate::parse_bank_key(b), crate::parse_hex_u32(st))
+                        {
                             index.by_bank_stream.entry((bk, sid)).or_insert(idx);
                             index.by_stream_id.entry(sid).or_insert(idx);
                         }
-                        if let (Some(bh), Some(ref st_name)) = (crate::parse_hex_u32(b), &station_name) {
-                            index.station_by_bank_hash.entry(bh).or_insert_with(|| st_name.clone());
+                        if let (Some(bh), Some(ref st_name)) =
+                            (crate::parse_hex_u32(b), &station_name)
+                        {
+                            index
+                                .station_by_bank_hash
+                                .entry(bh)
+                                .or_insert_with(|| st_name.clone());
                         }
                     }
                     if let Some(tid) = v.get("trackid").and_then(|x| x.as_i64()) {
@@ -128,19 +149,37 @@ impl RadioIndex {
                     }
                     if let Some(waves) = v.get("wave_references").and_then(|x| x.as_array()) {
                         for w in waves {
-                            if let Some(bh) = w.get("bank_hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32) {
+                            if let Some(bh) = w
+                                .get("bank_hash")
+                                .and_then(|x| x.as_str())
+                                .and_then(crate::parse_hex_u32)
+                            {
                                 index.by_bank_hash.entry(bh).or_insert(idx);
                                 if let Some(ref st_name) = station_name {
-                                    index.station_by_bank_hash.entry(bh).or_insert_with(|| st_name.clone());
+                                    index
+                                        .station_by_bank_hash
+                                        .entry(bh)
+                                        .or_insert_with(|| st_name.clone());
                                 }
                             }
-                            if let Some(wh) = w.get("wave_hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32) {
+                            if let Some(wh) = w
+                                .get("wave_hash")
+                                .and_then(|x| x.as_str())
+                                .and_then(crate::parse_hex_u32)
+                            {
                                 index.by_wave_hash.entry(wh).or_insert(idx);
                                 if let Some(ref st_name) = station_name {
-                                    index.station_by_wave_hash.entry(wh).or_insert_with(|| st_name.clone());
+                                    index
+                                        .station_by_wave_hash
+                                        .entry(wh)
+                                        .or_insert_with(|| st_name.clone());
                                 }
                             }
-                            if let Some(name) = w.get("resolved_wave_name").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+                            if let Some(name) = w
+                                .get("resolved_wave_name")
+                                .and_then(|x| x.as_str())
+                                .filter(|x| !x.is_empty())
+                            {
                                 index.by_wave_name_joaat.entry(joaat(name)).or_insert(idx);
                             }
                         }
@@ -149,7 +188,7 @@ impl RadioIndex {
             }
 
             let raw_sec = raw_dur_est.unwrap_or_else(|| (duration_sec - 0.04).max(0.0));
-            if raw_sec >= 25.0 && raw_sec < 7200.0 {
+            if (25.0..7200.0).contains(&raw_sec) {
                 let bucket = (raw_sec * 20.0).round() as u32;
                 index
                     .by_unique_dur_bucket
@@ -178,15 +217,21 @@ impl RadioIndex {
 
     pub fn get_by_bank_stream(&self, bank: &str, stream_id: u32) -> Option<(usize, &RadioTrack)> {
         let bk = crate::parse_bank_key(bank)?;
-        self.by_bank_stream.get(&(bk, stream_id)).map(|&i| (i, &self.tracks[i]))
+        self.by_bank_stream
+            .get(&(bk, stream_id))
+            .map(|&i| (i, &self.tracks[i]))
     }
 
     pub fn get_by_audio_id(&self, audio_id: &str) -> Option<(usize, &RadioTrack)> {
-        self.by_audio_id.get(audio_id).map(|&i| (i, &self.tracks[i]))
+        self.by_audio_id
+            .get(audio_id)
+            .map(|&i| (i, &self.tracks[i]))
     }
 
     pub fn get_by_wave_hash(&self, wave_hash: u32) -> Option<(usize, &RadioTrack)> {
-        self.by_wave_hash.get(&wave_hash).map(|&i| (i, &self.tracks[i]))
+        self.by_wave_hash
+            .get(&wave_hash)
+            .map(|&i| (i, &self.tracks[i]))
     }
 
     pub fn get_by_wave_name(&self, resolved_wave_name: &str) -> Option<(usize, &RadioTrack)> {
@@ -227,11 +272,15 @@ impl RadioIndex {
     }
 
     pub fn resolve_station_name_by_bank_hash(&self, bank_hash: u32) -> Option<&str> {
-        self.station_by_bank_hash.get(&bank_hash).map(|s| s.as_str())
+        self.station_by_bank_hash
+            .get(&bank_hash)
+            .map(|s| s.as_str())
     }
 
     pub fn resolve_station_name_by_wave_hash(&self, wave_hash: u32) -> Option<&str> {
-        self.station_by_wave_hash.get(&wave_hash).map(|s| s.as_str())
+        self.station_by_wave_hash
+            .get(&wave_hash)
+            .map(|s| s.as_str())
     }
 
     /// Fallback lookup for unique long radio programs (>=25s) by 50ms-quantized raw duration.

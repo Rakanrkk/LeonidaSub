@@ -42,7 +42,8 @@ impl MusicIndex {
         let mut cue_count = 0usize;
 
         if sub_path.is_file() {
-            let sub_conn = Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let sub_conn =
+                Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let mut stmt = sub_conn.prepare_cached(
                 "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
             )?;
@@ -62,7 +63,9 @@ impl MusicIndex {
         }
 
         let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut stmt = conn.prepare_cached("SELECT n, id, COALESCE(title, ''), COALESCE(duration, 0.0), info FROM tracks")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT n, id, COALESCE(title, ''), COALESCE(duration, 0.0), info FROM tracks",
+        )?;
         let mut rows = stmt.query([])?;
 
         let mut index = Self {
@@ -86,9 +89,17 @@ impl MusicIndex {
 
             if let Some(ref s) = info_str {
                 if let Ok(v) = serde_json::from_str::<Value>(s) {
-                    if let Some(t) = v.get("display_title").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+                    if let Some(t) = v
+                        .get("display_title")
+                        .and_then(|x| x.as_str())
+                        .filter(|x| !x.is_empty())
+                    {
                         title = t.to_string();
-                    } else if let Some(t) = v.get("title").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+                    } else if let Some(t) = v
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .filter(|x| !x.is_empty())
+                    {
                         title = t.to_string();
                     }
                     if let Some(a) = v.get("artist").and_then(|x| x.as_str()) {
@@ -105,15 +116,24 @@ impl MusicIndex {
                                     .or_insert(Some(idx));
                             }
                         }
-                        if let Some(h) = gr.get("hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32) {
+                        if let Some(h) = gr
+                            .get("hash")
+                            .and_then(|x| x.as_str())
+                            .and_then(crate::parse_hex_u32)
+                        {
                             gr_hash = Some(h);
                         }
-                        if let Some(sh) = gr.get("sound_hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32) {
+                        if let Some(sh) = gr
+                            .get("sound_hash")
+                            .and_then(|x| x.as_str())
+                            .and_then(crate::parse_hex_u32)
+                        {
                             sound_hash = Some(sh);
                         }
                         if artists.is_empty() {
                             if let Some(arr) = gr.get("artists").and_then(|x| x.as_array()) {
-                                let joined: Vec<&str> = arr.iter().filter_map(|x| x.as_str()).collect();
+                                let joined: Vec<&str> =
+                                    arr.iter().filter_map(|x| x.as_str()).collect();
                                 if !joined.is_empty() {
                                     artists = joined.join(", ");
                                 }
@@ -123,9 +143,16 @@ impl MusicIndex {
                             for pair in streams {
                                 if let Some(arr) = pair.as_array() {
                                     if arr.len() >= 2 {
-                                        if let (Some(b), Some(st)) = (arr[0].as_str(), arr[1].as_str()) {
-                                            if let (Some(bk), Some(sid)) = (crate::parse_bank_key(b), crate::parse_hex_u32(st)) {
-                                                index.by_bank_stream.entry((bk, sid)).or_insert(idx);
+                                        if let (Some(b), Some(st)) =
+                                            (arr[0].as_str(), arr[1].as_str())
+                                        {
+                                            if let (Some(bk), Some(sid)) =
+                                                (crate::parse_bank_key(b), crate::parse_hex_u32(st))
+                                            {
+                                                index
+                                                    .by_bank_stream
+                                                    .entry((bk, sid))
+                                                    .or_insert(idx);
                                                 index.by_stream_id.entry(sid).or_insert(idx);
                                             }
                                         }
@@ -137,18 +164,29 @@ impl MusicIndex {
                             for w in waves {
                                 let (c, wh) = if let Some(arr) = w.as_array() {
                                     (
-                                        arr.first().and_then(|x| x.as_str()).and_then(crate::parse_hex_u32),
-                                        arr.get(1).and_then(|x| x.as_str()).and_then(crate::parse_hex_u32),
+                                        arr.first()
+                                            .and_then(|x| x.as_str())
+                                            .and_then(crate::parse_hex_u32),
+                                        arr.get(1)
+                                            .and_then(|x| x.as_str())
+                                            .and_then(crate::parse_hex_u32),
                                     )
                                 } else {
                                     (
-                                        w.get("container_hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32),
-                                        w.get("wave_hash").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32),
+                                        w.get("container_hash")
+                                            .and_then(|x| x.as_str())
+                                            .and_then(crate::parse_hex_u32),
+                                        w.get("wave_hash")
+                                            .and_then(|x| x.as_str())
+                                            .and_then(crate::parse_hex_u32),
                                     )
                                 };
                                 if let Some(wh_val) = wh {
                                     index.by_wave_hash.entry(wh_val).or_insert(idx);
-                                    index.by_stream_id.entry(wh_val & 0x1FFF_FFFF).or_insert(idx);
+                                    index
+                                        .by_stream_id
+                                        .entry(wh_val & 0x1FFF_FFFF)
+                                        .or_insert(idx);
                                 }
                                 if let (Some(ch), Some(wh_val)) = (c, wh) {
                                     index.by_container_wave.entry((ch, wh_val)).or_insert(idx);
@@ -157,9 +195,17 @@ impl MusicIndex {
                         }
                         if let Some(audio_arr) = gr.get("audio").and_then(|x| x.as_array()) {
                             for a in audio_arr {
-                                if let Some(st) = a.get("stream").and_then(|x| x.as_str()).and_then(crate::parse_hex_u32) {
+                                if let Some(st) = a
+                                    .get("stream")
+                                    .and_then(|x| x.as_str())
+                                    .and_then(crate::parse_hex_u32)
+                                {
                                     index.by_stream_id.entry(st).or_insert(idx);
-                                    if let Some(b) = a.get("bank").and_then(|x| x.as_str()).and_then(crate::parse_bank_key) {
+                                    if let Some(b) = a
+                                        .get("bank")
+                                        .and_then(|x| x.as_str())
+                                        .and_then(crate::parse_bank_key)
+                                    {
                                         index.by_bank_stream.entry((b, st)).or_insert(idx);
                                     }
                                 }
@@ -192,7 +238,9 @@ impl MusicIndex {
     }
 
     pub fn get_by_game_recording_hash(&self, hash: u32) -> Option<(usize, &MusicTrack)> {
-        self.by_game_recording_hash.get(&hash).map(|&i| (i, &self.tracks[i]))
+        self.by_game_recording_hash
+            .get(&hash)
+            .map(|&i| (i, &self.tracks[i]))
     }
 
     pub fn get_by_sound_hash(&self, hash: u32) -> Option<(usize, &MusicTrack)> {
@@ -201,17 +249,25 @@ impl MusicIndex {
 
     pub fn get_by_bank_stream(&self, bank: &str, stream_id: u32) -> Option<(usize, &MusicTrack)> {
         let bk = crate::parse_bank_key(bank)?;
-        self.by_bank_stream.get(&(bk, stream_id)).map(|&i| (i, &self.tracks[i]))
+        self.by_bank_stream
+            .get(&(bk, stream_id))
+            .map(|&i| (i, &self.tracks[i]))
     }
 
-    pub fn get_by_container_wave(&self, container_hash: u32, wave_hash: u32) -> Option<(usize, &MusicTrack)> {
+    pub fn get_by_container_wave(
+        &self,
+        container_hash: u32,
+        wave_hash: u32,
+    ) -> Option<(usize, &MusicTrack)> {
         self.by_container_wave
             .get(&(container_hash, wave_hash))
             .map(|&i| (i, &self.tracks[i]))
     }
 
     pub fn get_by_track_id(&self, track_id: &str) -> Option<(usize, &MusicTrack)> {
-        self.by_track_id.get(track_id).map(|&i| (i, &self.tracks[i]))
+        self.by_track_id
+            .get(track_id)
+            .map(|&i| (i, &self.tracks[i]))
     }
 
     /// Match a streaming track by exact (or ±1 ms) `game_recording.duration_ms` when unique across the catalog.
@@ -272,7 +328,8 @@ impl MusicIndex {
             (0, cues.len())
         } else {
             let center = active_index.unwrap_or_else(|| {
-                cues.partition_point(|c| c.start_sec <= pos_sec).min(cues.len().saturating_sub(1))
+                cues.partition_point(|c| c.start_sec <= pos_sec)
+                    .min(cues.len().saturating_sub(1))
             });
             let half = visible_cap / 2;
             let start = center.saturating_sub(half).min(cues.len() - visible_cap);

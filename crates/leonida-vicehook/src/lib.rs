@@ -6,5 +6,8 @@ pub mod natives;
 pub mod types;
 
 pub use abi::{ViceHook, ViceHookApi, ViceHookError};
-pub use memory::{find_pattern, is_readable, read_bytes, read_copy, read_cstr, read_ptr, resolve_rip_rel32, PeImageBounds};
+pub use memory::{
+    find_pattern, is_readable, read_bytes, read_copy, read_cstr, read_ptr, resolve_rip_rel32,
+    PeImageBounds,
+};
 pub use types::{Any, Bool, Entity, Hash, Object, Ped, ScrVector3, Vector3, Vehicle, VhPad};

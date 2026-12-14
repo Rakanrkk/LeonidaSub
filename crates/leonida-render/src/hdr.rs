@@ -1,6 +1,7 @@
 //! HDR10 scRGB / SDR display detection and color-space math.
 
 use leonida_core::config::HdrWhiteLevelMode;
+use windows::core::Interface;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
     DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
@@ -11,11 +12,9 @@ use windows::Win32::Foundation::{ERROR_SUCCESS, LUID, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
-    DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIFactory2, IDXGIOutput6};
-use windows::core::Interface;
 
 /// Standard scRGB reference white in nits (1.0 in linear scRGB == 80 nits).
 pub const SCRGB_REFERENCE_WHITE_NITS: f32 = 80.0;

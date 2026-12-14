@@ -6,9 +6,9 @@ use core::mem::{size_of, zeroed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Memory::{
-    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
-    PAGE_READWRITE, PAGE_WRITECOPY,
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_WRITECOPY,
 };
 
 const READABLE_PROTECT_MASK: u32 = PAGE_READONLY.0
@@ -303,9 +303,11 @@ pub fn find_pattern(haystack: &[u8], pattern: &str) -> Option<usize> {
     if pat.len() > haystack.len() {
         return None;
     }
-    haystack
-        .windows(pat.len())
-        .position(|w| w.iter().zip(pat.iter()).all(|(&b, &p)| p.is_none_or(|v| b == v)))
+    haystack.windows(pat.len()).position(|w| {
+        w.iter()
+            .zip(pat.iter())
+            .all(|(&b, &p)| p.is_none_or(|v| b == v))
+    })
 }
 
 /// Resolve an x86-64 RIP-relative `rel32` displacement.

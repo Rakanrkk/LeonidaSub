@@ -8,14 +8,12 @@ const PAT_IS_RADIO_RETUNING_INNER: &str =
     "48 83 EC 28 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 0C 83 B8 ? ? ? ? 03";
 const PAT_GET_PLAYER_RADIO_IDX_INNER: &str =
     "48 83 EC 28 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 13 48 8B 0D ? ? ? ?";
-const PAT_AUDIO_IS_MUSIC_PLAYING_HASH: &str =
-    "48 B9 C5 03 A0 7B C1 05 11 B0 48 89 08 EB C2";
+const PAT_AUDIO_IS_MUSIC_PLAYING_HASH: &str = "48 B9 C5 03 A0 7B C1 05 11 B0 48 89 08 EB C2";
 const PAT_RESOLVE_PED_HANDLE: &str =
     "56 48 83 EC 20 E8 ? ? ? ? 48 85 C0 74 1E 48 89 C6 48 8B 00 BA 59 16 82 94 48 89 F1";
 const PAT_GET_LAST_PLAYED_SPEECH_INNER: &str =
     "56 48 83 EC 20 31 F6 48 85 C9 74 27 8B 89 ? ? ? ? E8 ? ? ? ? 48 85 C0 74 17 8B 80 ? ? ? ?";
-const PAT_CANCEL_ALL_POLICE_REPORTS_HASH: &str =
-    "48 B9 50 F0 06 4B 90 4E 8F 89 48 89 08 EB CD";
+const PAT_CANCEL_ALL_POLICE_REPORTS_HASH: &str = "48 B9 50 F0 06 4B 90 4E 8F 89 48 89 08 EB CD";
 const PAT_PED_SPATIAL_GRID: &str =
     "C5 F8 28 01 48 8B 05 ? ? ? ? 48 8B B4 24 ? ? ? ? 44 89 CB 48 8D 54 24 50 4C 8D 4C 24 60";
 const PAT_WAVE_SLOT_TABLE: &str =
@@ -33,8 +31,7 @@ const PAT_SCANNER_SPEECH_PHRASE: &str =
     "48 8D 05 ? ? ? ? 48 8D 8E 60 02 00 00 48 89 06 E8 ? ? ? ? 48 89 F0 48 83 C4 20 5E C3";
 const PAT_SPEECH_SOUND: &str =
     "48 8D 05 ? ? ? ? 48 8D 8E 26 01 00 00 48 89 06 C7 86 08 01 00 00 FF FF FF FF";
-const PAT_ACTIVE_SPEECH_POOL: &str =
-    "48 8B 05 ? ? ? ? 83 78 0C 00 0F 84 ? ? ? ? C5 FA 10 35";
+const PAT_ACTIVE_SPEECH_POOL: &str = "48 8B 05 ? ? ? ? 83 78 0C 00 0F 84 ? ? ? ? C5 FA 10 35";
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedAnchors {
@@ -193,7 +190,9 @@ impl ResolvedAnchors {
         let rip_target = |pattern| {
             let off = find_pattern(text_slice, pattern)?;
             let target = resolve_rip_rel32(scan_start + off, 3, 7)?;
-            (target >= game_base && target.checked_add(8)? <= game_base.checked_add(bounds.image_size)?).then_some(target)
+            (target >= game_base
+                && target.checked_add(8)? <= game_base.checked_add(bounds.image_size)?)
+            .then_some(target)
         };
         out.vt_scanner_speech_phrase = rip_target(PAT_SCANNER_SPEECH_PHRASE);
         out.vt_speech_sound = rip_target(PAT_SPEECH_SOUND);
@@ -209,7 +208,10 @@ impl ResolvedAnchors {
             ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
             ("GetCurrentRadioStation", self.fn_get_current_radio_station),
             ("g_RadioClockMgr_slot", self.g_radio_clock_mgr_slot),
-            ("g_InteractiveMusicMgr_slot", self.g_interactive_music_mgr_slot),
+            (
+                "g_InteractiveMusicMgr_slot",
+                self.g_interactive_music_mgr_slot,
+            ),
             ("ResolvePedHandle", self.fn_resolve_ped_handle),
             ("GetSpeechAudioEntity", self.fn_get_speech_audio_entity),
             ("g_PedSpatialGrid_slot", self.g_ped_spatial_grid_slot),
@@ -245,7 +247,10 @@ impl ResolvedAnchors {
 
     pub fn coverage(&self) -> (usize, usize) {
         let entries = self.entries();
-        (entries.iter().filter(|(_, value)| value.is_some()).count(), entries.len())
+        (
+            entries.iter().filter(|(_, value)| value.is_some()).count(),
+            entries.len(),
+        )
     }
 }
 
@@ -265,7 +270,12 @@ fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
     image.copy_within(raw..raw + size, rva);
     let base = image.as_ptr() as usize;
     let anchors = ResolvedAnchors::resolve(base, 1_794_606_036);
-    assert_eq!(anchors.coverage(), (19, 19), "{:?}", anchors.summary_lines());
+    assert_eq!(
+        anchors.coverage(),
+        (19, 19),
+        "{:?}",
+        anchors.summary_lines()
+    );
     for (actual, expected) in [
         (anchors.g_police_scanner, 0xa9f69e0),
         (anchors.vt_scanner_speech_phrase, 0x631d310),

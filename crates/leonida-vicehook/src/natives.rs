@@ -50,12 +50,20 @@ unsafe fn read_bool(res: *const u64) -> bool {
 
 #[inline]
 unsafe fn read_i32(res: *const u64) -> i32 {
-    if res.is_null() { 0 } else { *res as i32 }
+    if res.is_null() {
+        0
+    } else {
+        *res as i32
+    }
 }
 
 #[inline]
 unsafe fn read_u32(res: *const u64) -> u32 {
-    if res.is_null() { 0 } else { *res as u32 }
+    if res.is_null() {
+        0
+    } else {
+        *res as u32
+    }
 }
 
 /// `NATIVES::PLAYER_PED_ID`
@@ -133,12 +141,16 @@ pub fn player_ped_id() -> Option<Ped> {
 }
 
 pub fn does_entity_exist(entity: Entity) -> bool {
-    let Some(vh) = vh_checked(HASH_DOES_ENTITY_EXIST) else { return false; };
+    let Some(vh) = vh_checked(HASH_DOES_ENTITY_EXIST) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_DOES_ENTITY_EXIST, &push_entity(entity))) }
 }
 
 pub fn is_entity_dead(entity: Entity) -> bool {
-    let Some(vh) = vh_checked(HASH_IS_ENTITY_DEAD) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_ENTITY_DEAD) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_ENTITY_DEAD, &push_entity(entity))) }
 }
 
@@ -147,19 +159,40 @@ pub fn get_entity_coords(entity: Entity, alive: bool) -> Option<ScrVector3> {
     let [a, b] = push_entity(entity);
     unsafe {
         let res = vh.invoke_native_raw(HASH_GET_ENTITY_COORDS, &[a, b, alive as u64]);
-        if res.is_null() { None } else { Some(read_vec3_as_scr(res)) }
+        if res.is_null() {
+            None
+        } else {
+            Some(read_vec3_as_scr(res))
+        }
     }
 }
 
-pub fn get_ped_bone_coords(ped: Ped, bone_id: i32, offset_x: f32, offset_y: f32, offset_z: f32) -> Option<ScrVector3> {
+pub fn get_ped_bone_coords(
+    ped: Ped,
+    bone_id: i32,
+    offset_x: f32,
+    offset_y: f32,
+    offset_z: f32,
+) -> Option<ScrVector3> {
     let vh = vh_checked(HASH_GET_PED_BONE_COORDS)?;
     let [a, b] = push_entity(ped);
     unsafe {
         let res = vh.invoke_native_raw(
             HASH_GET_PED_BONE_COORDS,
-            &[a, b, bone_id as u64, offset_x.to_bits() as u64, offset_y.to_bits() as u64, offset_z.to_bits() as u64],
+            &[
+                a,
+                b,
+                bone_id as u64,
+                offset_x.to_bits() as u64,
+                offset_y.to_bits() as u64,
+                offset_z.to_bits() as u64,
+            ],
         );
-        if res.is_null() { None } else { Some(read_vec3_as_scr(res)) }
+        if res.is_null() {
+            None
+        } else {
+            Some(read_vec3_as_scr(res))
+        }
     }
 }
 
@@ -167,27 +200,47 @@ pub fn get_world_position_of_entity_bone(entity: Entity, bone_index: i32) -> Opt
     let vh = vh_checked(HASH_GET_WORLD_POSITION_OF_ENTITY_BONE)?;
     let [a, b] = push_entity(entity);
     unsafe {
-        let res = vh.invoke_native_raw(HASH_GET_WORLD_POSITION_OF_ENTITY_BONE, &[a, b, bone_index as u64]);
-        if res.is_null() { None } else { Some(read_vec3_as_scr(res)) }
+        let res = vh.invoke_native_raw(
+            HASH_GET_WORLD_POSITION_OF_ENTITY_BONE,
+            &[a, b, bone_index as u64],
+        );
+        if res.is_null() {
+            None
+        } else {
+            Some(read_vec3_as_scr(res))
+        }
     }
 }
 
 /// Verified via `0x3C09B00`: takes `(Entity, uint32_t boneNameHash)` and returns bone index (`-1` if not found).
 pub fn get_entity_bone_index_by_name(entity: Entity, bone_name_hash: Hash) -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_ENTITY_BONE_INDEX_BY_NAME) else { return -1; };
+    let Some(vh) = vh_checked(HASH_GET_ENTITY_BONE_INDEX_BY_NAME) else {
+        return -1;
+    };
     let [a, b] = push_entity(entity);
-    unsafe { read_i32(vh.invoke_native_raw(HASH_GET_ENTITY_BONE_INDEX_BY_NAME, &[a, b, bone_name_hash as u64])) }
+    unsafe {
+        read_i32(vh.invoke_native_raw(
+            HASH_GET_ENTITY_BONE_INDEX_BY_NAME,
+            &[a, b, bone_name_hash as u64],
+        ))
+    }
 }
 
 pub fn is_gameplay_cam_rendering() -> bool {
-    let Some(vh) = vh_checked(HASH_IS_GAMEPLAY_CAM_RENDERING) else { return true; };
+    let Some(vh) = vh_checked(HASH_IS_GAMEPLAY_CAM_RENDERING) else {
+        return true;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_GAMEPLAY_CAM_RENDERING, &[])) }
 }
 
 pub fn is_ped_in_any_vehicle(ped: Ped, at_get_in: bool) -> bool {
-    let Some(vh) = vh_checked(HASH_IS_PED_IN_ANY_VEHICLE) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_PED_IN_ANY_VEHICLE) else {
+        return false;
+    };
     let [a, b] = push_entity(ped);
-    unsafe { read_bool(vh.invoke_native_raw(HASH_IS_PED_IN_ANY_VEHICLE, &[a, b, at_get_in as u64, 0, 0])) }
+    unsafe {
+        read_bool(vh.invoke_native_raw(HASH_IS_PED_IN_ANY_VEHICLE, &[a, b, at_get_in as u64, 0, 0]))
+    }
 }
 
 /// Raw wrapper for `GET_PED_NEARBY_PEDS(ped, sizeAndPedsPtr, ignore)`.
@@ -195,12 +248,28 @@ pub fn is_ped_in_any_vehicle(ped: Ped, at_get_in: bool) -> bool {
 /// # Safety
 /// `size_and_peds` must point to a valid RAGE script array buffer.
 pub unsafe fn get_ped_nearby_peds(ped: Ped, size_and_peds: *mut u64, ignore: i32) -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_PED_NEARBY_PEDS) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_PED_NEARBY_PEDS) else {
+        return 0;
+    };
     let [a, b] = push_entity(ped);
-    read_i32(vh.invoke_native_raw(HASH_GET_PED_NEARBY_PEDS, &[a, b, size_and_peds as u64, ignore as u64]))
+    read_i32(vh.invoke_native_raw(
+        HASH_GET_PED_NEARBY_PEDS,
+        &[a, b, size_and_peds as u64, ignore as u64],
+    ))
 }
 
-pub fn get_closest_ped(x: f32, y: f32, z: f32, radius: f32, p4: bool, p5: bool, p7: bool, p8: bool, ped_type: i32) -> Option<Ped> {
+#[allow(clippy::too_many_arguments)]
+pub fn get_closest_ped(
+    x: f32,
+    y: f32,
+    z: f32,
+    radius: f32,
+    p4: bool,
+    p5: bool,
+    p7: bool,
+    p8: bool,
+    ped_type: i32,
+) -> Option<Ped> {
     let vh = vh_checked(HASH_GET_CLOSEST_PED)?;
     let [v0, v1] = push_vec3(Vector3::new(x, y, z));
     let mut out = Entity::NONE;
@@ -220,7 +289,11 @@ pub fn get_closest_ped(x: f32, y: f32, z: f32, radius: f32, p4: bool, p5: bool, 
                 0,
             ],
         ));
-        if ok && out.is_valid() { Some(out) } else { None }
+        if ok && out.is_valid() {
+            Some(out)
+        } else {
+            None
+        }
     }
 }
 
@@ -230,11 +303,19 @@ pub fn get_final_rendered_cam_coord() -> Option<ScrVector3> {
     let vh = vh_checked(HASH_GET_FINAL_RENDERED_CAM_COORD)?;
     unsafe {
         let res = vh.invoke_native_raw(HASH_GET_FINAL_RENDERED_CAM_COORD, &[]);
-        if res.is_null() { None } else { Some(read_vec3_as_scr(res)) }
+        if res.is_null() {
+            None
+        } else {
+            Some(read_vec3_as_scr(res))
+        }
     }
 }
 
-pub fn get_screen_coord_from_world_coord(world_x: f32, world_y: f32, world_z: f32) -> Option<(f32, f32)> {
+pub fn get_screen_coord_from_world_coord(
+    world_x: f32,
+    world_y: f32,
+    world_z: f32,
+) -> Option<(f32, f32)> {
     let vh = vh_checked(HASH_GET_SCREEN_COORD_FROM_WORLD_COORD)?;
     let [v0, v1] = push_vec3(Vector3::new(world_x, world_y, world_z));
     let mut sx: f32 = 0.0;
@@ -249,12 +330,18 @@ pub fn get_screen_coord_from_world_coord(world_x: f32, world_y: f32, world_z: f3
                 (&mut sy as *mut f32) as u64,
             ],
         ));
-        if ok { Some((sx, sy)) } else { None }
+        if ok {
+            Some((sx, sy))
+        } else {
+            None
+        }
     }
 }
 
 pub fn has_entity_clear_los_to_entity(entity1: Entity, entity2: Entity, trace_type: i32) -> bool {
-    let Some(vh) = vh_checked(HASH_HAS_ENTITY_CLEAR_LOS_TO_ENTITY) else { return false; };
+    let Some(vh) = vh_checked(HASH_HAS_ENTITY_CLEAR_LOS_TO_ENTITY) else {
+        return false;
+    };
     let [a1, b1] = push_entity(entity1);
     let [a2, b2] = push_entity(entity2);
     unsafe {
@@ -268,113 +355,164 @@ pub fn has_entity_clear_los_to_entity(entity1: Entity, entity2: Entity, trace_ty
 // ---- 音频 / 电台 / 音乐 ----
 
 pub fn get_player_radio_station_index() -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_PLAYER_RADIO_STATION_INDEX) else { return -1; };
+    let Some(vh) = vh_checked(HASH_GET_PLAYER_RADIO_STATION_INDEX) else {
+        return -1;
+    };
     unsafe { read_i32(vh.invoke_native_raw(HASH_GET_PLAYER_RADIO_STATION_INDEX, &[])) }
 }
 
 pub fn get_radio_station_name(radio_station: i32) -> Hash {
-    let Some(vh) = vh_checked(HASH_GET_RADIO_STATION_NAME) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_RADIO_STATION_NAME) else {
+        return 0;
+    };
     unsafe { read_u32(vh.invoke_native_raw(HASH_GET_RADIO_STATION_NAME, &[radio_station as u64])) }
 }
 
 pub fn get_player_radio_station_genre() -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_PLAYER_RADIO_STATION_GENRE) else { return -1; };
+    let Some(vh) = vh_checked(HASH_GET_PLAYER_RADIO_STATION_GENRE) else {
+        return -1;
+    };
     unsafe { read_i32(vh.invoke_native_raw(HASH_GET_PLAYER_RADIO_STATION_GENRE, &[])) }
 }
 
 pub fn audio_is_music_playing() -> bool {
-    let Some(vh) = vh_checked(HASH_AUDIO_IS_MUSIC_PLAYING) else { return false; };
+    let Some(vh) = vh_checked(HASH_AUDIO_IS_MUSIC_PLAYING) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_AUDIO_IS_MUSIC_PLAYING, &[])) }
 }
 
 pub fn get_music_playtime() -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_MUSIC_PLAYTIME) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_MUSIC_PLAYTIME) else {
+        return 0;
+    };
     unsafe { read_i32(vh.invoke_native_raw(HASH_GET_MUSIC_PLAYTIME, &[])) }
 }
 
 pub fn does_player_veh_have_radio() -> bool {
-    let Some(vh) = vh_checked(HASH_DOES_PLAYER_VEH_HAVE_RADIO) else { return false; };
+    let Some(vh) = vh_checked(HASH_DOES_PLAYER_VEH_HAVE_RADIO) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_DOES_PLAYER_VEH_HAVE_RADIO, &[])) }
 }
 
 pub fn is_radio_retuning() -> bool {
-    let Some(vh) = vh_checked(HASH_IS_RADIO_RETUNING) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_RADIO_RETUNING) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_RADIO_RETUNING, &[])) }
 }
 
 // ---- 语音 ----
 
 pub fn is_any_speech_playing(ped: Ped) -> bool {
-    let Some(vh) = vh_checked(HASH_IS_ANY_SPEECH_PLAYING) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_ANY_SPEECH_PLAYING) else {
+        return false;
+    };
     let [a, b] = push_entity(ped);
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_ANY_SPEECH_PLAYING, &[a, b])) }
 }
 
 pub fn is_ambient_speech_playing(ped: Ped) -> bool {
-    let Some(vh) = vh_checked(HASH_IS_AMBIENT_SPEECH_PLAYING) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_AMBIENT_SPEECH_PLAYING) else {
+        return false;
+    };
     let [a, b] = push_entity(ped);
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_AMBIENT_SPEECH_PLAYING, &[a, b])) }
 }
 
 pub fn is_scripted_speech_playing(ped: Ped) -> bool {
-    let Some(vh) = vh_checked(HASH_IS_SCRIPTED_SPEECH_PLAYING) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_SCRIPTED_SPEECH_PLAYING) else {
+        return false;
+    };
     let [a, b] = push_entity(ped);
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_SCRIPTED_SPEECH_PLAYING, &[a, b])) }
 }
 
 pub fn get_last_played_speech_for_ped(ped: Ped) -> Hash {
-    let Some(vh) = vh_checked(HASH__GET_LAST_PLAYED_SPEECH_FOR_PED) else { return 0; };
+    let Some(vh) = vh_checked(HASH__GET_LAST_PLAYED_SPEECH_FOR_PED) else {
+        return 0;
+    };
     let [a, b] = push_entity(ped);
     unsafe { read_u32(vh.invoke_native_raw(HASH__GET_LAST_PLAYED_SPEECH_FOR_PED, &[a, b])) }
 }
 
 /// Verified via `0x4BF3B80`: returns 64-bit RAGE9 voice object handle/pointer.
 pub fn get_ambient_voice_name_hash(ped: Ped) -> u64 {
-    let Some(vh) = vh_checked(HASH_GET_AMBIENT_VOICE_NAME_HASH) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_AMBIENT_VOICE_NAME_HASH) else {
+        return 0;
+    };
     let [a, b] = push_entity(ped);
     unsafe {
         let res = vh.invoke_native_raw(HASH_GET_AMBIENT_VOICE_NAME_HASH, &[a, b]);
-        if res.is_null() { 0 } else { *res }
+        if res.is_null() {
+            0
+        } else {
+            *res
+        }
     }
 }
 
 // ---- 通缉 / 警频 ----
 
 pub fn get_player_wanted_level(ped: Ped) -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_PLAYER_WANTED_LEVEL) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_PLAYER_WANTED_LEVEL) else {
+        return 0;
+    };
     let [a, b] = push_entity(ped);
     unsafe { read_i32(vh.invoke_native_raw(HASH_GET_PLAYER_WANTED_LEVEL, &[a, b])) }
 }
 
 pub fn get_wanted_score(player: i32) -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_WANTED_SCORE) else { return 0; };
+    let Some(vh) = vh_checked(HASH_GET_WANTED_SCORE) else {
+        return 0;
+    };
     unsafe { read_i32(vh.invoke_native_raw(HASH_GET_WANTED_SCORE, &[player as u64])) }
 }
 
 pub fn get_crime_dispatch_type_for_player(ped: Ped, p1: i32, p2: bool) -> u32 {
-    let Some(vh) = vh_checked(HASH__GET_CRIME_DISPATCH_TYPE_FOR_PLAYER) else { return 0; };
+    let Some(vh) = vh_checked(HASH__GET_CRIME_DISPATCH_TYPE_FOR_PLAYER) else {
+        return 0;
+    };
     let [a, b] = push_entity(ped);
-    unsafe { read_u32(vh.invoke_native_raw(HASH__GET_CRIME_DISPATCH_TYPE_FOR_PLAYER, &[a, b, p1 as u64, p2 as u64])) }
+    unsafe {
+        read_u32(vh.invoke_native_raw(
+            HASH__GET_CRIME_DISPATCH_TYPE_FOR_PLAYER,
+            &[a, b, p1 as u64, p2 as u64],
+        ))
+    }
 }
 
 pub fn cancel_all_police_reports() {
-    let Some(vh) = vh_checked(HASH_CANCEL_ALL_POLICE_REPORTS) else { return; };
-    unsafe { let _ = vh.invoke_native_raw(HASH_CANCEL_ALL_POLICE_REPORTS, &[]); }
+    let Some(vh) = vh_checked(HASH_CANCEL_ALL_POLICE_REPORTS) else {
+        return;
+    };
+    unsafe {
+        let _ = vh.invoke_native_raw(HASH_CANCEL_ALL_POLICE_REPORTS, &[]);
+    }
 }
 
 // ---- 游戏设置 / UI 状态 ----
 
 pub fn is_screen_faded_out() -> bool {
-    let Some(vh) = vh_checked(HASH_IS_SCREEN_FADED_OUT) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_SCREEN_FADED_OUT) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_SCREEN_FADED_OUT, &[])) }
 }
 
 pub fn is_screen_fading_out() -> bool {
-    let Some(vh) = vh_checked(HASH_IS_SCREEN_FADING_OUT) else { return false; };
+    let Some(vh) = vh_checked(HASH_IS_SCREEN_FADING_OUT) else {
+        return false;
+    };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_SCREEN_FADING_OUT, &[])) }
 }
 
 pub fn enable_movie_subtitles(toggle: bool) {
-    let Some(vh) = vh_checked(HASH_ENABLE_MOVIE_SUBTITLES) else { return; };
-    unsafe { let _ = vh.invoke_native_raw(HASH_ENABLE_MOVIE_SUBTITLES, &[toggle as u64]); }
+    let Some(vh) = vh_checked(HASH_ENABLE_MOVIE_SUBTITLES) else {
+        return;
+    };
+    unsafe {
+        let _ = vh.invoke_native_raw(HASH_ENABLE_MOVIE_SUBTITLES, &[toggle as u64]);
+    }
 }

@@ -384,11 +384,22 @@ fn speech_request_must_match_type_generation_bounds_and_wave() {
     put(&mut bucket, 0x8aae, request_slot.to_le_bytes());
     assert!(!s.tick(2, Some(&db), 0.08).caption_visible);
     put(&mut bucket, 0x8aae, 140u16.to_le_bytes());
+    put(&mut s.player, 0xa38, WAVE.to_le_bytes());
+    for elapsed in [u32::MAX, 0, 0, 0] {
+        put(&mut sounds, sound + 0x114, elapsed.to_le_bytes());
+        let queued = s.tick(2, Some(&db), 1.6);
+        assert!(!queued.visible && !queued.caption_visible);
+        assert!(!queued.has_dispatch_facts());
+    }
+    put(&mut sounds, sound + 0x114, 882u32.to_le_bytes());
     put(&mut s.player, 0xa38, 0xdeadbeefu32.to_le_bytes());
     assert!(!s.tick(2, Some(&db), 0.08).caption_visible);
     put(&mut s.player, 0xa38, 0u32.to_le_bytes());
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
-    assert!(!s.tick(2, Some(&db), 2.1).caption_visible);
+    assert!(s.tick(2, Some(&db), 2.1).caption_visible);
+    put(&mut sounds, sound + 0x114, 2940u32.to_le_bytes());
+    assert!(!s.tick(2, Some(&db), 0.08).caption_visible);
+    put(&mut sounds, sound + 0x114, 882u32.to_le_bytes());
     put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
     put(&mut bucket, generation, 2_169_256u32.to_le_bytes());
     put(&mut s.player, 0xa38, WAVE.to_le_bytes());

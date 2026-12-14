@@ -1,4 +1,5 @@
 use super::{is_readable, read_copy, read_ptr, LiveProbeEngine};
+use crate::anchors::ResolvedAnchors;
 
 const BUCKET_BYTES: usize = 0x8AD0;
 const GENERATIONS: usize = 0x6208;
@@ -7,6 +8,7 @@ const SOUND_SLOTS: usize = (LIVE_GENERATIONS - GENERATIONS) / 4;
 const REQUEST_SLOTS: usize = (GENERATIONS - 0x60A0) / 2;
 
 pub(super) struct SpeechSound {
+    pub handle: u64,
     pub address: usize,
     pub wave: u32,
     pub container: u32,
@@ -16,13 +18,24 @@ pub(super) struct SpeechSound {
 
 impl LiveProbeEngine {
     pub(super) fn speech_sound(&self, player: usize) -> Option<SpeechSound> {
-        [0x1C8, 0x08, 0x10].into_iter().find_map(|offset| {
-            let handle = read_copy::<u64>(player.checked_add(offset)?)?;
-            self.resolve_speech_handle(handle)
+        self.speech_sounds(player).next().map(|(_, sound)| sound)
+    }
+
+    pub(super) fn speech_sounds(
+        &self,
+        player: usize,
+    ) -> impl Iterator<Item = (usize, SpeechSound)> + '_ {
+        [0x1C8, 0x08, 0x10].into_iter().filter_map(move |offset| {
+            let slot = player.checked_add(offset)?;
+            let handle = read_copy::<u64>(slot)?;
+            Some((slot, Self::resolve_speech_handle(&self.anchors, handle)?))
         })
     }
 
-    fn resolve_speech_handle(&self, handle: u64) -> Option<SpeechSound> {
+    pub(super) fn resolve_speech_handle(
+        anchors: &ResolvedAnchors,
+        handle: u64,
+    ) -> Option<SpeechSound> {
         let generation = handle as u32;
         let slot = (handle >> 32) as usize & 0x7FF;
         let bucket_id = (handle >> 48) as usize & 0xF;
@@ -31,9 +44,9 @@ impl LiveProbeEngine {
             return None;
         }
 
-        let stride_addr = self.anchors.g_sound_slot_stride?;
+        let stride_addr = anchors.g_sound_slot_stride?;
         let [stride, request_stride, count] = read_copy::<[u32; 3]>(stride_addr)?;
-        let buckets = read_ptr(self.anchors.g_sound_pool_buckets_slot?)?;
+        let buckets = read_ptr(anchors.g_sound_pool_buckets_slot?)?;
         if buckets == 0 || bucket_id >= count as usize || stride < 0x130 {
             return None;
         }
@@ -55,7 +68,7 @@ impl LiveProbeEngine {
         let address = base.checked_add(slot * stride as usize)?;
         if base == 0
             || !is_readable(address, 0x130)
-            || read_ptr(address)? != self.anchors.vt_speech_sound?
+            || read_ptr(address)? != anchors.vt_speech_sound?
             || read_copy::<u8>(address + 0xFE)? & 3 != 2
         {
             return None;
@@ -77,6 +90,7 @@ impl LiveProbeEngine {
         };
         let [elapsed_ms, duration_ms] = read_copy::<[u32; 2]>(address + 0x114)?;
         (read_copy::<u32>(generation_addr)? == generation).then_some(SpeechSound {
+            handle,
             address,
             wave,
             container,

@@ -463,12 +463,17 @@ pub fn get_ambient_voice_name_hash(ped: Ped) -> u64 {
 
 // ---- 通缉 / 警频 ----
 
+pub fn try_get_player_wanted_level(ped: Ped) -> Option<i32> {
+    let vh = vh_checked(HASH_GET_PLAYER_WANTED_LEVEL)?;
+    unsafe {
+        vh.invoke_native_raw(HASH_GET_PLAYER_WANTED_LEVEL, &push_entity(ped))
+            .as_ref()
+            .map(|&level| level as i32)
+    }
+}
+
 pub fn get_player_wanted_level(ped: Ped) -> i32 {
-    let Some(vh) = vh_checked(HASH_GET_PLAYER_WANTED_LEVEL) else {
-        return 0;
-    };
-    let [a, b] = push_entity(ped);
-    unsafe { read_i32(vh.invoke_native_raw(HASH_GET_PLAYER_WANTED_LEVEL, &[a, b])) }
+    try_get_player_wanted_level(ped).unwrap_or_default()
 }
 
 pub fn get_wanted_score(player: i32) -> i32 {

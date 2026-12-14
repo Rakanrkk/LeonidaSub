@@ -1,51 +1,62 @@
 @echo off
 chcp 65001 >nul
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "PACK_EXE=%SCRIPT_DIR%leonidasub-pack.exe"
 set "DB_DIR=%SCRIPT_DIR%LeonidaSub\db"
 
 if not exist "%PACK_EXE%" (
-    echo [ERROR] leonidasub-pack.exe not found next to this script.
-    echo Please extract the complete LeonidaSub-windows-x64.zip into your game's mods\ folder.
+    echo [ERROR] 缺少安装程序，请将 leonidasub-pack.exe 与此脚本放在同一目录。
+    echo Place leonidasub-pack.exe next to this script.
     pause
     exit /b 1
 )
 
 echo ====================================================================
-echo   LeonidaSub Pure-Subtitle Database Installer
-echo   Fetches SQLite subtitles via HTTP Range (skips ~1.9 GB fingerprints)
+echo   LeonidaSub   字幕安装 / Install subtitles
+echo   来源 / Source   Veyra-LocalizationPlus 2026.12.7 ^(GitHub Releases^)
 echo ====================================================================
 echo.
-echo   Target directory: %DB_DIR%
+echo   目录 / Folder   "%DB_DIR%"
 echo.
-echo   [1] Full 4-Channel Pack (Music + Radio + NPC + Police, ~165 MB download)
-echo   [2] Fast 3-Channel Pack (Music + Radio + NPC only, ~30 MB download)
-echo   [Q] Cancel
+echo   [1] 歌词、电台、路人、警频   Full pack      ~165 MiB   预留 / Free 3 GiB
+echo   [2] 歌词、电台、路人         No police       ~30 MiB   预留 / Free 200 MiB
+echo   [Q] 取消 / Cancel
 echo.
-set /p "CHOICE=Select option [1/2/Q] (default 1): "
-if /i "%CHOICE%"=="Q" exit /b 0
-if "%CHOICE%"=="" set "CHOICE=1"
+:select
+set "CHOICE=1"
+set /p "CHOICE=选择 / Select [1/2/Q]  默认 / Default 1  "
+setlocal EnableDelayedExpansion
+if /i "!CHOICE!"=="Q" exit /b 0
+if "!CHOICE!"=="1" goto full
+if "!CHOICE!"=="2" goto fast
+endlocal
+goto select
 
-echo.
-if "%CHOICE%"=="2" (
-    "%PACK_EXE%" fetch "%DB_DIR%" --no-police
-) else (
-    "%PACK_EXE%" fetch "%DB_DIR%"
-)
+:full
+endlocal
+"%PACK_EXE%" fetch "%DB_DIR%"
+goto result
+
+:fast
+endlocal
+"%PACK_EXE%" fetch "%DB_DIR%" --no-police
+
+:result
 
 if errorlevel 1 (
     echo.
-    echo [ERROR] Download failed. Check your network connection or proxy and re-run this script.
-    echo Existing completed files are automatically skipped on retry.
+    echo [ERROR] 请检查上方错误后重试，已完成的文件会自动跳过。
+    echo Check the error above and retry. Completed files will be skipped.
     pause
     exit /b 1
 )
 
 echo.
 echo ====================================================================
-echo   Done! Launch Grand Theft Auto VI to use LeonidaSub.
-echo   Hotkeys: PageUp (toggle) ^| PageDown (bilingual) ^| End (preview)
+echo   安装完成 / Subtitles installed
+echo   PageUp 显隐 / Toggle   PageDown 双语 / Bilingual   End 预览 / Preview
 echo ====================================================================
 pause
+exit /b 0

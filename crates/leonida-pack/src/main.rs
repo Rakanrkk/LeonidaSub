@@ -5,65 +5,84 @@ use anyhow::{bail, Context, Result};
 use leonida_db::{discover_languages, SubtitleDatabase};
 use rusqlite::{Connection, OpenFlags};
 use std::env;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn request_error(err: ureq::Error) -> anyhow::Error {
+    // Redirects to GitHub's release CDN include short-lived signatures.
+    match err {
+        ureq::Error::Status(code, _) => anyhow::anyhow!("HTTP {code}"),
+        ureq::Error::Transport(transport) => anyhow::anyhow!("{}", transport.kind()),
+    }
+}
+
+struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    fn create(dst: &Path) -> Result<(Self, File)> {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = dst.with_extension(format!("part_{}_{timestamp}", std::process::id()));
+        let file = File::create_new(&path)?;
+        Ok((Self(path), file))
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 fn main() -> Result<()> {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
+    run(&env::args().skip(1).collect::<Vec<_>>())
+}
+
+fn run(args: &[String]) -> Result<()> {
+    if args.first().is_none_or(|s| s == "help")
+        || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h"))
+    {
         print_usage();
         return Ok(());
     }
-
-    match args[1].as_str() {
-        "inspect" => {
-            if args.len() < 3 {
-                bail!("usage: leonidasub-pack inspect <db_dir>");
-            }
-            cmd_inspect(Path::new(&args[2]))
+    let mut args = args.iter().map(String::as_str);
+    let command = args.next().unwrap();
+    let mut paths = Vec::new();
+    let mut check_only = false;
+    let mut include_police = true;
+    let mut force = false;
+    for arg in args {
+        match (command, arg) {
+            ("fetch", "--no-police") => include_police = false,
+            ("fetch", "--force") => force = true,
+            ("update", "--check") => check_only = true,
+            (_, option) if option.starts_with('-') => bail!("unknown option for {command}: {arg}"),
+            _ => paths.push(Path::new(arg)),
         }
-        "strip" => {
-            if args.len() < 4 {
-                bail!("usage: leonidasub-pack strip <src_db_dir> <dst_db_dir>");
-            }
-            cmd_strip(Path::new(&args[2]), Path::new(&args[3]))
+    }
+    match (command, paths.as_slice()) {
+        ("--version" | "-V", []) => {
+            println!("leonidasub-pack {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
         }
-        "fetch" => {
-            if args.len() < 3 {
-                bail!("usage: leonidasub-pack fetch <dst_db_dir> [--no-police] [--force]");
-            }
-            let include_police = !args.iter().skip(3).any(|a| a == "--no-police");
-            let force = args.iter().skip(3).any(|a| a == "--force");
-            fetch::cmd_fetch(
-                Path::new(&args[2]),
-                include_police,
-                force,
-                extract_npc_tracks_sqlite,
-            )
-        }
-        "update" => {
-            let check_only = args.iter().skip(2).any(|a| a == "--check");
-            let dir_arg = args
-                .iter()
-                .skip(2)
-                .find(|a| !a.starts_with("--"))
-                .map(Path::new);
-            let default_dir = env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .unwrap_or_else(|| Path::new(".").to_path_buf());
-            let target_dir = dir_arg.unwrap_or(default_dir.as_path());
-            update::cmd_update(target_dir, check_only)
+        ("inspect", [db]) => cmd_inspect(db),
+        ("strip", [src, dst]) => cmd_strip(src, dst),
+        ("fetch", [dst]) => fetch::cmd_fetch(dst, include_police, force, extract_npc_tracks_sqlite),
+        ("update", [dst]) => update::cmd_update(dst, check_only),
+        ("update", []) => {
+            let exe = env::current_exe()?;
+            let dir = exe.parent().context("no parent directory for updater")?;
+            update::cmd_update(dir, check_only)
         }
         _ => {
             print_usage();
-            Ok(())
+            bail!("invalid command or arguments for {command}")
         }
     }
 }
 
 fn print_usage() {
-    eprintln!("leonidasub-pack <command>");
+    eprintln!("leonidasub-pack <command> | --version");
     eprintln!("  fetch <dst_db_dir> [--no-police] [--force]  Download pure SQLite subtitles via HTTP Range");
     eprintln!("  update [mods_dir] [--check]                 Check or self-update LeonidaSub from GitHub Releases");
     eprintln!("  inspect <db_dir>                            Inspect subtitle vs fingerprint sizes & key coverage");
@@ -84,6 +103,9 @@ fn measure_dir(dir: &Path) -> Result<SizeBreakdown> {
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
             let sub = measure_dir(&path)?;
@@ -120,13 +142,16 @@ pub fn cmd_inspect(db_dir: &Path) -> Result<()> {
 
     println!("=== LeonidaSub DB Inspect: {} ===", db_dir.display());
     println!(
-        "Total: {:.2} MB | Pure-Subtitle: {:.2} MB | Fingerprint/Redundant: {:.2} MB",
+        "Total: {:.2} MiB | Pure-Subtitle: {:.2} MiB | Fingerprint/Redundant: {:.2} MiB",
         sizes.total_bytes as f64 / 1_048_576.0,
         sizes.subtitle_bytes as f64 / 1_048_576.0,
         sizes.fingerprint_bytes as f64 / 1_048_576.0,
     );
     println!("Available languages: {:?}", db.stats.available_languages);
-    println!("Load time ({}): {} ms", db.stats.active_language, db.stats.load_ms);
+    println!(
+        "Load time ({}): {} ms",
+        db.stats.active_language, db.stats.load_ms
+    );
     println!(
         "Music: {} tracks, {} cues | gr_hash={} sound_hash={} bank_stream={} container_wave={}",
         db.music.tracks.len(),
@@ -168,8 +193,11 @@ pub fn cmd_strip(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     if !src_dir.is_dir() {
         bail!("source directory not found: {}", src_dir.display());
     }
-    let before = measure_dir(src_dir)?;
     fs::create_dir_all(dst_dir)?;
+    if src_dir.canonicalize()? == dst_dir.canonicalize()? {
+        bail!("choose a separate destination for the stripped database");
+    }
+    let before = measure_dir(src_dir)?;
 
     for module in ["music", "radio", "npc", "police"] {
         let src_mod = src_dir.join(module);
@@ -178,6 +206,9 @@ pub fn cmd_strip(src_dir: &Path, dst_dir: &Path) -> Result<()> {
         }
         let dst_mod = dst_dir.join(module);
         fs::create_dir_all(&dst_mod)?;
+        if src_mod.canonicalize()? == dst_mod.canonicalize()? {
+            bail!("source and destination share the {module} directory");
+        }
 
         for entry in fs::read_dir(&src_mod)? {
             let entry = entry?;
@@ -197,24 +228,35 @@ pub fn cmd_strip(src_dir: &Path, dst_dir: &Path) -> Result<()> {
             }
 
             if module == "npc" && lower == "fingerprints.sqlite" {
-                let dst_tracks = dst_mod.join("tracks.sqlite");
-                if !dst_tracks.exists() {
-                    extract_npc_tracks_sqlite(&path, &dst_tracks)?;
+                if !src_mod.join("tracks.sqlite").is_file() {
+                    extract_npc_tracks_sqlite(&path, &dst_mod.join("tracks.sqlite"))?;
                 }
                 continue;
             }
 
             if lower.ends_with(".sqlite") || lower == "conversations.json" {
-                fs::copy(&path, dst_mod.join(&name))
+                let dst = dst_mod.join(name);
+                let (stage, mut file) = TempFileGuard::create(&dst)?;
+                std::io::copy(&mut File::open(&path)?, &mut file)
                     .with_context(|| format!("copying {}", path.display()))?;
+                drop(file);
+                fs::rename(&stage.0, dst)?;
             }
         }
     }
 
     let after = measure_dir(dst_dir)?;
     println!("=== LeonidaSub Strip Complete ===");
-    println!("Source:      {} ({:.2} MB)", src_dir.display(), before.total_bytes as f64 / 1_048_576.0);
-    println!("Destination: {} ({:.2} MB)", dst_dir.display(), after.total_bytes as f64 / 1_048_576.0);
+    println!(
+        "Source:      {} ({:.2} MiB)",
+        src_dir.display(),
+        before.total_bytes as f64 / 1_048_576.0
+    );
+    println!(
+        "Destination: {} ({:.2} MiB)",
+        dst_dir.display(),
+        after.total_bytes as f64 / 1_048_576.0
+    );
     if before.total_bytes > 0 {
         let saved_pct = (1.0 - (after.total_bytes as f64 / before.total_bytes as f64)) * 100.0;
         println!("Reduced by:  {:.1}%", saved_pct);
@@ -223,11 +265,10 @@ pub fn cmd_strip(src_dir: &Path, dst_dir: &Path) -> Result<()> {
 }
 
 fn extract_npc_tracks_sqlite(src_fp: &Path, dst_tracks: &Path) -> Result<()> {
-    if dst_tracks.exists() {
-        fs::remove_file(dst_tracks)?;
-    }
     let src_conn = Connection::open_with_flags(src_fp, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut dst_conn = Connection::open(dst_tracks)?;
+    let (stage, file) = TempFileGuard::create(dst_tracks)?;
+    drop(file);
+    let mut dst_conn = Connection::open(&stage.0)?;
 
     dst_conn.execute_batch(
         "PRAGMA journal_mode = OFF;
@@ -246,7 +287,9 @@ fn extract_npc_tracks_sqlite(src_fp: &Path, dst_tracks: &Path) -> Result<()> {
 
     let tx = dst_conn.transaction()?;
     {
-        let mut ins = tx.prepare("INSERT INTO tracks (n, id, title, duration, info) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        let mut ins = tx.prepare(
+            "INSERT INTO tracks (n, id, title, duration, info) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
         while let Some(row) = rows.next()? {
             let n: i64 = row.get(0)?;
             let id: Option<String> = row.get(1)?;
@@ -257,21 +300,114 @@ fn extract_npc_tracks_sqlite(src_fp: &Path, dst_tracks: &Path) -> Result<()> {
         }
     }
     tx.commit()?;
+    dst_conn
+        .query_row("SELECT 1 FROM tracks LIMIT 1", [], |_| Ok(()))
+        .context("NPC track database is empty")?;
     dst_conn.execute_batch("VACUUM;")?;
+    drop(dst_conn);
+    fs::rename(&stage.0, dst_tracks)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let p = env::temp_dir().join(format!("leonida_pack_{tag}_{nanos}"));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn errors_do_not_include_redirect_urls() {
+        let status = ureq::Response::new(403, "Forbidden", "").unwrap();
+        let err = request_error(ureq::Error::Status(403, status));
+        assert_eq!(err.to_string(), "HTTP 403");
+        let failed = ureq::get("invalid?signature=private").call().unwrap_err();
+        let message = format!("{:#}", request_error(failed));
+        assert!(!message.is_empty() && !message.contains("private"));
+    }
+
+    #[test]
+    fn invalid_options_never_fall_through_to_update_or_fetch() {
+        for input in [
+            "update --chek",
+            "update first second",
+            "fetch --no-police",
+            "fetch --force --unk target",
+            "strip no_destination",
+            "unknown",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert!(run(&args).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn failed_npc_extraction_preserves_existing_database() {
+        let dir = temp_dir("partial");
+        let src = dir.join("fingerprints.sqlite");
+        let dst = dir.join("tracks.sqlite");
+        fs::write(&dst, b"previous").unwrap();
+        Connection::open(&src)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+                 INSERT INTO tracks (n) VALUES (1), (1);",
+            )
+            .unwrap();
+        let result = extract_npc_tracks_sqlite(&src, &dst);
+        let bytes = fs::read(&dst).unwrap();
+        let files = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err());
+        assert!(bytes == b"previous", "old database was replaced");
+        assert_eq!(files, 2);
+    }
+
+    #[test]
+    fn strip_rejects_in_place_copy_and_preserves_the_source() {
+        let source = temp_dir("in_place");
+        let music = source.join("music");
+        fs::create_dir(&music).unwrap();
+        let path = music.join("tracks.sqlite");
+        fs::write(&path, b"existing").unwrap();
+        let result = cmd_strip(&source, &music.join(".."));
+        let saved = fs::read(path).unwrap();
+        fs::remove_dir_all(source).unwrap();
+        assert!(result.is_err() && saved == b"existing");
+    }
+
+    #[test]
+    fn strip_refreshes_existing_npc_tracks() {
+        let root = temp_dir("refresh");
+        let src = root.join("source");
+        let dst = root.join("target");
+        fs::create_dir_all(src.join("npc")).unwrap();
+        fs::create_dir_all(dst.join("npc")).unwrap();
+        let target = dst.join("npc/tracks.sqlite");
+        fs::write(&target, b"old").unwrap();
+        Connection::open(src.join("npc/fingerprints.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+                 INSERT INTO tracks (n, id) VALUES (1, 'current');",
+            )
+            .unwrap();
+        cmd_strip(&src, &dst).unwrap();
+        let id = Connection::open(target)
+            .unwrap()
+            .query_row("SELECT id FROM tracks", [], |r| r.get::<_, String>(0));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(id.unwrap(), "current");
     }
 
     #[test]

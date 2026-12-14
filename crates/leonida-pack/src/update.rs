@@ -4,29 +4,20 @@
 //! downloaded `LeonidaSub-windows-x64.zip`, and atomically updates `LeonidaSub.asi` and helper
 //! scripts while preserving the user's `LeonidaSub.toml` and `LeonidaSub/db/` untouched.
 
-use crate::fetch::{locate_central_directory, parse_central_directory};
+use crate::fetch::{
+    locate_central_directory, parse_central_directory, write_decoded_entry, ZipCdEntry,
+};
+use crate::{request_error, TempFileGuard};
 use anyhow::{bail, Context, Result};
-use flate2::read::DeflateDecoder;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-const LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/Rakanrkk/LeonidaSub/releases/latest";
-const LATEST_RELEASE_WEB: &str =
-    "https://github.com/Rakanrkk/LeonidaSub/releases/latest";
-const RELEASE_DOWNLOAD_BASE: &str =
-    "https://github.com/Rakanrkk/LeonidaSub/releases/download";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/Rakanrkk/LeonidaSub/releases/latest";
+const LATEST_RELEASE_WEB: &str = "https://github.com/Rakanrkk/LeonidaSub/releases/latest";
+const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/Rakanrkk/LeonidaSub/releases/download";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct LatestReleaseInfo {
@@ -82,10 +73,11 @@ fn resolve_latest_release(agent: &ureq::Agent) -> Result<LatestReleaseInfo> {
     let web_resp = agent
         .get(LATEST_RELEASE_WEB)
         .call()
+        .map_err(request_error)
         .context("failed to query GitHub latest release (API & web redirect both failed)")?;
     let final_url = web_resp.get_url().to_string();
     let tag = extract_tag_from_release_url(&final_url)
-        .with_context(|| format!("could not extract release tag from redirect URL: {final_url}"))?;
+        .context("could not extract a release tag from the GitHub redirect")?;
     Ok(LatestReleaseInfo {
         zip_url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/LeonidaSub-windows-x64.zip"),
         sums_url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/SHA256SUMS.txt"),
@@ -109,6 +101,7 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     println!("Target mods dir:   {}", mods_dir.display());
 
     let agent = ureq::AgentBuilder::new()
+        .https_only(true)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
         .user_agent(&format!("LeonidaSub-Pack/{CURRENT_VERSION}"))
@@ -116,17 +109,18 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
 
     let rel = resolve_latest_release(&agent)?;
     let tag = rel.tag.as_str();
-    let latest_ver = tag.trim_start_matches(['v', 'V']);
     println!("Latest release:    {tag}");
 
-    if is_up_to_date(CURRENT_VERSION, latest_ver) {
+    if is_up_to_date(CURRENT_VERSION, tag)? {
         println!("Already up to date (v{CURRENT_VERSION}).");
         return Ok(());
     }
 
     if check_only {
         println!("Update available: v{CURRENT_VERSION} -> {tag}");
-        println!("Run `leonidasub-pack update` or double-click `update-leonidasub.bat` to install.");
+        println!(
+            "Run `leonidasub-pack update` or double-click `update-leonidasub.bat` to install."
+        );
         return Ok(());
     }
 
@@ -138,6 +132,7 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     agent
         .get(zip_url)
         .call()
+        .map_err(request_error)
         .context("failed to download LeonidaSub-windows-x64.zip")?
         .into_reader()
         .read_to_end(&mut zip_bytes)?;
@@ -146,17 +141,25 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     let sums_txt = agent
         .get(sums_url)
         .call()
+        .map_err(request_error)
         .context("failed to download SHA256SUMS.txt")?
         .into_string()?;
-    let expected_sha = parse_sha256_for(&sums_txt, "LeonidaSub-windows-x64.zip")
-        .context("SHA256SUMS.txt does not contain a valid SHA-256 entry for LeonidaSub-windows-x64.zip")?;
+    let expected_sha = parse_sha256_for(&sums_txt, "LeonidaSub-windows-x64.zip").context(
+        "SHA256SUMS.txt does not contain a valid SHA-256 entry for LeonidaSub-windows-x64.zip",
+    )?;
     if !expected_sha.eq_ignore_ascii_case(&actual_sha) {
         bail!("SHA-256 mismatch! expected={expected_sha}, got={actual_sha}");
     }
     println!("SHA-256 verified:  {actual_sha}");
 
-    // Parse zip entries and apply updates without touching user's LeonidaSub.toml or LeonidaSub/db/
-    let (cd_off, cd_size) = locate_central_directory(&zip_bytes)?;
+    install_archive(mods_dir, &zip_bytes)?;
+    println!("\nUpdated to {tag} successfully!");
+    println!("If GTA VI is currently running, press Insert in-game to hot-reload LeonidaSub.");
+    Ok(())
+}
+
+fn install_archive(mods_dir: &Path, zip_bytes: &[u8]) -> Result<()> {
+    let (cd_off, cd_size) = locate_central_directory(zip_bytes)?;
     let cd_start = usize::try_from(cd_off).context("ZIP central directory offset overflow")?;
     let cd_len = usize::try_from(cd_size).context("ZIP central directory size overflow")?;
     let cd_end = cd_start
@@ -168,116 +171,141 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     let entries = parse_central_directory(cd_slice)?;
     fs::create_dir_all(mods_dir)?;
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    for entry in entries {
-        let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
-        if name.is_empty() || name.ends_with('/') {
-            continue;
+    let id = format!(
+        "{}_{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    );
+    let mut staged = Vec::new();
+    for name in [
+        "LeonidaSub.asi",
+        "leonidasub-pack.exe",
+        "install-subtitles.bat",
+        "update-leonidasub.bat",
+        "LeonidaSub.example.toml",
+        "LeonidaSub.toml",
+    ] {
+        let mut matches = entries.iter().filter(|entry| entry.name == name);
+        let entry = matches.next().with_context(|| format!("missing {name}"))?;
+        if matches.next().is_some() {
+            bail!("duplicate entry for {name}");
         }
-        // Never overwrite user's customized LeonidaSub.toml if it already exists
         let dst = mods_dir.join(name);
-        if name.eq_ignore_ascii_case("LeonidaSub.toml") && dst.exists() {
-            println!("  [keep]   {name} (user config preserved)");
-            continue;
+        if dst.try_exists()? {
+            if name == "LeonidaSub.toml" {
+                println!("  [keep]   {name} (user config preserved)");
+                continue;
+            }
+            if !fs::symlink_metadata(&dst)?.is_file() {
+                bail!("expected regular file at {}", dst.display());
+            }
         }
-        // Extract entry payload with checked bounds
-        let lfh = usize::try_from(entry.lfh_offset).context("ZIP LFH offset overflow")?;
-        let Some(lfh_hdr) = zip_bytes.get(lfh..lfh.saturating_add(30)) else {
-            continue;
-        };
-        if lfh_hdr.len() < 30 || &lfh_hdr[0..4] != b"PK\x03\x04" {
-            continue;
-        }
-        let l_fn = u16::from_le_bytes([lfh_hdr[26], lfh_hdr[27]]) as usize;
-        let l_ex = u16::from_le_bytes([lfh_hdr[28], lfh_hdr[29]]) as usize;
-        let start = lfh
-            .checked_add(30)
-            .and_then(|v| v.checked_add(l_fn))
-            .and_then(|v| v.checked_add(l_ex))
-            .context("ZIP entry payload start overflow")?;
-        let comp_len = usize::try_from(entry.comp_size).context("ZIP entry size overflow")?;
-        let end = start
-            .checked_add(comp_len)
-            .context("ZIP entry payload end overflow")?;
-        let slice = zip_bytes
-            .get(start..end)
-            .with_context(|| format!("ZIP entry '{name}' payload out of bounds"))?;
+        let part = mods_dir.join(format!("{name}.part_{id}"));
+        let file = File::create_new(&part)?;
+        let guard = TempFileGuard(part);
+        extract_entry(zip_bytes, entry, file).with_context(|| format!("extracting {name}"))?;
+        staged.push((dst, guard));
+    }
+    replace_staged(staged, &id)
+}
 
-        // Write to temporary .part file first so interrupted extraction never corrupts target
-        let part_path = mods_dir.join(format!("{name}.part_{ts}"));
-        let guard = TempFileGuard(part_path.clone());
-        {
-            let mut out = File::create(&part_path)
-                .with_context(|| format!("failed to create {}", part_path.display()))?;
-            match entry.method {
-                0 => io::copy(&mut io::Cursor::new(slice), &mut out)?,
-                8 => {
-                    let mut dec = DeflateDecoder::new(slice);
-                    io::copy(&mut dec, &mut out)?
+fn extract_entry(zip: &[u8], entry: &ZipCdEntry, file: File) -> Result<()> {
+    let lfh = usize::try_from(entry.lfh_offset)?;
+    let header = zip
+        .get(lfh..lfh.saturating_add(30))
+        .context("truncated ZIP header")?;
+    if &header[..4] != b"PK\x03\x04" || entry.uncomp_size == 0 {
+        bail!("invalid ZIP entry");
+    }
+    let name_len = u16::from_le_bytes([header[26], header[27]]) as usize;
+    let extra_len = u16::from_le_bytes([header[28], header[29]]) as usize;
+    let name_start = lfh + 30;
+    if zip.get(name_start..name_start + name_len) != Some(entry.name.as_bytes()) {
+        bail!("ZIP filename mismatch");
+    }
+    let start = name_start + name_len + extra_len;
+    let end = start
+        .checked_add(usize::try_from(entry.comp_size)?)
+        .context("ZIP size overflow")?;
+    let compressed = zip.get(start..end).context("truncated ZIP entry")?;
+    write_decoded_entry(compressed, entry, false, file)
+}
+
+fn replace_staged(staged: Vec<(PathBuf, TempFileGuard)>, id: &str) -> Result<()> {
+    let mut installed = Vec::new();
+    let result: Result<()> = (|| {
+        for (dst, part) in &staged {
+            let name = dst.file_name().unwrap().to_string_lossy();
+            let old = if dst.try_exists()? {
+                if name == "LeonidaSub.toml" {
+                    continue;
                 }
-                m => bail!("unsupported zip method {m} for {name}"),
-            };
-        }
-
-        // On Windows, a loaded .asi or running .exe can be renamed aside before moving the new file in
-        let lower = name.to_ascii_lowercase();
-        if dst.exists() {
-            if lower.ends_with(".asi") || lower.ends_with(".exe") {
-                let bak = mods_dir.join(format!("{name}.old_{ts}"));
-                fs::rename(&dst, &bak)
-                    .with_context(|| format!("failed to move in-use file {} aside", dst.display()))?;
+                let backup = dst.with_file_name(format!("{name}.old_{id}"));
+                fs::rename(dst, &backup)
+                    .with_context(|| format!("failed to move {} aside", dst.display()))?;
+                Some(backup)
             } else {
-                fs::remove_file(&dst)
-                    .with_context(|| format!("failed to remove old {}", dst.display()))?;
+                None
+            };
+            installed.push((dst, old));
+            fs::rename(&part.0, dst)
+                .with_context(|| format!("failed to install {}", dst.display()))?;
+            println!("  [update] {name}");
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let mut failures = Vec::new();
+        for (dst, old) in installed.iter().rev() {
+            let restore = match old {
+                Some(backup) => fs::rename(backup, dst),
+                None => fs::remove_file(dst),
+            };
+            if let Err(e) = restore {
+                if old.is_some() || e.kind() != io::ErrorKind::NotFound {
+                    failures.push(format!("{} ({e})", dst.display()));
+                }
             }
         }
-
-        fs::rename(&part_path, &dst)
-            .with_context(|| format!("failed to install {}", dst.display()))?;
-        std::mem::forget(guard);
-        println!("  [update] {name}");
+        if !failures.is_empty() {
+            return Err(err.context(format!(
+                "could not roll back {} (backup suffix .old_{id})",
+                failures.join(", ")
+            )));
+        }
+        return Err(err);
     }
 
-    // Best-effort cleanup of older unlocked .old_* backups
-    if let Ok(rd) = fs::read_dir(mods_dir) {
-        for item in rd.flatten() {
-            let fname = item.file_name().to_string_lossy().to_string();
-            if fname.contains(".old_") {
-                let _ = fs::remove_file(item.path());
-            }
+    for (_, backup) in installed {
+        if let Some(path) = backup {
+            let _ = fs::remove_file(path);
         }
     }
-
-    println!("\nUpdated to {tag} successfully!");
-    println!("If GTA VI is currently running, press Insert in-game to hot-reload LeonidaSub.");
     Ok(())
 }
 
 fn parse_semver(ver: &str) -> Option<(u64, u64, u64)> {
-    let core = ver
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split(['-', '+'])
-        .next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    let mut parts = ver.strip_prefix(['v', 'V']).unwrap_or(ver).split('.');
+    let mut component = || {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let version = (component()?, component()?, component()?);
+    parts.next().is_none().then_some(version)
 }
 
-fn is_up_to_date(current: &str, latest: &str) -> bool {
-    match (parse_semver(current), parse_semver(latest)) {
-        (Some(cur), Some(lat)) => lat <= cur,
-        _ => latest.eq_ignore_ascii_case(current),
-    }
+fn is_up_to_date(current: &str, latest: &str) -> Result<bool> {
+    let installed = parse_semver(current).context("invalid installed version")?;
+    let available = parse_semver(latest).context("expected a stable vMAJOR.MINOR.PATCH release")?;
+    Ok(available <= installed)
 }
 
 fn parse_sha256_for<'a>(sums: &'a str, filename: &str) -> Option<&'a str> {
+    let mut expected = None;
     for raw_line in sums.lines() {
         let line = raw_line.trim_start_matches('\u{feff}').trim();
         if line.is_empty() || line.starts_with('#') {
@@ -287,34 +315,44 @@ fn parse_sha256_for<'a>(sums: &'a str, filename: &str) -> Option<&'a str> {
         let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if name.trim_start_matches('*').eq_ignore_ascii_case(filename)
-            && hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        if name
+            .strip_prefix('*')
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(filename)
         {
-            return Some(hash);
+            if expected.is_some()
+                || parts.next().is_some()
+                || hash.len() != 64
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            expected = Some(hash);
         }
     }
-    None
+    expected
 }
 
 /// Compact pure-Rust FIPS 180-4 SHA-256 (zero external crate dependency).
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
     let bit_len = (data.len() as u64) * 8;
-    let mut padded = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     padded.extend_from_slice(data);
     padded.push(0x80);
     while (padded.len() % 64) != 56 {
@@ -322,7 +360,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
@@ -330,13 +368,20 @@ pub fn sha256_hex(data: &[u8]) -> String {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -365,6 +410,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod install;
 
     #[test]
     fn sha256_matches_nist_vectors() {
@@ -398,16 +445,41 @@ mod tests {
 
     #[test]
     fn semver_comparison_prevents_downgrade() {
-        assert!(is_up_to_date("0.2.0", "0.1.9"));
-        assert!(is_up_to_date("0.1.0", "v0.1.0"));
-        assert!(!is_up_to_date("0.1.0", "v0.1.1"));
-        assert!(!is_up_to_date("0.1.9", "0.2.0"));
+        assert!(is_up_to_date("0.2.0", "0.1.9").unwrap());
+        assert!(is_up_to_date("0.1.0", "v0.1.0").unwrap());
+        assert!(!is_up_to_date("0.1.0", "v0.1.1").unwrap());
+        assert!(!is_up_to_date("0.1.9", "0.2.0").unwrap());
+    }
+
+    #[test]
+    fn malformed_tags_and_ambiguous_checksums_are_rejected() {
+        for tag in [
+            "latest",
+            "v1",
+            "1.2",
+            "1.2.3.4",
+            "v1.2.3-rc1",
+            "vv1.2.3",
+            "v1.02.3",
+        ] {
+            assert!(is_up_to_date("0.1.2", tag).is_err(), "{tag}");
+        }
+        let hash = "a".repeat(64);
+        for sums in [
+            format!("{hash}  release.zip\n{hash} *release.zip"),
+            format!("{hash}  release.zip another.zip"),
+            format!("{hash}  **release.zip"),
+        ] {
+            assert_eq!(parse_sha256_for(&sums, "release.zip"), None, "{sums}");
+        }
     }
 
     #[test]
     fn extracts_tag_from_github_redirect_url() {
         assert_eq!(
-            extract_tag_from_release_url("https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.2"),
+            extract_tag_from_release_url(
+                "https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.2"
+            ),
             Some("v0.1.2".to_string())
         );
         assert_eq!(

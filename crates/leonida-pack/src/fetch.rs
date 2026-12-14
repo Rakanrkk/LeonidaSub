@@ -1,24 +1,16 @@
 //! Zero-fingerprint HTTP Range pure-subtitle fetcher for `leonidasub-pack`.
 //!
-//! Fetches ONLY the ZIP Central Directory (last 64 KiB) and targeted pure-subtitle / metadata
-//! byte ranges from upstream community GitHub Releases, skipping ~1.9 GB of audio fingerprint
-//! `.npy`/`.bin`/`.zlib` files (~92% bandwidth reduction).
+//! Requests the ZIP directory and selected caption and metadata entries from GitHub Releases.
 
+use crate::{request_error, TempFileGuard};
 use anyhow::{bail, Context, Result};
 use flate2::read::DeflateDecoder;
-use leonida_db::SubtitleDatabase;
-use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use leonida_db::{usable_cues, usable_police_cues, DbLoadStats, SubtitleDatabase};
+use rusqlite::{Connection, OpenFlags};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::time::Duration;
-
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 
 const UPSTREAM_BASE: &str =
     "https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7";
@@ -27,8 +19,9 @@ const UPSTREAM_BASE: &str =
 pub struct ZipCdEntry {
     pub name: String,
     pub method: u16,
+    pub crc32: u32,
     pub comp_size: u64,
-    pub _uncomp_size: u64,
+    pub uncomp_size: u64,
     pub lfh_offset: u64,
 }
 
@@ -37,6 +30,28 @@ struct FetchTarget {
     rel_dst: &'static str,
     is_zstd: bool,
     extract_npc_tracks: bool,
+}
+
+impl FetchTarget {
+    fn ready(&self, path: &Path) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        let query = match self.rel_dst {
+            "npc/conversations.json" => return path.metadata().is_ok_and(|m| m.len() > 0),
+            "police/police-metadata.sqlite" => {
+                "SELECT asset_id, metadata_json FROM audio_metadata LIMIT 1"
+            }
+            "police/unified.subtitles.zh-Hans.sqlite" => return usable_police_cues(path),
+            path if path.ends_with("/tracks.sqlite") => {
+                "SELECT n, id, title, duration, info FROM tracks LIMIT 1"
+            }
+            _ => return usable_cues(path),
+        };
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| db.query_row(query, [], |_| Ok(())))
+            .is_ok()
+    }
 }
 
 struct ArchivePlan {
@@ -147,9 +162,10 @@ pub fn cmd_fetch(
 ) -> Result<()> {
     fs::create_dir_all(dst_dir)?;
     let agent = ureq::AgentBuilder::new()
+        .https_only(true)
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(180))
-        .user_agent("LeonidaSub-Pack/0.1.0")
+        .user_agent(concat!("LeonidaSub-Pack/", env!("CARGO_PKG_VERSION")))
         .build();
 
     let mut plans: Vec<&ArchivePlan> = CORE_PLANS.iter().collect();
@@ -159,17 +175,24 @@ pub fn cmd_fetch(
 
     println!("=== LeonidaSub Pure-Subtitle Fetcher ===");
     println!("Target: {}", dst_dir.display());
-    println!("Mode:   {}", if include_police { "Full 4-Channel (~165 MB)" } else { "Fast 3-Channel (~30 MB)" });
+    println!(
+        "Mode:   {}",
+        if include_police {
+            "Full 4-Channel (~165 MiB)"
+        } else {
+            "Fast 3-Channel (~30 MiB)"
+        }
+    );
 
     let mut total_downloaded: u64 = 0;
 
     for plan in plans {
-        let all_present = !force
-            && plan.targets.iter().all(|t| {
-                let p = dst_dir.join(t.rel_dst);
-                p.metadata().map(|m| m.len() > 0).unwrap_or(false)
-            });
-        if all_present {
+        let needed: Vec<_> = plan
+            .targets
+            .iter()
+            .filter(|target| force || !target.ready(&dst_dir.join(target.rel_dst)))
+            .collect();
+        if needed.is_empty() {
             println!("\n[skip] {} — already installed", plan.label);
             continue;
         }
@@ -179,12 +202,8 @@ pub fn cmd_fetch(
         let (final_url, total_size) = probe_remote_size(&agent, &url)?;
         let entries = fetch_central_directory(&agent, &final_url, total_size)?;
 
-        for target in plan.targets {
+        for target in needed {
             let dst_path = dst_dir.join(target.rel_dst);
-            if !force && dst_path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-                println!("  [skip] {}", target.rel_dst);
-                continue;
-            }
             if let Some(parent) = dst_path.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -200,66 +219,58 @@ pub fn cmd_fetch(
                 })?;
 
             println!(
-                "  [range] {} ({:.2} MB compressed)...",
+                "  [range] {} ({:.2} MiB compressed)...",
                 target.rel_dst,
                 entry.comp_size as f64 / 1_048_576.0
             );
 
-            // Read Local File Header (30B + filename + extra) to find exact compressed payload offset
-            let lfh_end = (entry.lfh_offset + 255).min(total_size.saturating_sub(1));
-            let lfh = http_range_bytes(&agent, &final_url, entry.lfh_offset, lfh_end)?;
-            if lfh.len() < 30 || &lfh[0..4] != b"PK\x03\x04" {
+            let header_end = entry
+                .lfh_offset
+                .checked_add(29)
+                .filter(|&end| end < total_size)
+                .context("invalid ZIP header offset")?;
+            let lfh = http_range_bytes(&agent, &final_url, entry.lfh_offset, header_end)?;
+            if &lfh[0..4] != b"PK\x03\x04" {
                 bail!("invalid ZIP LFH at offset {}", entry.lfh_offset);
             }
-            let l_fn_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
-            let l_ex_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
-            let data_start = entry.lfh_offset + 30 + l_fn_len + l_ex_len;
-
-            let tmp_path = dst_path.with_extension("part");
-            let guard = TempFileGuard(tmp_path.clone());
-            if entry.comp_size == 0 {
-                write_decoded_entry(io::empty(), entry.method, target.is_zstd, &tmp_path)?;
-            } else {
-                let data_end = data_start + entry.comp_size - 1;
-                let resp = agent
-                    .get(&final_url)
-                    .set("Range", &format!("bytes={data_start}-{data_end}"))
-                    .call()
-                    .with_context(|| format!("range GET failed for {}", target.rel_dst))?;
-                if resp.status() != 206 {
-                    bail!(
-                        "range GET for {} expected HTTP 206 Partial Content, got HTTP {}",
-                        target.rel_dst,
-                        resp.status()
-                    );
-                }
-                total_downloaded += entry.comp_size;
-
-                let reader = resp.into_reader();
-                write_decoded_entry(reader, entry.method, target.is_zstd, &tmp_path)?;
+            let name_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
+            let extra_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
+            let start = header_end
+                .checked_add(1 + name_len + extra_len)
+                .context("invalid ZIP payload offset")?;
+            let end = start
+                .checked_add(entry.comp_size)
+                .filter(|&end| end > start && end <= total_size)
+                .context("invalid ZIP payload size")?
+                - 1;
+            let resp = http_range(&agent, &final_url, start, end)?;
+            let (guard, file) = TempFileGuard::create(&dst_path)?;
+            write_decoded_entry(resp.into_reader(), entry, target.is_zstd, file)
+                .with_context(|| format!("decoding {}", target.rel_dst))?;
+            if !target.ready(&guard.0) {
+                bail!("invalid subtitle data for {}", target.rel_dst);
             }
-
             if target.extract_npc_tracks {
-                println!("  [strip] extracting pure tracks table -> {}", target.rel_dst);
-                extract_npc_fn(&tmp_path, &dst_path)?;
-                drop(guard);
+                println!(
+                    "  [strip] extracting pure tracks table -> {}",
+                    target.rel_dst
+                );
+                extract_npc_fn(&guard.0, &dst_path)?;
             } else {
-                if dst_path.exists() {
-                    let _ = fs::remove_file(&dst_path);
-                }
-                fs::rename(&tmp_path, &dst_path)?;
-                std::mem::forget(guard);
+                fs::rename(&guard.0, &dst_path)?;
             }
+            total_downloaded += entry.comp_size;
 
             let out_mb = dst_path.metadata().map(|m| m.len()).unwrap_or(0) as f64 / 1_048_576.0;
-            println!("  [ok]    {} ({:.2} MB on disk)", target.rel_dst, out_mb);
+            println!("  [ok]    {} ({:.2} MiB on disk)", target.rel_dst, out_mb);
         }
     }
 
     println!("\n=== Verifying Installed Database ===");
     let db = SubtitleDatabase::open(dst_dir, "zh-Hans")?;
+    verify_channels(&db.stats, include_police)?;
     println!(
-        "Downloaded: {:.2} MB total (skipped ~1.9 GB of audio fingerprints)",
+        "Downloaded: {:.2} MiB of subtitle data",
         total_downloaded as f64 / 1_048_576.0
     );
     println!(
@@ -277,34 +288,49 @@ pub fn cmd_fetch(
     Ok(())
 }
 
-fn write_decoded_entry<R: Read>(
+fn verify_channels(stats: &DbLoadStats, include_police: bool) -> Result<()> {
+    for (name, ready) in [
+        ("music", stats.music_tracks > 0 && stats.music_cues > 0),
+        ("radio", stats.radio_tracks > 0 && stats.radio_cues > 0),
+        ("npc", stats.npc_tracks > 0 && stats.npc_cues > 0),
+        (
+            "police",
+            !include_police
+                || (stats.police_loaded && stats.police_tracks > 0 && stats.police_cues > 0),
+        ),
+    ] {
+        if !ready {
+            bail!("no usable {name} subtitles loaded. Reinstall with fetch --force");
+        }
+    }
+    Ok(())
+}
+
+pub fn write_decoded_entry<R: Read>(
     reader: R,
-    zip_method: u16,
+    entry: &ZipCdEntry,
     is_zstd: bool,
-    out_path: &Path,
+    mut out: impl Write,
 ) -> Result<()> {
-    let mut out = File::create(out_path)?;
-    match (zip_method, is_zstd) {
-        (0, false) => {
-            let mut r = reader;
-            io::copy(&mut r, &mut out)?;
-        }
-        (8, false) => {
-            let mut dec = DeflateDecoder::new(reader);
-            io::copy(&mut dec, &mut out)?;
-        }
-        (0, true) => {
-            let mut dec = ruzstd::StreamingDecoder::new(reader)
-                .map_err(|e| anyhow::anyhow!("zstd init failed: {e}"))?;
-            io::copy(&mut dec, &mut out)?;
-        }
-        (8, true) => {
-            let defl = DeflateDecoder::new(reader);
-            let mut dec = ruzstd::StreamingDecoder::new(defl)
-                .map_err(|e| anyhow::anyhow!("zstd-over-deflate init failed: {e}"))?;
-            io::copy(&mut dec, &mut out)?;
-        }
-        (m, _) => bail!("unsupported ZIP compression method {m}"),
+    let zip: Box<dyn Read + '_> = match entry.method {
+        0 => Box::new(reader),
+        8 => Box::new(DeflateDecoder::new(reader)),
+        m => bail!("unsupported ZIP compression method {m}"),
+    };
+    let limit = entry
+        .uncomp_size
+        .checked_add(1)
+        .context("ZIP size overflow")?;
+    let mut checked = flate2::CrcReader::new(zip.take(limit));
+    if is_zstd {
+        let mut dec = ruzstd::StreamingDecoder::new(&mut checked)
+            .map_err(|e| anyhow::anyhow!("zstd init failed: {e}"))?;
+        io::copy(&mut dec, &mut out)?;
+    } else {
+        io::copy(&mut checked, &mut out)?;
+    }
+    if checked.get_ref().limit() != 1 || checked.crc().sum() != entry.crc32 {
+        bail!("ZIP entry failed length or CRC-32 check");
     }
     Ok(())
 }
@@ -315,6 +341,7 @@ fn probe_remote_size(agent: &ureq::Agent, url: &str) -> Result<(String, u64)> {
         .get(url)
         .set("Range", "bytes=0-0")
         .call()
+        .map_err(request_error)
         .with_context(|| format!("probing {url}"))?;
     let final_url = resp.get_url().to_string();
     let total = resp
@@ -329,21 +356,39 @@ fn probe_remote_size(agent: &ureq::Agent, url: &str) -> Result<(String, u64)> {
     Ok((final_url, total))
 }
 
-fn http_range_bytes(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Result<Vec<u8>> {
+fn http_range(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Result<ureq::Response> {
     let resp = agent
         .get(url)
         .set("Range", &format!("bytes={start}-{end}"))
         .call()
+        .map_err(request_error)
         .with_context(|| format!("range {start}-{end} failed"))?;
-    if resp.status() != 206 {
+    if resp.status() != 206
+        || !resp
+            .header("content-range")
+            .is_some_and(|h| h.starts_with(&format!("bytes {start}-{end}/")))
+    {
         bail!(
-            "range {start}-{end} expected HTTP 206 Partial Content, got HTTP {}",
+            "expected HTTP 206 for bytes {start}-{end}, got HTTP {}",
             resp.status()
         );
     }
-    let expected = (end.saturating_sub(start) + 1) as usize;
-    let mut buf = Vec::with_capacity(expected.min(16 * 1024 * 1024));
-    resp.into_reader().read_to_end(&mut buf)?;
+    Ok(resp)
+}
+
+fn http_range_bytes(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Result<Vec<u8>> {
+    let resp = http_range(agent, url, start, end)?;
+    let expected = end
+        .checked_sub(start)
+        .and_then(|n| n.checked_add(1))
+        .context("invalid range")?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(expected.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 != expected {
+        bail!("wrong length for bytes {start}-{end}: {}", buf.len());
+    }
     Ok(buf)
 }
 
@@ -363,11 +408,14 @@ fn fetch_central_directory(
         bail!("ZIP central directory is empty");
     }
 
-    let cd = if cd_off >= tail_start && (cd_off - tail_start + cd_size) as usize <= tail.len() {
-        let s = (cd_off - tail_start) as usize;
-        tail[s..s + cd_size as usize].to_vec()
+    let cd_end = cd_off
+        .checked_add(cd_size)
+        .filter(|&end| end <= total_size)
+        .context("ZIP central directory out of bounds")?;
+    let cd = if cd_off >= tail_start {
+        tail[(cd_off - tail_start) as usize..(cd_end - tail_start) as usize].to_vec()
     } else {
-        http_range_bytes(agent, url, cd_off, cd_off + cd_size - 1)?
+        http_range_bytes(agent, url, cd_off, cd_end - 1)?
     };
 
     parse_central_directory(&cd)
@@ -405,19 +453,22 @@ pub fn parse_central_directory(cd: &[u8]) -> Result<Vec<ZipCdEntry>> {
     let mut pos = 0usize;
     while pos + 46 <= cd.len() && &cd[pos..pos + 4] == b"PK\x01\x02" {
         let method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
+        let crc32 = u32::from_le_bytes(cd[pos + 16..pos + 20].try_into().unwrap());
         let mut comp_size = u32::from_le_bytes(cd[pos + 20..pos + 24].try_into().unwrap()) as u64;
-        let mut uncomp_size =
-            u32::from_le_bytes(cd[pos + 24..pos + 28].try_into().unwrap()) as u64;
+        let mut uncomp_size = u32::from_le_bytes(cd[pos + 24..pos + 28].try_into().unwrap()) as u64;
         let fn_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
         let ex_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
         let cm_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
         let mut lfh_offset = u32::from_le_bytes(cd[pos + 42..pos + 46].try_into().unwrap()) as u64;
 
         let name_start = pos + 46;
-        let name_end = (name_start + fn_len).min(cd.len());
+        let name_end = name_start + fn_len;
+        let extra_end = name_end + ex_len;
+        if extra_end + cm_len > cd.len() {
+            bail!("truncated ZIP directory entry");
+        }
         let name = String::from_utf8_lossy(&cd[name_start..name_end]).to_string();
 
-        let extra_end = (name_end + ex_len).min(cd.len());
         let extra = &cd[name_end..extra_end];
         if comp_size == u32::MAX as u64
             || uncomp_size == u32::MAX as u64
@@ -450,11 +501,15 @@ pub fn parse_central_directory(cd: &[u8]) -> Result<Vec<ZipCdEntry>> {
         entries.push(ZipCdEntry {
             name,
             method,
+            crc32,
             comp_size,
-            _uncomp_size: uncomp_size,
+            uncomp_size,
             lfh_offset,
         });
-        pos = (name_end + ex_len + cm_len).min(cd.len());
+        pos = extra_end + cm_len;
+    }
+    if pos != cd.len() {
+        bail!("invalid ZIP central directory at offset {pos}");
     }
     Ok(entries)
 }
@@ -465,6 +520,53 @@ mod tests {
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
     use std::io::Write;
+
+    #[test]
+    fn install_requires_usable_subtitles_for_each_requested_channel() {
+        let mut stats = DbLoadStats {
+            music_tracks: 1,
+            music_cues: 1,
+            radio_tracks: 1,
+            radio_cues: 1,
+            npc_tracks: 1,
+            npc_cues: 1,
+            ..Default::default()
+        };
+        assert!(verify_channels(&stats, false).is_ok());
+        assert!(verify_channels(&stats, true).is_err());
+        stats.police_loaded = true;
+        stats.police_tracks = 1;
+        stats.police_cues = 1;
+        assert!(verify_channels(&stats, true).is_ok());
+        stats.radio_cues = 0;
+        assert!(verify_channels(&stats, false).is_err());
+        assert!(verify_channels(&stats, true).is_err());
+    }
+
+    #[test]
+    fn incomplete_police_index_is_not_marked_installed() {
+        let path = std::env::temp_dir().join("leonida_police.sqlite");
+        let (temp, handle) = TempFileGuard::create(&path).unwrap();
+        drop(handle);
+        let db = Connection::open(&temp.0).unwrap();
+        let target = &POLICE_PLAN.targets[0];
+        db.execute_batch(
+            "CREATE TABLE subtitle_sources(canonical_source_id TEXT);
+             INSERT INTO subtitle_sources VALUES('sample');",
+        )
+        .unwrap();
+        assert!(!target.ready(&temp.0));
+        db.execute_batch(
+            "CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);"
+        ).unwrap();
+        assert!(!target.ready(&temp.0));
+        db.execute("INSERT INTO subtitle_cue (audio_id) VALUES('sample')", [])
+            .unwrap();
+        assert!(!target.ready(&temp.0));
+        db.execute("UPDATE subtitle_cue SET a = 0, b = 1", [])
+            .unwrap();
+        assert!(target.ready(&temp.0));
+    }
 
     #[test]
     fn parses_zip_and_zip64_central_directory_and_decodes_deflate() {
@@ -479,7 +581,10 @@ mod tests {
         cd.extend_from_slice(b"PK\x01\x02");
         cd.extend_from_slice(&[20, 0, 20, 0, 0, 0]); // ver made/needed/flags
         cd.extend_from_slice(&8u16.to_le_bytes()); // method = DEFLATE
-        cd.extend_from_slice(&[0u8; 8]); // time, date, crc
+        cd.extend_from_slice(&[0u8; 4]);
+        let mut crc = flate2::Crc::new();
+        crc.update(payload);
+        cd.extend_from_slice(&crc.sum().to_le_bytes());
         cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
         cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -507,9 +612,34 @@ mod tests {
         assert_eq!(parsed[0].method, 8);
         assert_eq!(parsed[0].lfh_offset, 128);
 
-        let tmp = std::env::temp_dir().join("leonida_fetch_decode_test.bin");
-        write_decoded_entry(comp.as_slice(), 8, false, &tmp).unwrap();
-        assert_eq!(fs::read(&tmp).unwrap(), payload);
-        let _ = fs::remove_file(&tmp);
+        let mut out = Vec::new();
+        write_decoded_entry(comp.as_slice(), &parsed[0], false, &mut out).unwrap();
+        assert_eq!(out, payload);
+        let mut damaged = parsed[0].clone();
+        damaged.crc32 ^= 1;
+        assert!(write_decoded_entry(comp.as_slice(), &damaged, false, io::sink()).is_err());
+        assert!(
+            write_decoded_entry(&comp[..comp.len() / 2], &parsed[0], false, io::sink()).is_err()
+        );
+    }
+
+    #[test]
+    fn police_checksum_covers_the_zstd_frame() {
+        let data = b"\x28\xb5\x2f\xfd\x20\x03\x19\x00\x00abc";
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        let mut entry = ZipCdEntry {
+            name: "police.sqlite.zst".into(),
+            method: 0,
+            crc32: crc.sum(),
+            comp_size: data.len() as u64,
+            uncomp_size: data.len() as u64,
+            lfh_offset: 0,
+        };
+        let mut out = Vec::new();
+        write_decoded_entry(data.as_slice(), &entry, true, &mut out).unwrap();
+        assert_eq!(out, b"abc");
+        entry.uncomp_size -= 1;
+        assert!(write_decoded_entry(data.as_slice(), &entry, true, io::sink()).is_err());
     }
 }

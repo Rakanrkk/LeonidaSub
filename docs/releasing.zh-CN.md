@@ -6,10 +6,10 @@
 
 ## 准备候选版本
 
-更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，例如 `## v0.1.2 (2026-12-14)`。标题下的正文将用作 GitHub 发行说明。中英文都要注明 GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南，确保署名一致。将下方的标签改成目标版本。任一步失败都应先停止发布。
+更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，例如 `## v0.1.3 (2026-12-14)`。标题下的正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南，确保署名一致。将下方的标签改成目标版本。任一步失败都应先停止发布。
 
 ```bash
-tag=v0.1.2
+tag=v0.1.3
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
@@ -23,12 +23,12 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 
 ## 测试插件
 
-冒烟测试在独立桌面上运行，使用两套 ViceHook 测试接口和合成字幕。再用含简体中文警频字幕的四路数据库复测。将下面的数据库和游戏路径换成本机路径，启用依赖这些文件的 Rust 测试。
+冒烟测试在独立桌面上运行，使用两套 ViceHook 测试接口和合成字幕。再用含简体中文警频字幕的四路数据库复测。`--quiet-seconds 65` 会使用默认时限，在每套接口下让警频静默 65 秒，检查战术板保持可见，随后清星收板。将下面的数据库和游戏路径换成本机路径，启用依赖这些文件的 Rust 测试。
 
 ```bash
 db='D:/GameSub'
 game='D:/Games/GTA VI/game_scarlett_master.exe'
-python scripts/smoke_asi.py target/release/LeonidaSub.dll "$db"
+python scripts/smoke_asi.py target/release/LeonidaSub.dll "$db" --quiet-seconds 65
 LEONIDASUB_TEST_DB_DIR="$db" LEONIDASUB_TEST_GAME_EXE="$game" cargo test --release --locked --workspace
 ```
 
@@ -39,7 +39,7 @@ mods='D:/Games/GTA VI/mods'
 python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dist/LeonidaSub-windows-x64.zip
 ```
 
-回到游戏按一次 **Insert**，重载全部 ViceHook 插件。运行 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"` 检查启动记录。按 **End** 打开预览，再按一次退出。实机检查切歌、路人语音以及[战术板显隐](police.md)。确认汽车电台字幕在原生对白上方，警频字幕在下方，战术板避开人物状态条。
+回到游戏按一次 **Insert**，重载全部 ViceHook 插件。运行 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"` 检查启动记录。按 **End** 打开预览，再按一次退出。听到一次有字幕的警频播报后，用 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` 核对本次启动中的语音进度、字幕匹配和实际出字记录。实机检查切歌、路人语音以及[战术板显隐](police.md)。确认汽车电台字幕在原生对白上方，警频字幕在下方，战术板避开人物状态条。检查排队阶段无字幕、语音起播后再出字。追捕中保持电台静默超过 45 秒，核对情报仍在，清星后收板。
 
 ## 发布与验收
 

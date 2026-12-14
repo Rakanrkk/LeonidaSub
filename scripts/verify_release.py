@@ -1,4 +1,4 @@
-"""Usage from the tagged checkout: python scripts/verify_release.py v0.1.2 --output target/verified/v0.1.2"""
+"""Usage from the tagged checkout: python scripts/verify_release.py v0.1.3 --output target/verified/v0.1.3"""
 
 import argparse
 import hashlib
@@ -153,7 +153,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Verify the published GitHub release against the checked-out commit."
     )
-    parser.add_argument("tag", help="Stable release tag, e.g. v0.1.2")
+    parser.add_argument("tag", help="Stable release tag, e.g. v0.1.3")
     parser.add_argument(
         "--output", required=True, type=Path, help="New output directory"
     )

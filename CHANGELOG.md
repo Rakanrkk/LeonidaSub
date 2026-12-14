@@ -1,5 +1,33 @@
 # Changelog · 更新记录
 
+## v0.1.3 (2026-12-14)
+
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+
+![Dispatch details and the two radio caption positions](docs/assets/dispatch.png)
+
+### Dispatch timing and report history
+
+- Police captions wait for playback to start. A call can sit in the queue longer than the whole recording. Captions now follow the sound through pauses, jumps and gaps between lines.
+- Radio silence leaves the latest reports on screen until a correction, withdrawal or the end of the pursuit. A clock marks older reports. Urgent highlights and event banners still time out.
+- Dispatch can describe a vehicle or a person across several calls. The board keeps those details together and separates reports about different suspects.
+
+**Updating from v0.1.2** — Run `update-leonidasub.bat`, then restart the game or press **Insert** to reload all ViceHook plugins. Keep your existing settings and subtitle files. For timed dismissal, set `keep_intel_until_clear = false` under `[police]`. See [manual updates](README.md#updating-and-removal) for earlier versions.
+
+LeonidaSub builds on Richard Lew’s [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay) by `@jimokulou2-ops`. The radio work goes back to Richard’s [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH). Thank you to the subtitle authors, translators and HUD contributors. [Full credits](NOTICE.md#english)
+
+### 警频字幕与战术板
+
+- 警频录音排队时不再提前出字。即使等待时间超过整段录音的长度，字幕也会在语音起播后按实际进度显示，保留停顿和句间空白。
+- 电台安静下来后，战术板保留本轮追捕中最近的有效情报。旧通报带时钟标记，紧急高亮和事件横幅仍会按时结束。更正或撤回只影响相关内容，消星后清空整板。
+- 同一车辆或人物分几次播报的描述可以合并，不同嫌疑人的信息分别显示。
+
+**从 v0.1.2 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。要恢复定时收板，在 `[police]` 中设 `keep_intel_until_clear = false`。更早版本请看[手动更新说明](README.zh-CN.md#更新与卸载)。
+
+LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 `@jimokulou2-ops` 的 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 基础上开发。早期电台字幕来自 Richard 的 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH)。感谢字幕作者、译者和界面贡献者。[完整署名与上游说明](NOTICE.md#简体中文)
+
+[Report an issue · 问题反馈](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)
+
 ## v0.1.2 (2026-12-14)
 
 **[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)

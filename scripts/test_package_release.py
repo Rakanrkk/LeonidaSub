@@ -80,6 +80,7 @@ class ReleaseTests(unittest.TestCase):
                 for project in ("GameSub", "LocalizationPlus", "GameSub Overlay"):
                     self.assertIn(project, section)
                 for repo in (
+                    "liusihang/GTAVI-Radio-ZH",
                     "liusihang/Veyra-LocalizationPlus",
                     "jimokulou2-ops/gamesub-overlay",
                 ):

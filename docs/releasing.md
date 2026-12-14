@@ -6,10 +6,10 @@ Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/w
 
 ## Prepare the candidate
 
-Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.2 (2026-12-14)`. Credit GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md#english) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
+Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.3 (2026-12-14)`. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md#english) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
 
 ```bash
-tag=v0.1.2
+tag=v0.1.3
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
@@ -23,12 +23,12 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 
 ## Exercise the plugin
 
-The smoke test uses a private desktop, two ViceHook fixtures and synthetic subtitles. Repeat with a four-channel pack containing Simplified Chinese police subtitles. Set both paths to enable the conditional Rust tests.
+The smoke test uses a private desktop, two ViceHook fixtures and synthetic subtitles. Repeat with a four-channel pack containing Simplified Chinese police subtitles. The `--quiet-seconds 65` check uses the default timers and keeps the radio silent for 65 seconds per interface. The board must stay visible until the pursuit ends. Set both paths to enable the conditional Rust tests.
 
 ```bash
 db='D:/GameSub'
 game='D:/Games/GTA VI/game_scarlett_master.exe'
-python scripts/smoke_asi.py target/release/LeonidaSub.dll "$db"
+python scripts/smoke_asi.py target/release/LeonidaSub.dll "$db" --quiet-seconds 65
 LEONIDASUB_TEST_DB_DIR="$db" LEONIDASUB_TEST_GAME_EXE="$game" cargo test --release --locked --workspace
 ```
 
@@ -39,7 +39,7 @@ mods='D:/Games/GTA VI/mods'
 python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dist/LeonidaSub-windows-x64.zip
 ```
 
-Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.en.md) clear of native status bars.
+Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. After hearing a captioned call, run `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` to check for audio progress, a track match and live caption output since the latest startup. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.en.md) clear of native status bars. Check that queued speech stays silent on screen until audio starts. During a pursuit, check the board after 45 seconds of radio silence and again when the pursuit ends.
 
 ## Publish and verify
 

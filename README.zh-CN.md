@@ -50,6 +50,16 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 
 安装器从 [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 获取所需文件。该版歌词和汽车电台提供简繁中文，选择繁体时，路人和警频各自回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md#简体中文)。
 
+### 可选修复 · 电台节目漏字幕
+
+如果能听到新闻、广告或主持人串场却看不到字幕，安装字幕库后，在插件目录用 PowerShell 运行一次以下命令。把示例路径换成本机的 `audio.rpf` 和包含 `radio` 文件夹的字幕库根目录。
+
+```powershell
+.\leonidasub-pack.exe index-radio "D:\Games\Example\audio.rpf" ".\LeonidaSub\db"
+```
+
+重启游戏后生效。命令离线读取已验证的 1.0.2.1 版元数据，只在字幕库内生成 `radio/recordings.v1.json`。遇到不支持的格式会保留已有索引。字幕库的音频版本变化后需重新生成。将该 JSON 文件移出目录即可恢复常规匹配。[查看匹配原理](docs/m0-analysis.md)
+
 ## 默认按键
 
 | 按键 | 功能 |

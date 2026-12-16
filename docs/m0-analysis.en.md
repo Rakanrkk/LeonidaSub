@@ -50,6 +50,12 @@ The validity flag at `entry + 0x3490` must be nonzero. The plugin reads `offset_
 
 The game can reuse both the playback slot and the stream object. Each poll reads the entry hash and stream ID again. A change in either value triggers a fresh lookup. See [radio_tests.rs](../crates/leonida-asi/src/probe/radio_tests.rs) for regression tests.
 
+Some news bulletins share the same duration and the active stream ID may be reused. The optional [index-radio command](../crates/leonida-pack/src/index_radio.rs) reads three SHA-256-checked metadata ranges. It follows recording → sound → wave and joins the low 29 bits of the wave ID to a unique radio track using the bank, duration and any available wave references. It stops on an ambiguous or missing match. The local index stores only the audio revision, entry hashes, durations and audio IDs.
+
+The [loader](../crates/leonida-db/src/radio/recordings.rs) validates the whole file against the installed tracks when the database opens. Only the entry hash can select an indexed program. An exact music recording keeps priority. A known program supplies a missing duration. If the reported duration disagrees by more than 100 ms or the track has no cues, the plugin waits without falling through to a stale stream. Broadcast captions stop at the end of the indexed program. Losing the playback clock hides the text until timing recovers.
+
+With no usable index or no indexed entry, the usual lookup applies.
+
 1. The plugin tries the entry hash, then the full ID of the active stream, then its low 29 bits. For each key it checks the [music index](../crates/leonida-db/src/music.rs) first, followed by the [radio program index](../crates/leonida-db/src/radio.rs). If the known slot duration exceeds 1 second, a music ID match also requires the track duration to be within 6 seconds of the slot duration.
 2. If no ID matches and the slot duration is greater than 10 seconds and less than 3,600 seconds, the music lookup tries the duration in milliseconds, then 1 millisecond less, then 1 millisecond more. Radio programs require at least 25 seconds and use durations rounded to the nearest 50 milliseconds. Each index accepts a duration only if it identifies a single track.
 3. Display also requires a valid gameplay camera, audible radio, a valid station index and a slot that is playing. For radio programs, a subtitle cue must also cover the current playback position.

@@ -30,6 +30,8 @@ mod police_tests;
 mod radio_tests;
 
 const VERIFIED_SKEL_HEAD_BONE_IDX: u32 = 218;
+// Some full-length radio shows run just over two hours.
+const MAX_RADIO_SECONDS: f64 = 3.0 * 60.0 * 60.0;
 
 pub struct ProbeLogger {
     start: Instant,
@@ -479,7 +481,7 @@ impl LiveProbeEngine {
         let mut st_native_hash: u32 = 0;
         let mut radio_audible = false;
         let mut station_ptr: usize = 0;
-        let mut slot_play_pos: f64 = 0.0;
+        let mut slot_clock = None;
         let mut slot_duration: f64 = 0.0;
         let mut active_slot_ptr: usize = 0;
         let mut active_slot_state: u32 = 0;
@@ -552,12 +554,13 @@ impl LiveProbeEngine {
                                 let st_state = read_copy::<u32>(sp + 0x94).unwrap_or(0);
                                 let t80 = read_copy::<f64>(sp + 0x80).unwrap_or(0.0);
                                 let dur_stream = read_copy::<f64>(sp + 0x350).unwrap_or(0.0);
-                                let dur_legacy = read_copy::<f64>(sp + 0x88).unwrap_or(0.0);
                                 let stream318 = read_ptr(sp + 0x318).unwrap_or(0);
-                                let dur = if dur_stream > 1.0 && dur_stream < 7200.0 {
+                                // +0x88 already contributes to the play time as a tune-in
+                                // offset. It cannot tell us when the program ends.
+                                let dur = if dur_stream > 1.0 && dur_stream < MAX_RADIO_SECONDS {
                                     dur_stream
                                 } else {
-                                    dur_legacy
+                                    0.0
                                 };
                                 let play_t = self.read_slot_play_time_sec(sp);
                                 *diagnostic =
@@ -583,14 +586,15 @@ impl LiveProbeEngine {
                                 if stream318 > 0x1_0000_0000 && in_bounds {
                                     score += 100;
                                 }
-                                if dur > 1.0 && dur < 7200.0 {
+                                if dur > 1.0 {
                                     score += 10;
                                 }
                                 if score > best_score {
                                     best_score = score;
                                     active_slot_ptr = sp;
                                     active_slot_state = st_state;
-                                    slot_play_pos = play_t.unwrap_or(0.0);
+                                    slot_clock =
+                                        play_t.filter(|t| (0.0..MAX_RADIO_SECONDS).contains(t));
                                     slot_duration = dur;
                                     active_slot_track_meta = read_ptr(sp + 0x2F0).unwrap_or(0);
                                     active_slot_stream = stream318;
@@ -626,11 +630,8 @@ impl LiveProbeEngine {
             format!("ST#{st_idx} (0x{st_native_hash:08X})")
         };
 
-        let cur_dur_ms = if slot_duration > 1.0 && slot_duration < 7200.0 {
-            (slot_duration * 1000.0).round() as u32
-        } else {
-            0
-        };
+        let slot_play_pos = slot_clock.unwrap_or_default();
+        let cur_dur_ms = (slot_duration * 1000.0).round() as u32;
         // Ring slots and wave players can survive a track change. Sample both IDs
         // on every radio poll, even after a match based on duration.
         let pointer_at = |base: usize, offset: usize| {
@@ -777,19 +778,15 @@ impl LiveProbeEngine {
         }
         let ui_station_name = self.resolved_station_name.as_deref().unwrap_or("");
 
-        let pos_sec = if (0.0..7200.0).contains(&slot_play_pos) {
-            if slot_duration > 1.0 {
-                (slot_play_pos as f32).clamp(0.0, slot_duration as f32)
-            } else {
-                slot_play_pos as f32
-            }
+        let pos_sec = if slot_duration > 1.0 {
+            slot_play_pos.min(slot_duration) as f32
         } else {
-            0.0
+            slot_play_pos as f32
         };
 
         let slot_playing = active_slot_state == 2
-            && (slot_duration <= 1.0
-                || (slot_play_pos >= 0.0 && slot_play_pos <= slot_duration + 1.0));
+            && slot_clock.is_some()
+            && (slot_duration <= 1.0 || slot_play_pos <= slot_duration + 1.0);
 
         if !natives::is_gameplay_cam_rendering() {
             snapshot.lyrics.visible = false;

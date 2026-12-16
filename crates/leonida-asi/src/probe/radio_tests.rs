@@ -206,3 +206,33 @@ fn incomplete_or_invalid_stream_clears_previous_identity_until_ready() {
     r.memory.put(SLOT + 0x318, usize::MAX.to_le_bytes());
     assert!(!r.poll(true).radio_caption.visible);
 }
+
+#[test]
+fn tuning_offset_is_not_a_duration_or_a_limit_on_the_playback_clock() {
+    let mut r = Radio::new();
+    r.memory.put(WAVE + 4, TALK.to_le_bytes());
+    r.memory.put(SLOT + 0x88, 1200f64.to_le_bytes());
+    let track = &mut r.db.radio.tracks[0];
+    track.duration_sec = 7300.0;
+    track.cues[0].start_sec = 7210.0;
+    track.cues[0].end_sec = 7212.0;
+    for duration in [7300.0, 0.0, f64::NAN] {
+        r.memory.put(SLOT + 0x350, duration.to_le_bytes());
+        for (position, visible) in [(7209.99, false), (7210.0, true), (7212.01, false)] {
+            r.memory
+                .put(NOW, (10.0f64 + position - 1200.0).to_le_bytes());
+            assert_eq!(r.poll(false).radio_caption.visible, visible);
+        }
+    }
+}
+
+#[test]
+fn losing_the_clock_does_not_restart_a_broadcast_at_its_first_cue() {
+    let mut r = Radio::new();
+    r.memory.put(ENTRY + 8, TALK.to_le_bytes());
+    assert!(r.poll(false).radio_caption.visible);
+    r.memory.0[CLOCK + 0x1660 + 0x3490] = 0;
+    assert!(!r.poll(false).radio_caption.visible);
+    r.memory.0[CLOCK + 0x1660 + 0x3490] = 1;
+    assert!(r.poll(false).radio_caption.visible);
+}

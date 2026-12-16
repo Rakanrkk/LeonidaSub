@@ -29,12 +29,12 @@ During one track change, the values at `station + 0x390/0x398` jumped from 0.202
 | --- | --- |
 | `+0x78` | Pointer to a clock reference. Offset `+0x08` in the referenced object holds the `u16 clock_id`. |
 | `+0x80` | Start timestamp in seconds (`f64`). |
-| `+0x88` | Time offset (`f64`). If the stream duration is out of range, this field also serves as a candidate duration for the legacy format. |
+| `+0x88` | Tune-in offset (`f64`). Using it as a duration would hide cues once the clock advanced past the offset. |
 | `+0x94` | Playback state (`u32`). Captions require state 2. |
 | `+0x2F0` | Metadata pointer. A change triggers a fresh lookup. |
 | `+0x2F8` | Entry pointer. Offset `+0x08` in the entry holds a `u32` hash. |
 | `+0x318` | Active stream pointer. The plugin follows `+0x48 → +0xC0 → +0x04` to read the stream ID. |
-| `+0x350` | Preferred stream duration (`f64`). Valid durations are greater than 1 second and less than 7,200 seconds. |
+| `+0x350` | Stream duration (`f64`). Values above 1 second and below 10,800 seconds allow shows longer than two hours. Other values mean the duration is unknown. |
 
 ### Playback position and track lookup
 

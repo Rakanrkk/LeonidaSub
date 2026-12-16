@@ -5,6 +5,8 @@ use rustc_hash::FxHashMap;
 use serde_json::Value;
 use std::path::Path;
 
+pub mod recordings;
+
 #[derive(Debug, Clone)]
 pub struct RadioTrack {
     pub n: i64,
@@ -25,6 +27,8 @@ pub struct RadioIndex {
     pub by_stream_id: FxHashMap<u32, usize>,
     pub by_bank_hash: FxHashMap<u32, usize>,
     pub by_audio_id: FxHashMap<String, usize>,
+    /// Slot entry hash -> (track, duration in ms). Only an entry can use this key.
+    pub by_recording: FxHashMap<u32, (usize, u32)>,
     pub by_wave_hash: FxHashMap<u32, usize>,
     pub by_wave_name_joaat: FxHashMap<u32, usize>,
     pub by_trackid: FxHashMap<i64, usize>,
@@ -212,7 +216,13 @@ impl RadioIndex {
             });
         }
 
+        index.by_recording = recordings::load(radio_dir, &conn, &index).unwrap_or_default();
         Ok(index)
+    }
+
+    pub fn recording(&self, entry: u32) -> Option<(usize, u32, &RadioTrack)> {
+        let &(idx, ms) = self.by_recording.get(&entry)?;
+        Some((idx, ms, self.tracks.get(idx)?))
     }
 
     pub fn get_by_bank_stream(&self, bank: &str, stream_id: u32) -> Option<(usize, &RadioTrack)> {

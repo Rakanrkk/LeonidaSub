@@ -631,7 +631,6 @@ impl LiveProbeEngine {
         };
 
         let slot_play_pos = slot_clock.unwrap_or_default();
-        let cur_dur_ms = (slot_duration * 1000.0).round() as u32;
         // Ring slots and wave players can survive a track change. Sample both IDs
         // on every radio poll, even after a match based on duration.
         let pointer_at = |base: usize, offset: usize| {
@@ -644,6 +643,19 @@ impl LiveProbeEngine {
         let entry_hash = entry
             .and_then(|p| read_copy::<u32>(p.checked_add(8)?))
             .unwrap_or(0);
+        // Entry hashes and stream IDs are different namespaces. Keep an exact
+        // music recording authoritative even if a local map claims its key.
+        let program = db.and_then(|db| {
+            db.radio
+                .recording(entry_hash)
+                .filter(|_| !db.music.by_game_recording_hash.contains_key(&entry_hash))
+        });
+        if slot_duration == 0.0 {
+            if let Some((_, ms, _)) = program {
+                slot_duration = f64::from(ms) / 1000.0;
+            }
+        }
+        let cur_dur_ms = (slot_duration * 1000.0).round() as u32;
         let stream_id_raw = pointer_at(active_slot_stream, 0x48)
             .and_then(|p| pointer_at(p, 0xC0))
             .and_then(|p| read_copy::<u32>(p.checked_add(4)?))
@@ -680,7 +692,26 @@ impl LiveProbeEngine {
                     .resolved_station_name
                     .clone()
                     .unwrap_or_else(|| fallback_label.clone());
-                if let Some(db) = db {
+                // Reused slots may briefly report a new entry with the old
+                // stream or duration. Wait rather than displaying the old cue.
+                if let Some((idx, ms, tr)) = program {
+                    if cur_dur_ms.abs_diff(ms) <= 100 && !tr.cues.is_empty() {
+                        if tr.is_station_specific && st_native_hash != 0 {
+                            self.station_name_cache
+                                .insert(st_native_hash, tr.station_name.clone());
+                            self.resolved_station_name = Some(tr.station_name.clone());
+                        }
+                        self.logger.line(&format!(
+                            "[M1_PROGRAM_HIT] entry={entry_hash:08X} pos={slot_play_pos:.2}s duration_ms={ms}"
+                        ));
+                        self.active_radio = Some((idx, format!("recording={entry_hash:08X}")));
+                    } else {
+                        self.logger.line(&format!(
+                            "[M1_PROGRAM_WAIT] entry={entry_hash:08X} slot_ms={cur_dur_ms} expected_ms={ms} cues={}",
+                            tr.cues.len()
+                        ));
+                    }
+                } else if let Some(db) = db {
                     let masked = if stream_id_raw != u32::MAX && stream_id_raw > 0x1FFF_FFFF {
                         stream_id_raw & 0x1FFF_FFFF
                     } else {
@@ -770,7 +801,10 @@ impl LiveProbeEngine {
                 if let Some(ptr) = entry {
                     self.logger.inspect_radio_subobject(db, ptr);
                 }
-            } else if self.active_music.is_none() && self.active_radio.is_none() {
+            } else if program.is_none()
+                && self.active_music.is_none()
+                && self.active_radio.is_none()
+            {
                 self.logger.line(&format!(
                     "[RADIO] idx={st_idx} name=\"{st_log_label}\" hash=0x{st_native_hash:08X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8_h=0x{entry_hash:08X} sid=0x{stream_id_raw:08X} (unmatched)"
                 ));
@@ -784,8 +818,11 @@ impl LiveProbeEngine {
             slot_play_pos as f32
         };
 
+        // Do not hold the last subtitle at a clamped time after a mapped
+        // broadcast ends. Other sources retain the existing one-second grace.
         let slot_playing = active_slot_state == 2
             && slot_clock.is_some()
+            && (program.is_none() || slot_play_pos < slot_duration)
             && (slot_duration <= 1.0 || slot_play_pos <= slot_duration + 1.0);
 
         if !natives::is_gameplay_cam_rendering() {

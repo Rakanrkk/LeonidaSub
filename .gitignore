@@ -17,6 +17,7 @@
 # Local user config & external subtitle databases (never commit copyrighted game/subtitle assets)
 LeonidaSub.toml
 db/
+recordings.v1.json
 *.sqlite
 *.sqlite-*
 *.db

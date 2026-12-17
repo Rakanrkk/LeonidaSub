@@ -1,5 +1,31 @@
 # Changelog · 更新记录
 
+## v0.1.4 (2026-12-17)
+
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+
+### Radio program matching and long broadcasts
+
+- Fixed radio broadcasts longer than two hours being cut off when the slot tune-in offset was used as the duration.
+- Hidden radio captions when the playback clock is temporarily unavailable instead of restarting from the first cue.
+- Added an optional offline `leonidasub-pack index-radio` command to generate `radio/recordings.v1.json`, distinguishing equal-length news, ads, presenter segments and shows by recording ID on reused streams. See [setup instructions](README.md#optional-fix-for-missing-radio-programs).
+
+**Updating from v0.1.3** — Run `update-leonidasub.bat`, then restart the game or press **Insert** to reload all ViceHook plugins. Keep your existing settings and subtitle files. See [manual updates](README.md#updating-and-removal) for earlier versions.
+
+Thanks to [@life2015](https://github.com/life2015) for the radio matching and timing fixes ([#6](https://github.com/Rakanrkk/LeonidaSub/pull/6)). LeonidaSub builds on Richard Lew’s [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay) by `@jimokulou2-ops`. The radio work goes back to Richard’s [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH). Thank you to the subtitle authors, translators and HUD contributors. [Full credits](NOTICE.md#english)
+
+### 电台节目匹配与长节目字幕
+
+- 修复超过两小时的电台节目因调台偏移被当作总时长而提前断字的问题。
+- 播放时钟暂时失效时隐藏字幕，不再跳回第一句，恢复后继续同步。
+- 新增可选离线命令 `leonidasub-pack index-radio`，生成 `radio/recordings.v1.json` 按录音条目哈希区分同长度新闻、广告、主持人串场与节目，避免复用流时漏字幕。详见[使用说明](README.zh-CN.md#可选修复--电台节目漏字幕)。
+
+**从 v0.1.3 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。更早版本请看[手动更新说明](README.zh-CN.md#更新与卸载)。
+
+感谢 [@life2015](https://github.com/life2015) 提交本次电台匹配与计时修复（[#6](https://github.com/Rakanrkk/LeonidaSub/pull/6)）。LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 `@jimokulou2-ops` 的 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 基础上开发。早期电台字幕来自 Richard 的 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH)。感谢字幕作者、译者和界面贡献者。[完整署名与上游说明](NOTICE.md#简体中文)
+
+[Report an issue · 问题反馈](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)
+
 ## v0.1.3 (2026-12-14)
 
 **[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)

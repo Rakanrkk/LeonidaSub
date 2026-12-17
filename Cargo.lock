@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-asi"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-db"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-pack"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "flate2",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-render"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-vicehook"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "leonida-core",

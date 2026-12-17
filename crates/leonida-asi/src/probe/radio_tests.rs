@@ -206,3 +206,117 @@ fn incomplete_or_invalid_stream_clears_previous_identity_until_ready() {
     r.memory.put(SLOT + 0x318, usize::MAX.to_le_bytes());
     assert!(!r.poll(true).radio_caption.visible);
 }
+
+#[test]
+fn tuning_offset_is_not_a_duration_or_a_limit_on_the_playback_clock() {
+    let mut r = Radio::new();
+    r.memory.put(WAVE + 4, TALK.to_le_bytes());
+    r.memory.put(SLOT + 0x88, 1200f64.to_le_bytes());
+    let track = &mut r.db.radio.tracks[0];
+    track.duration_sec = 7300.0;
+    track.cues[0].start_sec = 7210.0;
+    track.cues[0].end_sec = 7212.0;
+    for duration in [7300.0, 0.0, f64::NAN] {
+        r.memory.put(SLOT + 0x350, duration.to_le_bytes());
+        for (position, visible) in [(7209.99, false), (7210.0, true), (7212.01, false)] {
+            r.memory
+                .put(NOW, (10.0f64 + position - 1200.0).to_le_bytes());
+            assert_eq!(r.poll(false).radio_caption.visible, visible);
+        }
+    }
+}
+
+#[test]
+fn losing_the_clock_does_not_restart_a_broadcast_at_its_first_cue() {
+    let mut r = Radio::new();
+    r.memory.put(ENTRY + 8, TALK.to_le_bytes());
+    assert!(r.poll(false).radio_caption.visible);
+    r.memory.0[CLOCK + 0x1660 + 0x3490] = 0;
+    assert!(!r.poll(false).radio_caption.visible);
+    r.memory.0[CLOCK + 0x1660 + 0x3490] = 1;
+    assert!(r.poll(false).radio_caption.visible);
+}
+
+#[test]
+fn equal_length_bulletins_follow_the_entry_even_when_the_stream_is_reused() {
+    let mut r = Radio::new();
+    for (idx, label) in ["North", "Central", "South"].into_iter().enumerate() {
+        let mut track = r.db.radio.tracks[0].clone();
+        track.cues[0].translated = label.into();
+        r.db.radio.tracks.push(track);
+        r.db.radio
+            .by_recording
+            .insert(101 + idx as u32, (idx + 1, 60_000));
+    }
+    r.db.radio.by_unique_dur_bucket.insert(1200, None);
+    for (key, label) in [(101u32, "North"), (102, "Central"), (103, "South")] {
+        r.memory.put(ENTRY + 8, key.to_le_bytes());
+        assert_eq!(r.poll(false).radio_caption.translated, label);
+    }
+    r.memory.put(ENTRY + 8, 104u32.to_le_bytes());
+    assert!(!r.poll(false).radio_caption.visible);
+    // A wave ID with the same numeric value is not a recording ID.
+    r.memory.put(WAVE + 4, 101u32.to_le_bytes());
+    assert!(!r.poll(false).radio_caption.visible);
+}
+
+#[test]
+fn known_program_waits_for_matching_duration_and_never_borrows_the_previous_stream() {
+    let mut r = Radio::new();
+    r.db.radio.by_recording.insert(101, (0, 60_000));
+    r.memory.put(ENTRY + 8, 101u32.to_le_bytes());
+    r.memory.put(WAVE + 4, MUSIC.to_le_bytes());
+    r.memory.put(SLOT + 0x350, 61f64.to_le_bytes());
+    let pending = r.poll(false);
+    assert!(!pending.radio_caption.visible && !pending.lyrics.visible);
+    for duration in [60.0f64, 0.0] {
+        r.memory.put(SLOT + 0x350, duration.to_le_bytes());
+        let snap = r.poll(false);
+        assert!(snap.radio_caption.visible && !snap.lyrics.visible);
+        r.memory.put(NOW, 70.01f64.to_le_bytes());
+        assert!(!r.poll(false).radio_caption.visible);
+        r.memory.put(NOW, 11f64.to_le_bytes());
+    }
+    r.memory.put(ENTITY + 0x38c, 3u32.to_le_bytes());
+    assert!(!r.poll(false).radio_caption.visible);
+    r.memory.put(ENTITY + 0x38c, 1u32.to_le_bytes());
+    r.db.radio.tracks[0].cues.clear();
+    let missing = r.poll(false);
+    assert!(!missing.radio_caption.visible && !missing.lyrics.visible);
+    r.db.radio.by_recording.insert(MUSIC, (0, 60_000));
+    r.memory.put(ENTRY + 8, MUSIC.to_le_bytes());
+    assert!(r.poll(false).lyrics.visible);
+}
+
+#[test]
+#[ignore = "set LEONIDASUB_TEST_DB_DIR after running index-radio"]
+fn replay_indexed_radio_cues_on_a_reused_slot() {
+    let root = PathBuf::from(std::env::var_os("LEONIDASUB_TEST_DB_DIR").unwrap());
+    for lang in ["zh-Hans", "zh-Hant"] {
+        let mut r = Radio::new();
+        r.db.radio = leonida_db::RadioIndex::load(&root.join("radio"), lang).unwrap();
+        r.db.music = leonida_db::MusicIndex::load(&root.join("music"), lang).unwrap();
+        assert!(!r.db.radio.by_recording.is_empty());
+        let mut checked = 0;
+        for (entry, (idx, ms)) in r.db.radio.by_recording.clone() {
+            assert!(!r.db.radio.tracks[idx].cues.is_empty());
+            r.memory.put(ENTRY + 8, entry.to_le_bytes());
+            r.memory
+                .put(SLOT + 0x350, (f64::from(ms) / 1000.0).to_le_bytes());
+            for cue in r.db.radio.tracks[idx].cues.clone() {
+                let pos = (cue.start_sec + cue.end_sec.min(ms as f32 / 1000.0)) / 2.0;
+                r.memory.put(NOW, (10.0 + f64::from(pos)).to_le_bytes());
+                let snap = r.poll(false);
+                assert_eq!(r.engine.active_radio.as_ref().map(|m| m.0), Some(idx));
+                assert!(snap.radio_caption.visible && !snap.lyrics.visible);
+                assert!(snap.radio_caption.translated == cue.translated);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+        eprintln!(
+            "{lang}: {checked} cues on {} programs",
+            r.db.radio.by_recording.len()
+        );
+    }
+}

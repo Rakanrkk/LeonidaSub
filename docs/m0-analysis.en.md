@@ -29,12 +29,12 @@ During one track change, the values at `station + 0x390/0x398` jumped from 0.202
 | --- | --- |
 | `+0x78` | Pointer to a clock reference. Offset `+0x08` in the referenced object holds the `u16 clock_id`. |
 | `+0x80` | Start timestamp in seconds (`f64`). |
-| `+0x88` | Time offset (`f64`). If the stream duration is out of range, this field also serves as a candidate duration for the legacy format. |
+| `+0x88` | Tune-in offset (`f64`). Using it as a duration would hide cues once the clock advanced past the offset. |
 | `+0x94` | Playback state (`u32`). Captions require state 2. |
 | `+0x2F0` | Metadata pointer. A change triggers a fresh lookup. |
 | `+0x2F8` | Entry pointer. Offset `+0x08` in the entry holds a `u32` hash. |
 | `+0x318` | Active stream pointer. The plugin follows `+0x48 → +0xC0 → +0x04` to read the stream ID. |
-| `+0x350` | Preferred stream duration (`f64`). Valid durations are greater than 1 second and less than 7,200 seconds. |
+| `+0x350` | Stream duration (`f64`). Values above 1 second and below 10,800 seconds allow shows longer than two hours. Other values mean the duration is unknown. |
 
 ### Playback position and track lookup
 
@@ -49,6 +49,12 @@ position_sec = max(now_sec - f64(slot + 0x80) + offset_sec, 0)
 The validity flag at `entry + 0x3490` must be nonzero. The plugin reads `offset_sec` from `slot + 0x88` and uses zero if the read fails or the value is nonfinite. An early interpretation treated `+0x80` as the playback position and always used `+0x88` as the duration. This caused captions to drift on track changes.
 
 The game can reuse both the playback slot and the stream object. Each poll reads the entry hash and stream ID again. A change in either value triggers a fresh lookup. See [radio_tests.rs](../crates/leonida-asi/src/probe/radio_tests.rs) for regression tests.
+
+Some news bulletins share the same duration and the active stream ID may be reused. The optional [index-radio command](../crates/leonida-pack/src/index_radio.rs) reads three SHA-256-checked metadata ranges. It follows recording → sound → wave and joins the low 29 bits of the wave ID to a unique radio track using the bank, duration and any available wave references. It stops on an ambiguous or missing match. The local index stores only the audio revision, entry hashes, durations and audio IDs.
+
+The [loader](../crates/leonida-db/src/radio/recordings.rs) validates the whole file against the installed tracks when the database opens. Only the entry hash can select an indexed program. An exact music recording keeps priority. A known program supplies a missing duration. If the reported duration disagrees by more than 100 ms or the track has no cues, the plugin waits without falling through to a stale stream. Broadcast captions stop at the end of the indexed program. Losing the playback clock hides the text until timing recovers.
+
+With no usable index or no indexed entry, the usual lookup applies.
 
 1. The plugin tries the entry hash, then the full ID of the active stream, then its low 29 bits. For each key it checks the [music index](../crates/leonida-db/src/music.rs) first, followed by the [radio program index](../crates/leonida-db/src/radio.rs). If the known slot duration exceeds 1 second, a music ID match also requires the track duration to be within 6 seconds of the slot duration.
 2. If no ID matches and the slot duration is greater than 10 seconds and less than 3,600 seconds, the music lookup tries the duration in milliseconds, then 1 millisecond less, then 1 millisecond more. Radio programs require at least 25 seconds and use durations rounded to the nearest 50 milliseconds. Each index accepts a duration only if it identifies a single track.

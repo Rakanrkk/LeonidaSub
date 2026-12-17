@@ -1,4 +1,5 @@
 mod fetch;
+mod index_radio;
 mod update;
 
 use anyhow::{bail, Context, Result};
@@ -66,6 +67,7 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         ("inspect", [db]) => cmd_inspect(db),
+        ("index-radio", [archive, db]) => index_radio::run(archive, db),
         ("strip", [src, dst]) => cmd_strip(src, dst),
         ("fetch", [dst]) => fetch::cmd_fetch(dst, include_police, force, extract_npc_tracks_sqlite),
         ("update", [dst]) => update::cmd_update(dst, check_only),
@@ -86,6 +88,7 @@ fn print_usage() {
     eprintln!("  fetch <dst_db_dir> [--no-police] [--force]  Download pure SQLite subtitles via HTTP Range");
     eprintln!("  update [mods_dir] [--check]                 Check or self-update LeonidaSub from GitHub Releases");
     eprintln!("  inspect <db_dir>                            Inspect subtitle vs fingerprint sizes & key coverage");
+    eprintln!("  index-radio <audio.rpf> <db_dir>            Match local radio programs to recording IDs offline");
     eprintln!("  strip <src_db_dir> <dst_db_dir>             Strip fingerprints & .npy into pure-subtitle package");
 }
 
@@ -162,13 +165,14 @@ pub fn cmd_inspect(db_dir: &Path) -> Result<()> {
         db.music.by_container_wave.len(),
     );
     println!(
-        "Radio: {} tracks, {} cues | bank_stream={} trackid={} wave_hash={} wave_name={}",
+        "Radio: {} tracks, {} cues | bank_stream={} trackid={} wave_hash={} wave_name={} recordings={}",
         db.radio.tracks.len(),
         db.radio.cue_count,
         db.radio.by_bank_stream.len(),
         db.radio.by_trackid.len(),
         db.radio.by_wave_hash.len(),
         db.radio.by_wave_name_joaat.len(),
+        db.radio.by_recording.len(),
     );
     println!(
         "NPC:   {} tracks, {} cues | bank_stream={} container={} context={} voice_ctx={} name_joaat={}",

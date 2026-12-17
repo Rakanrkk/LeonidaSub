@@ -50,6 +50,16 @@ Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp
 
 The installer fetches selected files from [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Music and radio include Simplified and Traditional Chinese. Pedestrians and police use Simplified Chinese when Traditional Chinese is selected in this pack. Source text is available where the database provides it. See [credits and data terms](NOTICE.md#english).
 
+### Optional fix for missing radio programs
+
+If you hear news, ads or presenters but see no captions, run this once in PowerShell from the plugin directory after installing the databases. Replace the example paths with your local `audio.rpf` and the database root containing `radio`.
+
+```powershell
+.\leonidasub-pack.exe index-radio "D:\Games\Example\audio.rpf" ".\LeonidaSub\db"
+```
+
+Restart the game. The command reads metadata offline for the supported 1.0.2.1 layout and writes only `radio/recordings.v1.json` in the database folder. It leaves an existing index alone if the layout is unsupported. Rerun after an audio revision change. Move the JSON file out of that folder to return to the usual lookup. [How matching works](docs/m0-analysis.en.md#playback-position-and-track-lookup)
+
 ## Controls
 
 | Key | Effect |

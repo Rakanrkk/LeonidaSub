@@ -15,6 +15,49 @@ fn temp_db_root(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn radio_recordings_are_optional_and_must_match_the_whole_database_revision() {
+    use leonida_db::radio::{recordings::FILE_NAME, RadioIndex};
+    let dir = temp_db_root("broadcasts");
+    Connection::open(dir.join("tracks.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT, value TEXT);
+             INSERT INTO meta VALUES ('audio_revision', 'fixture');
+             CREATE TABLE tracks (n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+             INSERT INTO tracks VALUES (1, 'first', '', 60.04, NULL), (2, 'second', '', 60.04, NULL);",
+        )
+        .unwrap();
+    let load = || RadioIndex::load(&dir, "zh-Hans").unwrap();
+    let path = dir.join(FILE_NAME);
+    let valid = r#"{"audio_revision":"fixture","recordings":[
+        {"entry_hash":101,"duration_ms":60000,"audio_id":"first"},
+        {"entry_hash":102,"duration_ms":60000,"audio_id":"second"}]}"#;
+    assert!(load().by_recording.is_empty());
+    fs::write(&path, valid).unwrap();
+    let index = load();
+    assert!(index.get_by_unique_duration_sec(60.0).is_none());
+    assert_eq!(index.recording(101).unwrap().2.id, "first");
+    assert_eq!(index.recording(102).unwrap().2.id, "second");
+    assert!(index.lookup_any_u32(101).is_none());
+    for bad in [
+        valid.replace("fixture", "old"),
+        valid.replace("second", "unknown"),
+        valid.replace("second", "first"),
+        valid.replace("102", "101"),
+        valid.replace("102", "0"),
+        valid.replace("60000", "62000"),
+        valid[..valid.len() - 1].into(),
+        format!("{valid}{}", " ".repeat(1024 * 1024)),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let db = load();
+        assert!(db.by_recording.is_empty());
+        assert!(db.get_by_audio_id("second").is_some());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn synthetic_multilang_and_all_key_lookups() {
     let root = temp_db_root("synth");
     for m in ["music", "radio", "npc"] {

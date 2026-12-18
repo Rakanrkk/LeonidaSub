@@ -100,6 +100,35 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), b"keep")
         self.api.assert_not_called()
 
+    def test_registers_only_verified_program_files_once(self):
+        history = self.root / "legacy-files.json"
+        history.write_bytes(b'{"0.0.0": {}}')
+        with (
+            patch.object(release, "HISTORY", history),
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            release.verify(TAG, self.output, record=True)
+            hashes = json.loads(history.read_bytes())
+            self.assertEqual(hashes["0.0.0"], {})
+            recorded = hashes[TAG[1:]]
+            self.assertEqual(set(recorded), set(release.members("program")))
+            self.assertNotIn("LeonidaSub.toml", recorded)
+            archive = self.output / package.ARCHIVE
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with zipfile.ZipFile(archive) as z:
+                for name, actual in recorded.items():
+                    expected = hashlib.sha256(z.read(Path(name).name)).hexdigest()
+                    self.assertEqual(actual, expected)
+            timestamp = history.stat().st_mtime_ns
+            release.record_program(TAG, archive, digest)
+            self.assertEqual(history.stat().st_mtime_ns, timestamp)
+            with self.assertRaisesRegex(ValueError, "Archive changed"):
+                release.record_program(TAG, archive, "0" * 64)
+            history.write_text(json.dumps({TAG[1:]: {}}), "utf-8")
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                release.record_program(TAG, archive, digest)
+            self.assertEqual(json.loads(history.read_bytes()), {TAG[1:]: {}})
+
     def test_requires_exact_commit_and_stable_release(self):
         self.commit = "b" * 40
         with self.assertRaisesRegex(ValueError, "HEAD"):

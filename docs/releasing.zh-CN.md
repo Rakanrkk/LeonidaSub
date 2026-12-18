@@ -80,15 +80,17 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
 在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的四个附件，逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
 
 ```bash
-python scripts/verify_release.py "$tag" --output "target/verified/$tag"
+python scripts/verify_release.py "$tag" --output "target/verified/$tag" --record-program
 LEONIDASUB_TEST_RELEASE_DIR="target/verified/$tag" cargo test --locked -p leonida-pack installs_packaged_release
 ```
 
-验收脚本会比对标签指向的提交和 `HEAD`，确认发布的是正式版，检查附件名称、大小、GitHub 提供的摘要、两份校验文件和 ZIP 内容。将下载的安装器与同一标签的 ZIP 配对实测，记录公开下载链接及哈希值。运行 `target/release/leonidasub-pack.exe update --check`，确认显示的最新标签符合预期。
+验收脚本会比对标签指向的提交和 `HEAD`，确认发布的是正式版，检查附件名称、大小、GitHub 提供的摘要、两份校验文件和 ZIP 内容。测试没有安装记录的手动升级时，另将 `LEONIDASUB_TEST_LEGACY_DIR` 指向已核验的上一版目录，目录内需有 ZIP 和校验文件。将下载的安装器与同一标签的 ZIP 配对实测，记录公开下载链接及哈希值。运行 `target/release/leonidasub-pack.exe update --check`，确认显示的最新标签符合预期。
 
 ```bash
 python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.exe"
 ```
+
+验收通过后，在开发分支核对并提交 `crates/leonida-pack/src/legacy-files.json` 中的新条目。`--record-program` 从正式 ZIP 提取程序文件的哈希，供后续安装器识别缺少安装记录的手动安装。如果已有同版本条目且哈希不同，脚本会中止。只读验收源码时省略该参数。
 
 ## 故障恢复
 

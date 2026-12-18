@@ -80,15 +80,17 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
 Follow the tag run in [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml). CI re-downloads all four draft assets, compares them with the build and rechecks the tag before publishing. Stay on the tagged commit and choose a fresh output directory.
 
 ```bash
-python scripts/verify_release.py "$tag" --output "target/verified/$tag"
+python scripts/verify_release.py "$tag" --output "target/verified/$tag" --record-program
 LEONIDASUB_TEST_RELEASE_DIR="target/verified/$tag" cargo test --locked -p leonida-pack installs_packaged_release
 ```
 
-Verification checks the tag against `HEAD`, stable release status, asset names and sizes, available GitHub digests, both checksum files and ZIP contents. Test the downloaded installer against the ZIP from that same tag. Record both public links and hashes. Confirm `target/release/leonidasub-pack.exe update --check` reports the expected latest tag.
+Verification checks the tag against `HEAD`, stable release status, asset names and sizes, available GitHub digests, both checksum files and ZIP contents. To exercise a manual upgrade with no installation record, also set `LEONIDASUB_TEST_LEGACY_DIR` to a verified prior release directory containing the ZIP and its checksum. Test the downloaded installer against the ZIP from that same tag. Record both public links and hashes. Confirm `target/release/leonidasub-pack.exe update --check` reports the expected latest tag.
 
 ```bash
 python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.exe"
 ```
+
+After verification, review and commit the new entry in `crates/leonida-pack/src/legacy-files.json` on the development branch. The `--record-program` flag takes the program hashes from the published ZIP, so future installers can recognize a manual installation without a receipt. It refuses to replace an existing entry with different hashes. Omit the flag for a read-only check of the source tree.
 
 ## Recover
 

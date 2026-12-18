@@ -15,14 +15,15 @@ from typing import NamedTuple
 
 if __package__:
     from . import package_release as package
-    from .package_setup import SETUP
+    from .package_setup import SETUP, members
 else:
     import package_release as package
-    from package_setup import SETUP
+    from package_setup import SETUP, members
 
 REPO = "Rakanrkk/LeonidaSub"
 RELEASES = f"https://github.com/{REPO}/releases"
 FILES = (package.ARCHIVE, package.SUMS, SETUP, SETUP + ".sha256")
+HISTORY = package.ROOT / "crates/leonida-pack/src/legacy-files.json"
 
 
 class Asset(NamedTuple):
@@ -120,7 +121,32 @@ def download(assets: dict[str, Asset], stage: Path) -> dict[str, str]:
     return hashes
 
 
-def verify(tag: str, output: Path) -> None:
+def record_program(tag: str, archive: Path, digest: str) -> None:
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("Archive changed after download")
+        with zipfile.ZipFile(stream) as z:
+            files = {
+                name: hashlib.sha256(z.read(Path(name).name)).hexdigest()
+                for name in members("program")
+            }
+    original = HISTORY.read_bytes()
+    history = json.loads(original)
+    version = tag.removeprefix("v")
+    if version in history:
+        if history[version] != files:
+            raise ValueError(f"Conflicting program hashes for {tag}")
+        return
+    history[version] = files
+    with tempfile.TemporaryDirectory(dir=HISTORY.parent) as tmp:
+        path = Path(tmp) / HISTORY.name
+        path.write_text(json.dumps(history, indent=2) + "\n", "utf-8", newline="\n")
+        if HISTORY.read_bytes() != original:
+            raise ValueError("Program history changed during verification")
+        path.replace(HISTORY)
+
+
+def verify(tag: str, output: Path, *, record: bool = False) -> None:
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tag != package.TAG:
         raise ValueError(
             f"Check out the requested tag first (Cargo version {package.TAG})"
@@ -147,6 +173,8 @@ def verify(tag: str, output: Path) -> None:
         if os.path.lexists(output):
             raise ValueError("Output directory appeared during verification")
         stage.rename(output)
+    if record:
+        record_program(tag, output / package.ARCHIVE, hashes[package.ARCHIVE])
     print(f"Verified {tag} at {commit}")
     print(f"{RELEASES}/tag/{tag}")
     for name in FILES:
@@ -162,9 +190,14 @@ def main() -> None:
     parser.add_argument(
         "--output", required=True, type=Path, help="New output directory"
     )
+    parser.add_argument(
+        "--record-program",
+        action="store_true",
+        help="Register verified program hashes for future updates without a receipt",
+    )
     args = parser.parse_args()
     try:
-        verify(args.tag, args.output)
+        verify(args.tag, args.output, record=args.record_program)
     except (
         OSError,
         RuntimeError,

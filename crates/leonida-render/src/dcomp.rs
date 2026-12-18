@@ -14,7 +14,7 @@ use crate::lyrics::{
 };
 use crate::overhead::{
     compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
-    OverheadBoxInput,
+    OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::{draw_tactical_board, PoliceView};
 use crate::radio::Broadcasts;
@@ -54,7 +54,7 @@ use windows::Win32::Graphics::Dxgi::{
 
 const MAX_OVERHEAD_SLOTS: usize = 4;
 const MAX_OVERHEAD_SURFACE_W: u32 = 1280;
-const MAX_OVERHEAD_SURFACE_H: u32 = 320;
+
 const MAX_LYRICS_LINE_SLOTS: usize = 9;
 const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
 const MAX_LYRICS_LINE_SURFACE_H: u32 = 640;
@@ -395,11 +395,17 @@ impl LyricsVisualTree {
     }
 }
 
+fn overhead_surface_size(w: f32, h: f32, pad: f32) -> (u32, u32) {
+    let aligned = |size: f32| ((size + pad * 2.0).ceil() as u32 + 63) & !63;
+    (aligned(w), aligned(h))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverheadCacheKey {
     entity_id: u32,
     text_hash: u64,
-    font_px_step2: u32,
+    font_px: u32,
+    hud_scale_bits: u32,
     white_scale_bits: u32,
 }
 
@@ -411,7 +417,7 @@ struct OverheadVisualSlot {
     surface_w: u32,
     surface_h: u32,
     entity_id: Option<u32>,
-    cache_key: Option<OverheadCacheKey>,
+    cached_layout: Option<(OverheadCacheKey, OverheadLayout)>,
     visible: bool,
     // C0-continuous GPU position animation state
     has_pos: bool,
@@ -450,7 +456,7 @@ impl OverheadVisualSlot {
             surface_w: 0,
             surface_h: 0,
             entity_id: None,
-            cache_key: None,
+            cached_layout: None,
             visible: false,
             has_pos: false,
             anim_start_x: 0.0,
@@ -502,7 +508,7 @@ impl OverheadVisualSlot {
         }
         self.visible = false;
         self.entity_id = None;
-        self.cache_key = None;
+        self.cached_layout = None;
         self.has_pos = false;
         self.has_scale = false;
         Ok(true)
@@ -745,7 +751,7 @@ impl DCompRenderer {
         self.height = height;
         self.lyrics_tree.invalidate();
         for slot in &mut self.overhead_slots {
-            slot.cache_key = None;
+            slot.cached_layout = None;
             slot.has_pos = false;
             slot.has_scale = false;
         }
@@ -901,30 +907,23 @@ impl DCompRenderer {
         let h = self.height as f32;
         let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
         let hud_scale = (w / 1920.0).min(h / 1080.0) * ui_scale;
+        let pad_px = (12.0 * hud_scale).ceil().max(8.0);
         let max_box_w = (460.0 * hud_scale)
             .min(w * 0.36)
-            .min(MAX_OVERHEAD_SURFACE_W as f32 - 24.0);
-        let pad_px = (12.0 * hud_scale).ceil().max(8.0);
+            .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px);
 
         let resolved = self.overhead_anim.resolved_captions();
         let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
 
-        struct PreparedSlot<'a> {
+        struct PreparedSlot {
             entity_id: u32,
             alpha: f32,
             target_scale: f32,
-            font_px: f32,
-            primary_str: &'a str,
-            secondary_str: Option<&'a str>,
-            primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
-            primary_h: f32,
-            secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
-            box_w_1x: f32,
-            box_h_1x: f32,
+            layout: OverheadLayout,
             cache_key: OverheadCacheKey,
         }
 
-        let mut prepared: Vec<PreparedSlot<'_>> = Vec::with_capacity(limit);
+        let mut prepared: Vec<PreparedSlot> = Vec::with_capacity(limit);
         let mut box_inputs: Vec<OverheadBoxInput> = Vec::with_capacity(limit);
 
         for cap in &resolved {
@@ -951,63 +950,33 @@ impl DCompRenderer {
                 &cfg.npc,
                 1.0,
             );
-            let font_px_step2 = (base_font_px.round() as u32).max(12);
-            let font_px = font_px_step2 as f32;
-            let target_scale = cap.distance_scale.clamp(0.60, 1.05);
-
-            let primary_fmt = self.text_engine.create_format(
-                self.text_engine.native_family(),
-                font_px,
-                TextEngine::weight_normal(),
-                false,
-                TextAlign::Center,
-                true,
-                true,
-            )?;
-            let primary_layout = self.text_engine.create_layout(
-                primary_str,
-                &primary_fmt,
-                max_box_w,
-                font_px * 3.0,
-            )?;
-            let (pw, ph) = TextEngine::measure_layout(&primary_layout);
-
-            let (secondary_layout, sw, sh) = if let Some(sec) = secondary_str {
-                let sec_px = (font_px * 0.78).max(11.0);
-                let sec_fmt = self.text_engine.create_format(
-                    self.text_engine.native_family(),
-                    sec_px,
-                    TextEngine::weight_normal(),
-                    false,
-                    TextAlign::Center,
-                    true,
-                    true,
-                )?;
-                let sl = self
-                    .text_engine
-                    .create_layout(sec, &sec_fmt, max_box_w, sec_px * 2.4)?;
-                let (tw, th) = TextEngine::measure_layout(&sl);
-                (Some(sl), tw, th)
-            } else {
-                (None, 0.0, 0.0)
-            };
-
-            let gap = if secondary_layout.is_some() {
-                3.0 * hud_scale
-            } else {
-                0.0
-            };
-            let box_w_1x = pw.max(sw).min(max_box_w).max(16.0);
-            let box_h_1x = (ph + gap + sh).max(16.0);
-
+            let target_scale = cap.distance_scale.clamp(0.60, MAX_DISTANCE_SCALE);
             let mut hasher = DefaultHasher::new();
             primary_str.hash(&mut hasher);
             secondary_str.hash(&mut hasher);
             let cache_key = OverheadCacheKey {
                 entity_id: cap.entity_id,
                 text_hash: hasher.finish(),
-                font_px_step2,
+                font_px: base_font_px.round().max(12.0) as u32,
+                hud_scale_bits: hud_scale.to_bits(),
                 white_scale_bits: self.display_info.white_scale.to_bits(),
+            };
+            let cached = self
+                .overhead_slots
+                .iter()
+                .filter_map(|s| s.cached_layout.as_ref())
+                .find(|(key, _)| *key == cache_key);
+            let layout = match cached {
+                Some((_, layout)) => layout.clone(),
+                None => OverheadLayout::new(
+                    &self.text_engine,
+                    (primary_str, secondary_str),
+                    cache_key.font_px as f32,
+                    max_box_w,
+                    h,
+                    hud_scale,
+                    MAX_DISTANCE_SCALE,
+                )?,
             };
 
             // Feed scaled footprint into the 2D overlap solver
@@ -1015,8 +984,8 @@ impl DCompRenderer {
                 entity_id: cap.entity_id,
                 anchor_x: cap.screen_x * w,
                 anchor_y: cap.screen_y * h,
-                width: box_w_1x * target_scale,
-                height: box_h_1x * target_scale,
+                width: layout.width * target_scale,
+                height: layout.height * target_scale,
                 distance_m: cap.distance_m,
             });
 
@@ -1024,14 +993,7 @@ impl DCompRenderer {
                 entity_id: cap.entity_id,
                 alpha,
                 target_scale,
-                font_px,
-                primary_str,
-                secondary_str,
-                primary_layout,
-                primary_h: ph,
-                secondary_layout,
-                box_w_1x,
-                box_h_1x,
+                layout,
                 cache_key,
             });
         }
@@ -1085,12 +1047,11 @@ impl DCompRenderer {
             };
 
             // Align 1.0x surface dimensions up to 64 px and grow-only so walking never reallocates surfaces
-            let req_w = (((item.box_w_1x + pad_px * 2.0).ceil() as u32 + 63) & !63)
-                .clamp(64, MAX_OVERHEAD_SURFACE_W);
-            let req_h = (((item.box_h_1x + pad_px * 2.0).ceil() as u32 + 63) & !63)
-                .clamp(64, MAX_OVERHEAD_SURFACE_H);
+            let (req_w, req_h) =
+                overhead_surface_size(item.layout.width, item.layout.height, pad_px);
 
-            let needs_redraw = slot.cache_key != Some(item.cache_key)
+            let needs_redraw = slot.cached_layout.as_ref().map(|(key, _)| *key)
+                != Some(item.cache_key)
                 || slot.surface.is_none()
                 || slot.surface_w < req_w
                 || slot.surface_h < req_h;
@@ -1099,8 +1060,8 @@ impl DCompRenderer {
                 let need_new_surface =
                     slot.surface.is_none() || slot.surface_w < req_w || slot.surface_h < req_h;
                 if need_new_surface {
-                    let alloc_w = req_w.max(slot.surface_w).min(MAX_OVERHEAD_SURFACE_W);
-                    let alloc_h = req_h.max(slot.surface_h).min(MAX_OVERHEAD_SURFACE_H);
+                    let alloc_w = req_w.max(slot.surface_w);
+                    let alloc_h = req_h.max(slot.surface_h);
                     let surface = unsafe {
                         self.dcomp_device.CreateSurface(
                             alloc_w,
@@ -1154,8 +1115,8 @@ impl DCompRenderer {
                         }
                     };
 
-                    let outline_r = (item.font_px * 0.065).clamp(1.2, 2.4);
-                    let shadow_y = (item.font_px * 0.08).clamp(1.2, 2.8);
+                    let outline_r = (item.layout.font_px * 0.065).clamp(1.2, 2.4);
+                    let shadow_y = (item.layout.font_px * 0.08).clamp(1.2, 2.8);
                     let draw_x = (slot.surface_w as f32 - max_box_w) * 0.5;
                     let draw_y = pad_px;
 
@@ -1176,7 +1137,7 @@ impl DCompRenderer {
 
                     let _ = self.text_engine.draw_outlined_layout(
                         &self.d2d_ctx,
-                        &item.primary_layout,
+                        &item.layout.primary,
                         draw_x,
                         draw_y,
                         self.display_info.hex(0xFAFAFA, 1.0),
@@ -1185,12 +1146,12 @@ impl DCompRenderer {
                         shadow_y,
                     );
 
-                    if let Some(ref sl) = item.secondary_layout {
+                    if let Some(ref sl) = item.layout.secondary {
                         let _ = self.text_engine.draw_outlined_layout(
                             &self.d2d_ctx,
                             sl,
                             draw_x,
-                            draw_y + item.primary_h + 3.0 * hud_scale,
+                            draw_y + item.layout.secondary_y,
                             self.display_info.hex(0xE2E2E6, 0.92),
                             outline_color(&self.display_info, 0.86),
                             (outline_r * 0.85).max(1.0),
@@ -1216,9 +1177,8 @@ impl DCompRenderer {
                             .context("IDCompositionSurface::EndDraw failed")?;
                     }
                     end_draw.context("EndDraw(overhead) failed")?;
-                    let _ = (item.primary_str, item.secondary_str);
                 }
-                slot.cache_key = Some(item.cache_key);
+                slot.cached_layout = Some((item.cache_key, item.layout.clone()));
             } else if !slot.visible {
                 if let Some(ref surface) = slot.surface {
                     unsafe {
@@ -1229,7 +1189,7 @@ impl DCompRenderer {
 
             // Scale pivot at bottom-center of the 1.0x text so scaling never shifts the head anchor
             let center_x = slot.surface_w as f32 * 0.5;
-            let center_y = pad_px + item.box_h_1x;
+            let center_y = pad_px + item.layout.height;
             let target_x = (p_box.rect.x + p_box.rect.w * 0.5) - center_x;
             let target_y = (p_box.rect.y + p_box.rect.h) - center_y;
 
@@ -2133,6 +2093,46 @@ pub fn draw_hud_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overhead_surface_holds_wrapped_bilingual_dialogue_at_4k() -> Result<()> {
+        let text = TextEngine::new(None, None, None)?;
+        let lines = (
+            "我在路口等了快一小时了。你看到那家蓝色招牌的咖啡店了吗？就在书店旁边，我在门口等你。",
+            Some("I've been here almost an hour. See that cafe with the blue sign next to the bookstore? I'll meet you at the door."),
+        );
+        for (height, scale, width, size) in [
+            (1080.0, 1.0, 460.0, 26.0),
+            (2160.0, 2.0, 920.0, 52.0),
+            (2160.0, 2.0, 920.0, 130.0),
+            (2160.0, 5.0, 1160.0, 397.0),
+        ] {
+            let layout =
+                OverheadLayout::new(&text, lines, size, width, height, scale, MAX_DISTANCE_SCALE)?;
+            let pad = 12.0 * scale;
+            let (w, h) = overhead_surface_size(layout.width, layout.height, pad);
+            assert!(w <= MAX_OVERHEAD_SURFACE_W);
+            assert!(w as f32 >= layout.width + pad * 2.0);
+            assert!(h as f32 >= layout.height + pad * 2.0);
+            assert!(layout.secondary.is_some());
+            let screen_w = height * 16.0 / 9.0;
+            let input = OverheadBoxInput {
+                entity_id: 1,
+                anchor_x: 0.5 * screen_w,
+                anchor_y: 0.5 * height,
+                width: layout.width * MAX_DISTANCE_SCALE,
+                height: layout.height * MAX_DISTANCE_SCALE,
+                distance_m: 1.0,
+            };
+            let boxes = solve_overhead_layout(&[input], screen_w, height, 10.0 * scale);
+            assert_eq!(boxes.len(), 1);
+            assert!(boxes[0].rect.y + boxes[0].rect.h < 0.45 * height);
+            if size <= 52.0 {
+                assert_eq!(layout.font_px, size);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn lyrics_layout_respects_native_status_and_caption_bands() {

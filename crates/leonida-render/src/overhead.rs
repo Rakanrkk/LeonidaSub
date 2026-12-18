@@ -13,6 +13,7 @@ use leonida_core::config::{ChannelDisplayMode, NpcOverheadConfig};
 use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
 use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
 /// Reference base font size (at 1080p) aligned with GTA VI native subtitle medium preset.
 pub const BASE_NATIVE_SUBTITLE_PX_1080P: f32 = 26.0;
@@ -178,6 +179,81 @@ pub fn compute_overhead_font_px(
     raw.max(12.0 * hud_scale.max(0.5))
 }
 
+const SAFE_TOP: f32 = 0.04;
+const RETICLE_TOP: f32 = 0.45;
+pub(crate) const MAX_DISTANCE_SCALE: f32 = 1.05;
+
+#[derive(Clone)]
+pub(crate) struct OverheadLayout {
+    pub primary: IDWriteTextLayout,
+    pub secondary: Option<IDWriteTextLayout>,
+    pub secondary_y: f32,
+    pub font_px: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl OverheadLayout {
+    pub fn new(
+        text: &TextEngine,
+        lines: (&str, Option<&str>),
+        mut font_px: f32,
+        max_width: f32,
+        screen_height: f32,
+        hud_scale: f32,
+        max_scale: f32,
+    ) -> Result<Self> {
+        let available = ((RETICLE_TOP - SAFE_TOP) * screen_height - 10.0 * hud_scale) / max_scale;
+        let layout = |s: &str, px| -> Result<_> {
+            let format = text.create_format(
+                text.native_family(),
+                px,
+                TextEngine::weight_normal(),
+                false,
+                TextAlign::Center,
+                true,
+                true,
+            )?;
+            let line = text.create_layout(s, &format, max_width, available)?;
+            let (w, h) = TextEngine::measure_layout(&line);
+            Ok((line, w, h))
+        };
+
+        loop {
+            let (primary, pw, ph) = layout(lines.0, font_px)?;
+            let (secondary, sw, sh) = match lines.1 {
+                Some(s) => {
+                    let (line, w, h) = layout(s, (font_px * 0.78).max(11.0))?;
+                    (Some(line), w, h)
+                }
+                None => (None, 0.0, 0.0),
+            };
+            let secondary_y = ph
+                + if secondary.is_some() {
+                    3.0 * hud_scale
+                } else {
+                    0.0
+                };
+            let height = secondary_y + sh;
+            if height <= available || font_px <= 12.0 {
+                return Ok(Self {
+                    primary,
+                    secondary,
+                    secondary_y,
+                    font_px,
+                    width: pw.max(sw).min(max_width),
+                    height,
+                });
+            }
+            // Shrinking wrapped lines reduces both their line height and their count.
+            font_px = (font_px * (available.max(0.0) / height).sqrt())
+                .floor()
+                .min(font_px - 1.0)
+                .max(12.0);
+        }
+    }
+}
+
 /// Lightweight 2D vertical-avoidance layout solver for simultaneous overhead speakers.
 ///
 /// - Sorts nearer speakers first so closer NPCs keep their exact head anchor.
@@ -203,13 +279,13 @@ pub fn solve_overhead_layout(
     });
 
     let safe_margin_x = screen_w * 0.03;
-    let safe_top = screen_h * 0.04;
+    let safe_top = screen_h * SAFE_TOP;
     let safe_bottom = screen_h * 0.78; // Reserve bottom 22% for GTA VI native story subtitles
 
     // Center reticle exclusion zone
     let reticle = ScreenRect {
         x: screen_w * 0.44,
-        y: screen_h * 0.45,
+        y: screen_h * RETICLE_TOP,
         w: screen_w * 0.12,
         h: screen_h * 0.10,
     };
@@ -291,12 +367,7 @@ pub fn draw_overhead_captions(
     struct Prepared<'a> {
         caption: &'a OverheadCaption,
         alpha: f32,
-        font_px: f32,
-        primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
-        primary_h: f32,
-        secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
-        box_w: f32,
-        box_h: f32,
+        layout: OverheadLayout,
     }
 
     let mut prepared: Vec<Prepared<'_>> = Vec::new();
@@ -325,63 +396,29 @@ pub fn draw_overhead_captions(
             cap.distance_scale,
         );
 
-        let primary_fmt = text.create_format(
-            text.native_family(),
+        let layout = OverheadLayout::new(
+            text,
+            (primary_str, secondary_str),
             font_px,
-            TextEngine::weight_normal(),
-            false,
-            TextAlign::Center,
-            true,
-            true, // Use runtime-loaded GTA VI native font if configured
+            max_box_w,
+            height,
+            hud_scale,
+            1.0,
         )?;
-        let primary_layout =
-            text.create_layout(primary_str, &primary_fmt, max_box_w, font_px * 3.0)?;
-        let (pw, ph) = TextEngine::measure_layout(&primary_layout);
-
-        let (secondary_layout, sw, sh) = if let Some(sec) = secondary_str {
-            let sec_px = (font_px * 0.78).max(11.0);
-            let sec_fmt = text.create_format(
-                text.native_family(),
-                sec_px,
-                TextEngine::weight_normal(),
-                false,
-                TextAlign::Center,
-                true,
-                true,
-            )?;
-            let sl = text.create_layout(sec, &sec_fmt, max_box_w, sec_px * 2.4)?;
-            let (w, h) = TextEngine::measure_layout(&sl);
-            (Some(sl), w, h)
-        } else {
-            (None, 0.0, 0.0)
-        };
-
-        let gap = if secondary_layout.is_some() {
-            3.0 * hud_scale
-        } else {
-            0.0
-        };
-        let box_w = pw.max(sw).min(max_box_w);
-        let box_h = ph + gap + sh;
 
         box_inputs.push(OverheadBoxInput {
             entity_id: cap.entity_id,
             anchor_x: cap.screen_x * width,
             anchor_y: cap.screen_y * height,
-            width: box_w,
-            height: box_h,
+            width: layout.width,
+            height: layout.height,
             distance_m: cap.distance_m,
         });
 
         prepared.push(Prepared {
             caption: cap,
             alpha,
-            font_px,
-            primary_layout,
-            primary_h: ph,
-            secondary_layout,
-            box_w,
-            box_h,
+            layout,
         });
     }
 
@@ -399,12 +436,12 @@ pub fn draw_overhead_captions(
         // Center the layout (which has max_box_w) over the solved rect
         let draw_x = p_box.rect.x + (p_box.rect.w - max_box_w) * 0.5;
         let draw_y = p_box.rect.y;
-        let outline_r = (item.font_px * 0.065).clamp(1.2, 2.4);
-        let shadow_y = (item.font_px * 0.08).clamp(1.2, 2.8);
+        let outline_r = (item.layout.font_px * 0.065).clamp(1.2, 2.4);
+        let shadow_y = (item.layout.font_px * 0.08).clamp(1.2, 2.8);
 
         text.draw_outlined_layout(
             ctx,
-            &item.primary_layout,
+            &item.layout.primary,
             draw_x,
             draw_y,
             display.hex(0xFAFAFA, item.alpha),
@@ -413,20 +450,18 @@ pub fn draw_overhead_captions(
             shadow_y,
         )?;
 
-        if let Some(ref sl) = item.secondary_layout {
+        if let Some(ref sl) = item.layout.secondary {
             text.draw_outlined_layout(
                 ctx,
                 sl,
                 draw_x,
-                draw_y + item.primary_h + 3.0 * hud_scale,
+                draw_y + item.layout.secondary_y,
                 display.hex(0xE2E2E6, 0.90 * item.alpha),
                 outline_color(display, 0.86 * item.alpha),
                 (outline_r * 0.85).max(1.0),
                 shadow_y * 0.75,
             )?;
         }
-
-        let _ = (item.box_w, item.box_h);
     }
 
     Ok(())

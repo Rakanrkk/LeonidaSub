@@ -26,10 +26,10 @@ LeonidaSub keeps the SQLite interface used by the ASI. The [local builder](../sc
 
 ## Build and exercise
 
-Use the Windows MSVC and Python environment in [the release guide](releasing.md). The packaging script builds the ZIP and the online installer. Use `--from-zip` to reuse a verified ZIP in the same output directory. A plain Cargo build produces a setup host without the embedded payload.
+Use the Windows MSVC and Python environment in [the release guide](releasing.md). The default release command builds the online installer for new players and the ZIP for the updater. A plain Cargo build produces a setup host without the embedded payload.
 
 ```bash
-python scripts/package_setup.py
+python scripts/package_release.py
 python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 ```
 

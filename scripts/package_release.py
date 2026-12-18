@@ -242,8 +242,14 @@ def package(directory: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=f"Package or verify LeonidaSub {TAG}.")
-    parser.add_argument("--verify-only", action="store_true")
+    parser = argparse.ArgumentParser(
+        description=f"Build the online installer and updater ZIP for LeonidaSub {TAG}."
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Check the existing updater ZIP without rebuilding",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "target" / "dist")
     parser.add_argument("--notes-file", type=Path)
     args = parser.parse_args()
@@ -258,6 +264,13 @@ def main() -> None:
         build()
         package(args.output)
     verify(args.output)
+    if not args.verify_only:
+        if __package__:
+            from .package_setup import package_installers
+        else:
+            from package_setup import package_installers
+
+        package_installers(args.output)
     if args.notes_file:
         args.notes_file.write_text(notes, encoding="utf-8", newline="\n")
     print(f"Verified {TAG} in {args.output}")

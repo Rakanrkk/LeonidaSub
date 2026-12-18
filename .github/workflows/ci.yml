@@ -46,13 +46,11 @@ jobs:
       - name: Test release packaging
         run: python -m unittest discover -s scripts -p "test_*.py"
 
-      - name: Build and verify release archive
+      - name: Build the online installer and updater ZIP
         run: python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
 
-      - name: Build and check the online installer
-        run: |
-          python scripts/package_setup.py --from-zip
-          python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
+      - name: Exercise setup and library reuse without network access
+        run: python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
 
       - name: Exercise the updater against the packaged release
         env:
@@ -67,10 +65,10 @@ jobs:
           overwrite: true
           if-no-files-found: error
           path: |
-            target/dist/LeonidaSub-windows-x64.zip
-            target/dist/SHA256SUMS.txt
             target/dist/LeonidaSub-Setup-windows-x64.exe
             target/dist/LeonidaSub-Setup-windows-x64.exe.sha256
+            target/dist/LeonidaSub-windows-x64.zip
+            target/dist/SHA256SUMS.txt
             target/dist/RELEASE_NOTES.md
 
   release:

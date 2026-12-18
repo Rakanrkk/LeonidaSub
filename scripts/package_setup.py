@@ -109,6 +109,27 @@ def build(program, library, output):
     print(f"{output} ({len(data):,} bytes)\n{line}")
 
 
+def package_installers(output: Path, offline_db: Path | None = None):
+    cache = ROOT / "target/setup-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    with (
+        release.checked_archive(output / release.ARCHIVE) as archive,
+        tempfile.TemporaryDirectory(dir=cache) as tmp,
+    ):
+        paths = [
+            Path(archive.extract(Path(name).name, tmp)) for name in members("program")
+        ]
+        program = compress(cache, "program", paths)
+    build(program, None, output / SETUP)
+    if offline_db:
+        library = compress(
+            cache, "library", [offline_db / n for n in members("library")]
+        )
+        private = ROOT / "target/local-only"
+        private.mkdir(parents=True, exist_ok=True)
+        build(program, library, private / OFFLINE)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Build the Windows installer and optional local offline edition."
@@ -121,28 +142,11 @@ def main():
         help="Reuse an already built release ZIP in --output",
     )
     args = parser.parse_args()
-    cache = ROOT / "target/setup-cache"
-    cache.mkdir(parents=True, exist_ok=True)
     if not args.from_zip:
         release.build()
         release.package(args.output)
     release.verify(args.output)
-    with (
-        release.checked_archive(args.output / release.ARCHIVE) as archive,
-        tempfile.TemporaryDirectory(dir=cache) as tmp,
-    ):
-        paths = [
-            Path(archive.extract(Path(name).name, tmp)) for name in members("program")
-        ]
-        program = compress(cache, "program", paths)
-    build(program, None, args.output / SETUP)
-    if args.offline_db:
-        library = compress(
-            cache, "library", [args.offline_db / n for n in members("library")]
-        )
-        private = ROOT / "target/local-only"
-        private.mkdir(parents=True, exist_ok=True)
-        build(program, library, private / OFFLINE)
+    package_installers(args.output, args.offline_db)
 
 
 if __name__ == "__main__":

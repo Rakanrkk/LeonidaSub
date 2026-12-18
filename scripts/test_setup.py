@@ -107,15 +107,15 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
     require(
         (incomplete / "tracks.sqlite").read_bytes() == b"damaged", "lost partial data"
     )
-    incomplete.parent.rename(temp / "incomplete")
     config = mods / "LeonidaSub.toml"
     config.write_bytes(b"[general\n")
     run("--dir", mods, ok=False)
     require(config.read_bytes() == b"[general\n", "lost invalid user configuration")
     config.unlink()
     print("Discovery, ambiguity, damaged data and read-only checks passed.", flush=True)
-    if db is None and plan["action"] == "fetch" and not fetch:
-        db = synthetic_pack(temp / "GameSub")
+    automatic = db is None and plan["action"] == "fetch" and not fetch
+    if automatic:
+        db = synthetic_pack(game / "tools/GameSubOverlay/db/GameSub")
         for channel in ("radio", "npc"):
             shutil.copytree(db / "music", db / channel)
         metadata = db / "police/police-metadata.sqlite"
@@ -123,18 +123,34 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
         metadata.write_bytes(b"broken")
         run("--dir", mods, "--db", db, ok=False)
         require(
+            run("--dir", mods, "--check")["action"] == "fetch", "reused broken metadata"
+        )
+        require(
             not (mods / "LeonidaSub.asi").exists(), "installed with invalid metadata"
         )
         metadata.write_bytes(valid)
+        require(
+            run("--dir", mods, "--check")["action"] == "reuse",
+            "missed external library",
+        )
+    else:
+        incomplete.parent.rename(temp / "incomplete")
 
     print(f"Installing {plan['action'] if db is None else 'reuse'}", flush=True)
     start = time.monotonic()
-    installed = run("--dir", layer, *(["--db", db] if db else []))
+    installed = run("--dir", layer, *(["--db", db] if db and not automatic else []))
     elapsed = time.monotonic() - start
     require(installed["action"] == ("reuse" if db else plan["action"]), installed)
     library = Path(installed["db"])
     if db:
         require(library.samefile(db), installed)
+        if automatic:
+            selected = tomllib.loads(config.read_text("utf-8"))["general"]["db_dir"]
+            require(Path(selected).samefile(db), "player will load the wrong library")
+            require(
+                (incomplete / "tracks.sqlite").read_bytes() == b"damaged",
+                "partial library overwritten",
+            )
     else:
         require(library.samefile(mods / "LeonidaSub/db"), installed)
         for name in package.members("library"):

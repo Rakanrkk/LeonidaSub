@@ -15,7 +15,6 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
-python scripts/package_setup.py --from-zip
 python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
 python scripts/smoke_asi.py target/release/LeonidaSub.dll

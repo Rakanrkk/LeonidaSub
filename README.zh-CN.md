@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="README.md">English</a> · <b>简体中文</b> &nbsp;·&nbsp;
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip"><b>下载 Windows x64</b></a> &nbsp;·&nbsp;
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest">版本说明与校验值</a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><b>下载 Windows x64 版</b></a> &nbsp;·&nbsp;
+  <a href="#安装">安装说明</a>
 </p>
 
 <p align="center">
@@ -35,13 +35,20 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 
 实测环境为 Windows x64、GTA VI 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`）、Larp 和 ViceHook `0.3.4`。其他游戏版本和兼容层仍需实机验证。
 
-### 一键安装
+### 一键安装（v0.1.5 起推荐）
 
-装好 [ViceHook](https://github.com/0x000NULL/vicehook#install) 后退出游戏。在[发行版](https://github.com/Rakanrkk/LeonidaSub/releases)中下载并运行 `LeonidaSub-Setup-windows-x64.exe`，核对插件目录，点 **一键安装**。发现多个 ViceHook 时，选择启动游戏所用的那一份。进入单人游戏后按 **End** 预览布局。
+1. 退出游戏。在[发行版](https://github.com/Rakanrkk/LeonidaSub/releases)中下载并双击 **`LeonidaSub-Setup-windows-x64.exe`**。旧版请用下方的 ZIP。
+2. 安装器会自动查找游戏和 ViceHook。核对插件目录，点 **一键安装**。发现多个 ViceHook 时，选择启动游戏所用的那一份。
+3. 进入单人游戏后按 **End** 预览布局，再按一次返回实时字幕。
 
-安装器会先检查已有的四路字幕库。可手动选择 GSO 的 `db/GameSub`。找不到完整库时自动下载约 165 MiB，预留 3 GiB。已有配置和旧库会保留。需要修改库路径时，原配置保存在 `LeonidaSub/backup-*/`。
+安装器优先复用可用的四路字幕库。也可点 **选择已有字幕库**，指定 GSO 的 `db/GameSub`。找不到完整库时，安装器会自动从 [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 下载并校验四路字幕，下载量约 165 MiB，请预留 3 GiB 磁盘空间。
 
-### 手动安装 ZIP
+**没找到 ViceHook？** 手动选择游戏目录或 `ViceHook.dll` 所在的插件目录。尚未安装时，请按所用兼容层的说明[安装 ViceHook](https://github.com/0x000NULL/vicehook#install)，再运行安装器。
+
+歌词和汽车电台提供简繁中文，选择繁体时，路人和警频回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md#简体中文)。
+
+<details>
+<summary><b>手动安装 ZIP</b></summary>
 
 1. 按所用兼容层的说明安装 [ViceHook](https://github.com/0x000NULL/vicehook#install)。找到正在生效的 `ViceHook.dll`，插件只装在它所在的目录。
 2. 下载 [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip)，解压到临时文件夹。初次安装时，将下面六个文件复制到插件目录。
@@ -56,9 +63,10 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 3. 在插件目录双击 `install-subtitles.bat`。选 **1** 安装四路字幕，下载约 165 MiB，建议预留 3 GiB。选 **2** 跳过警频，下载约 30 MiB，建议预留 200 MiB。字幕库保存在 `LeonidaSub/db/`。已有兼容的字幕库时，将 `general.db_dir` 设为库目录的绝对路径即可。使用 GSO 的玩家请选择已准备好的 `db/GameSub` 文件夹。
 4. 进入实际游玩画面，按 **End** 检查布局，再按一次退出预览，等待游戏内播报。
 
-安装器从 [Veyra-LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 获取所需文件。该版歌词和汽车电台提供简繁中文，选择繁体时，路人和警频各自回退到简体。原文取决于对应条目。详见[来源与授权说明](NOTICE.md#简体中文)。
+</details>
 
-### 可选修复 · 电台节目漏字幕
+<details>
+<summary><b>可选修复 · 电台节目漏字幕</b></summary>
 
 如果能听到新闻、广告或主持人串场却看不到字幕，安装字幕库后，在插件目录用 PowerShell 运行一次以下命令。把示例路径换成本机的 `audio.rpf` 和包含 `radio` 文件夹的字幕库根目录。
 
@@ -67,6 +75,8 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 ```
 
 重启游戏后生效。命令离线读取已验证的 1.0.2.1 版元数据，只在字幕库内生成 `radio/recordings.v1.json`。遇到不支持的格式会保留已有索引。字幕库的音频版本变化后需重新生成。将该 JSON 文件移出目录即可恢复常规匹配。[查看匹配原理](docs/m0-analysis.md)
+
+</details>
 
 ## 默认按键
 
@@ -105,9 +115,9 @@ show_major_event_banner = false
 
 ## 更新与卸载
 
-**从 v0.1.0 或 v0.1.1 升级，请先手动更新一次。** 将新包解压到单独文件夹。保留原来的 `LeonidaSub.toml` 和 `LeonidaSub/db/`，只替换安装清单里的另外五个文件。旧版更新器可能覆盖共享插件目录中的同名文件。
+退出游戏，运行新版安装器即可升级。原有设置和字幕库会保留。需要修改字幕库路径时，安装器先将原配置 `LeonidaSub.toml` 备份到 `LeonidaSub/backup-*/`。
 
-从 v0.1.2 起，双击 `update-leonidasub.bat` 可检查 GitHub Releases、按 `SHA256SUMS.txt` 核对压缩包并安装新版本。只查版本可运行 `leonidasub-pack.exe update --check`。更新后回到游戏按 **Insert** 或重新启动。字幕库单独安装和更新。
+**使用 ZIP 更新。** 从 v0.1.2 起，双击 `update-leonidasub.bat` 可下载发行版 ZIP，按 `SHA256SUMS.txt` 校验后仅更新插件。v0.1.0 和 v0.1.1 的旧更新器可能覆盖其他同名文件，请使用新版 EXE 或手动替换上方清单中的文件，保留 `LeonidaSub.toml` 和 `LeonidaSub/db/`。
 
 卸载时先退出游戏，移除安装清单中的文件和插件日志。可留存个人配置和字幕库供以后使用，删除前请确认其他插件没有共用该库。
 

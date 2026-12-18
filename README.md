@@ -158,7 +158,9 @@ Close the game, run the [latest installer](https://github.com/Rakanrkk/LeonidaSu
 - **Repair offline** restores program files from the EXE. If you have local edits, review the list before choosing **Save changes and repair**.
 - **Uninstall** removes verified program files and the installation record. Your settings, subtitles, logs and other mods stay in place. If you modified the ASI and it remains installed, move it outside the plugin folder to stop it loading.
 
-With an unmodified full install or ZIP, you can also run `update-leonidasub.bat` beside `LeonidaSub.asi`. For v0.1.0, v0.1.1 or an ASI-only install, use the new EXE. Older batch updaters may overwrite program edits. If the installation record is missing, run **Install or update** to create one.
+**Upgraded with an old BAT or extracted the ZIP?** Run the latest EXE once and choose **Install or update** to create `LeonidaSub.install.json`. Without this record, the v0.2.0 updater can mistake original files for local edits and stop at the next update. Use the EXE for ASI-only installations too.
+
+With an unmodified full installation and a record, you can also run `update-leonidasub.bat` beside the ASI. Older batch updaters may overwrite local edits. Through v0.2.0, updating the tool while it runs can leave an unused `.exe.old_*` file.
 
 ## Troubleshooting
 

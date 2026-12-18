@@ -27,7 +27,7 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 
 ## 验证安装与更新
 
-在独立插件目录安装上一稳定版，自定义一项设置，记录 TOML、字幕库和一个无关插件的哈希。用候选版升级，逐一核对程序文件与候选 ZIP、`LeonidaSub.install.json`。字幕库位置不变时，前三项哈希都应保持一致。另按[安装器指南](installer.md)测试字幕库迁移。
+在独立插件目录安装上一稳定版，自定义一项设置，记录 TOML、字幕库和一个无关插件的哈希。若有 `LeonidaSub.install.json`，将它另存到插件目录外。否则记下“无安装记录”。用候选版升级，逐一核对程序文件与候选 ZIP、`LeonidaSub.install.json`。字幕库位置不变时，前三项哈希都应保持一致。另按[安装器指南](installer.md)测试字幕库迁移。
 
 在中英文界面分别测试[离线修复和卸载](installer.md#repair-and-uninstall)。检查缺失文件能否补齐、确认后能否另存本地改动、文件被占用时能否回滚，以及卸载后有改动的文件是否保留。检查仍在原位的自定义 ASI 是否列在结果中。命令行操作先用 `--check` 预演。下载器有改动时，运行断流测试和真实字幕库恢复测试。后者最多下载 165 MiB，需预留 3 GiB 磁盘空间。
 
@@ -94,4 +94,5 @@ python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.
 
 - **上传中断**　运行 `gh run view RUN_ID --log-failed` 查看失败日志。若是临时故障，运行 `gh run rerun RUN_ID --failed` 重试同一标签的失败任务。重试会刷新草稿附件，已发布的附件保持不变。
 - **提交或摘要不符**　停止分发。比对标签指向的提交与工作流 SHA，再比对下载文件与 CI 构建产物。不要移动已发布的标签或替换已发布的 ZIP。修复后提高版本号，另行发布。
-- **本机更新后出现问题**　恢复备份中的 `LeonidaSub.asi`，重载 ViceHook。保留玩家的 TOML 配置和字幕库。测试完整回退时，还需从上一个验收通过的 ZIP 中恢复配套的安装工具、批处理脚本和示例 TOML。
+- **本机更新后出现问题**　仅测试 ASI 时，恢复原来的 `LeonidaSub.asi`，重载 ViceHook。保留玩家的 TOML 配置和字幕库。
+- **完整回退在线更新**　退出游戏和更新器。在独立测试目录中，从上一个验收通过的 ZIP 恢复 ASI、配套工具、两个批处理脚本和示例 TOML。放回先前保存的 `LeonidaSub.install.json`，核对其中的哈希与恢复后文件的哈希。若升级前没有安装记录，仅移除本次测试生成的记录。在恢复后的目录运行 `leonidasub-pack.exe update --check`，核对识别出的版本。

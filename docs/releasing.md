@@ -27,7 +27,7 @@ Keep the project [MIT notice](../LICENSE), [NOTICE.md](../NOTICE.md#licenses-and
 
 ## Verify setup and updates
 
-Use an isolated mods folder. Install the previous stable release, customize a setting and record the hashes of the TOML, database and an unrelated plugin. Upgrade with the candidate. Check the program files against the candidate ZIP and `LeonidaSub.install.json`. When the library stays in place, all three original hashes must match. Check redirection separately with the [installer guide](installer.md).
+Use an isolated mods folder. Install the previous stable release, customize a setting and record the hashes of the TOML, database and an unrelated plugin. Save the existing `LeonidaSub.install.json` outside the mods folder or record that it was absent. Upgrade with the candidate. Check the program files against the candidate ZIP and `LeonidaSub.install.json`. When the library stays in place, all three original hashes must match. Check redirection separately with the [installer guide](installer.md).
 
 Run [offline repair and uninstall](installer.md#repair-and-uninstall) in English and Chinese. Check the missing-file repair, explicit recovery of edited files, locked-file rollback and preservation of edited files on removal. Verify that modified ASIs left in place appear in the result. Use `--check` before each command-line action. For downloader changes run the interruption test and a transfer with the real library. The latter can download up to 165 MiB and needs 3 GiB of disk space.
 
@@ -94,4 +94,5 @@ python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.
 
 - **Interrupted upload** — Inspect `gh run view RUN_ID --log-failed`. After a transient failure, rerun the same tag with `gh run rerun RUN_ID --failed`. A retry refreshes draft assets and leaves published assets untouched.
 - **Wrong commit or digest** — Stop distribution. Compare the tag commit with the workflow SHA and the downloads with the CI artifact. Never move a published tag or replace a published ZIP. Ship a corrected commit under a higher version.
-- **Local regression** — Restore the backed-up `LeonidaSub.asi` and reload ViceHook. Preserve the player's TOML and subtitle databases. If testing a full updater rollback, restore the matching pack utility, batch files and example TOML from the previous verified ZIP as well.
+- **Local regression** — For an ASI-only test, restore the previous `LeonidaSub.asi` and reload ViceHook. Keep the player's TOML and subtitle databases.
+- **Full updater rollback** — Close the game and updater. In the isolated folder, restore the ASI, pack utility, both batch files and example TOML from the previous verified ZIP. Restore the saved `LeonidaSub.install.json` and check its hashes against the restored files. If there was no record before the update, remove only the record created by the test. Run `leonidasub-pack.exe update --check` in the restored folder to verify the detected version.

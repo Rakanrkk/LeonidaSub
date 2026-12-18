@@ -63,5 +63,7 @@ body:
     id: log
     attributes:
       label: Relevant log lines · 相关日志片段
-      description: Paste only the relevant redacted error and timestamp. For a checksum mismatch include the filename, release tag and SHA-256. 只贴脱敏后的报错和时间。校验失败请注明文件名、标签和 SHA-256。
+      description: |
+        Paste only the redacted error and timestamp. If the SHA-256 still differs after downloading the file and checksum again from the same tag, [report it privately](https://github.com/Rakanrkk/LeonidaSub/security/advisories/new).
+        只贴脱敏后的报错和时间。从同一标签重新下载文件与校验文件后，若 SHA-256 仍不一致，请[私密提交](https://github.com/Rakanrkk/LeonidaSub/security/advisories/new)。
       render: text

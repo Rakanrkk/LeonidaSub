@@ -927,7 +927,10 @@ impl DCompRenderer {
         let mut prepared: Vec<PreparedSlot<'_>> = Vec::with_capacity(limit);
         let mut box_inputs: Vec<OverheadBoxInput> = Vec::with_capacity(limit);
 
-        for cap in resolved.iter().take(limit) {
+        for cap in &resolved {
+            if prepared.len() >= limit {
+                break;
+            }
             let alpha = (cap.alpha * global_opacity).clamp(0.0, 1.0);
             if alpha <= 0.01 {
                 continue;

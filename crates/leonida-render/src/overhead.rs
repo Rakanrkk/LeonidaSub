@@ -132,11 +132,17 @@ impl OverheadAnimator {
         !self.entries.is_empty()
     }
 
-    /// Build the fade-multiplied caption list sorted by distance.
+    /// Live speakers get slots before fading captions, nearest first within each group.
     pub fn resolved_captions(&self) -> Vec<OverheadCaption> {
-        let mut out: Vec<OverheadCaption> = self
-            .entries
-            .values()
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_by(|a, b| {
+            b.present_this_frame
+                .cmp(&a.present_this_frame)
+                .then_with(|| a.caption.distance_m.total_cmp(&b.caption.distance_m))
+                .then_with(|| a.caption.entity_id.cmp(&b.caption.entity_id))
+        });
+        entries
+            .into_iter()
             .map(|e| {
                 let mut c = e.caption.clone();
                 c.screen_x = e.anchor_x;
@@ -144,14 +150,7 @@ impl OverheadAnimator {
                 c.alpha = (c.alpha * e.fade).clamp(0.0, 1.0);
                 c
             })
-            .collect();
-        out.sort_by(|a, b| {
-            a.distance_m
-                .partial_cmp(&b.distance_m)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.entity_id.cmp(&b.entity_id))
-        });
-        out
+            .collect()
     }
 }
 
@@ -183,7 +182,7 @@ pub fn compute_overhead_font_px(
 ///
 /// - Sorts nearer speakers first so closer NPCs keep their exact head anchor.
 /// - Clamps inside screen safe margins and above the bottom native subtitle zone (`y <= 0.78 * H`).
-/// - Nudges captions upward away from the center crosshair zone and any already-placed caption.
+/// - Tries above the anchor, then below. Leaves out captions without a safe vertical opening.
 pub fn solve_overhead_layout(
     inputs: &[OverheadBoxInput],
     screen_w: f32,
@@ -216,6 +215,7 @@ pub fn solve_overhead_layout(
     };
 
     let mut placed: Vec<PlacedOverheadBox> = Vec::with_capacity(inputs.len());
+    let mut blocked = Vec::with_capacity(inputs.len() + 1);
 
     for idx in order {
         let item = &inputs[idx];
@@ -223,49 +223,45 @@ pub fn solve_overhead_layout(
             safe_margin_x,
             (screen_w - safe_margin_x - item.width).max(safe_margin_x),
         );
-        let mut y = (item.anchor_y - item.height)
-            .clamp(safe_top, (safe_bottom - item.height).max(safe_top));
+        let bottom = safe_bottom - item.height;
+        if bottom < safe_top {
+            continue;
+        }
+        let preferred = (item.anchor_y - item.height).clamp(safe_top, bottom);
 
-        let mut rect = ScreenRect {
-            x,
-            y,
-            w: item.width,
-            h: item.height,
-        };
-
-        // Avoid center reticle first
-        if rect.intersects(&reticle, gap_px * 0.5) {
-            let above_reticle = reticle.y - rect.h - gap_px;
-            if above_reticle >= safe_top {
-                rect.y = above_reticle;
-            } else {
-                rect.y = (reticle.y + reticle.h + gap_px).min(safe_bottom - rect.h);
+        // Each horizontally overlapping obstacle rules out an open interval of top edges.
+        blocked.clear();
+        for r in std::iter::once(&reticle).chain(placed.iter().map(|b| &b.rect)) {
+            if x - gap_px < r.x + r.w && x + item.width + gap_px > r.x {
+                blocked.push((r.y - item.height - gap_px, r.y + r.h + gap_px));
             }
         }
-
-        // Iteratively nudge upward to resolve collisions with already-placed captions
-        for _ in 0..8 {
-            let mut collided = false;
-            for other in &placed {
-                if rect.intersects(&other.rect, gap_px) {
-                    y = other.rect.y - rect.h - gap_px;
-                    if y < safe_top {
-                        // Fall back to placing just below if we hit the top edge
-                        y = (other.rect.y + other.rect.h + gap_px).min(safe_bottom - rect.h);
-                    }
-                    rect.y = y.clamp(safe_top, (safe_bottom - rect.h).max(safe_top));
-                    collided = true;
-                    break;
+        blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut y = preferred;
+        for &(lo, hi) in blocked.iter().rev() {
+            if lo < y && y < hi {
+                y = lo;
+            }
+        }
+        if y < safe_top {
+            y = preferred;
+            for &(lo, hi) in &blocked {
+                if lo < y && y < hi {
+                    y = hi;
                 }
             }
-            if !collided {
-                break;
-            }
         }
-
+        if y > bottom {
+            continue;
+        }
         placed.push(PlacedOverheadBox {
             entity_id: item.entity_id,
-            rect,
+            rect: ScreenRect {
+                x,
+                y,
+                w: item.width,
+                h: item.height,
+            },
         });
     }
 
@@ -306,7 +302,10 @@ pub fn draw_overhead_captions(
     let mut prepared: Vec<Prepared<'_>> = Vec::new();
     let mut box_inputs: Vec<OverheadBoxInput> = Vec::new();
 
-    for cap in captions.iter().take(cfg.max_simultaneous.max(1)) {
+    for cap in captions {
+        if prepared.len() >= cfg.max_simultaneous.max(1) {
+            break;
+        }
         let alpha = (cap.alpha * global_opacity).clamp(0.0, 1.0);
         if alpha <= 0.01 {
             continue;
@@ -515,6 +514,80 @@ mod tests {
         };
         assert!(!r1.intersects(&reticle, 0.0));
         assert!(!r2.intersects(&reticle, 0.0));
+    }
+
+    #[test]
+    fn clustered_speakers_use_free_space_below_the_top_edge_and_reticle() {
+        for anchor_y in [60.0, 540.0, 840.0] {
+            let inputs: Vec<_> = (1..=4)
+                .map(|entity_id| OverheadBoxInput {
+                    entity_id,
+                    anchor_x: 960.0,
+                    anchor_y,
+                    width: 310.0,
+                    height: 102.5,
+                    distance_m: entity_id as f32,
+                })
+                .collect();
+            let placed = solve_overhead_layout(&inputs, 1920.0, 1080.0, 10.0);
+            assert_eq!(placed.len(), 4);
+            let reticle = ScreenRect {
+                x: 844.8,
+                y: 486.0,
+                w: 230.4,
+                h: 108.0,
+            };
+            for (i, b) in placed.iter().enumerate() {
+                assert!(b.rect.y >= 43.19 && b.rect.y + b.rect.h <= 842.41);
+                assert!(!b.rect.intersects(&reticle, 0.0), "{placed:?}");
+                for prev in &placed[..i] {
+                    assert!(!b.rect.intersects(&prev.rect, 9.99), "{placed:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crowded_column_keeps_the_nearest_caption_clear() {
+        let inputs = [2, 1].map(|entity_id| OverheadBoxInput {
+            entity_id,
+            anchor_x: 500.0,
+            anchor_y: 540.0,
+            width: 310.0,
+            height: 405.0,
+            distance_m: entity_id as f32,
+        });
+        let placed = solve_overhead_layout(&inputs, 1920.0, 1080.0, 10.0);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].entity_id, 1);
+        assert_eq!(placed[0].rect.y, 135.0);
+    }
+
+    #[test]
+    fn live_speaker_gets_the_last_slot_before_a_nearer_departing_speaker() {
+        let mut animator = OverheadAnimator::default();
+        let cfg = NpcOverheadConfig {
+            max_simultaneous: 1,
+            ..Default::default()
+        };
+        let mut cap = OverheadCaption {
+            entity_id: 1,
+            screen_x: 0.4,
+            screen_y: 0.35,
+            distance_m: 2.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Hello!".into(),
+            translated: "你好！".into(),
+        };
+        animator.step(std::slice::from_ref(&cap), &cfg, 0.2);
+        cap.entity_id = 2;
+        cap.distance_m = 6.0;
+        animator.step(&[cap], &cfg, 0.016);
+        let resolved = animator.resolved_captions();
+        assert_eq!(resolved[0].entity_id, 2);
+        assert_eq!(resolved[1].entity_id, 1);
+        assert!(resolved[1].alpha > 0.0 && resolved[1].alpha < 1.0);
     }
 
     #[test]

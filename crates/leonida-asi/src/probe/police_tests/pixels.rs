@@ -391,6 +391,35 @@ fn police_wanted_and_scanner_frames_draw_and_clear() -> Result<()> {
 }
 
 #[test]
+fn dispatch_vehicle_rows_keep_model_and_year_visible() -> Result<()> {
+    for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+        let render = offscreen_hud(w, h)?;
+        for (sample, vehicle) in [
+            (
+                "dispatch-vehicle",
+                "驾车 · 灰色 · 2000年代 · 轿车 · 冒险家猛牛",
+            ),
+            (
+                "dispatch-vehicle-en",
+                "Driving · Silver gray · 2000s · Four-door sedan · Hurricane GT 350",
+            ),
+        ] {
+            let state = PoliceHudState {
+                visible: true,
+                card_alpha: 1.0,
+                mobility_text: Some(vehicle.into()),
+                ..Default::default()
+            };
+            let ink = render(&frame(&state), &settings(), sample)?;
+            assert_eq!(ink.board_text.len(), 1, "{ink:?}");
+            assert!(ink.board_text[0] > 0 && ink.board_right < w as usize / 3);
+            assert_eq!(ink.dialogue + ink.police + ink.radio, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn retained_reports_draw_after_five_minutes_and_clear_with_the_pursuit() -> Result<()> {
     let render = offscreen_hud(1920, 1080)?;
     let mut scanner = Scanner::new();

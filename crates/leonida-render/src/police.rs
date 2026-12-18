@@ -218,6 +218,7 @@ const WIDTH: f32 = 372.0;
 const PAD: f32 = 16.0;
 const CONTENT: f32 = 42.0;
 const GAP: f32 = 8.0;
+const FIELD_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -257,6 +258,7 @@ struct Label {
     layout: IDWriteTextLayout,
     width: f32,
     height: f32,
+    lines: u32,
 }
 
 struct Fonts<'a> {
@@ -289,12 +291,36 @@ impl<'a> Fonts<'a> {
 
     fn label(&self, value: &str, format: &IDWriteTextFormat, width: f32) -> Result<Label> {
         let layout = self.text.create_layout(value, format, width, f32::MAX)?;
-        let (width, height) = TextEngine::measure_layout(&layout);
+        let mut metrics = Default::default();
+        unsafe {
+            layout.GetMetrics(&mut metrics)?;
+        }
         Ok(Label {
             layout,
-            width,
-            height,
+            width: metrics.widthIncludingTrailingWhitespace.max(metrics.width),
+            height: metrics.height,
+            lines: metrics.lineCount,
         })
+    }
+
+    fn report(&self, value: &str, width: f32) -> Result<Label> {
+        let natural = self.label(value, &self.body, width)?;
+        // Replacing a separator can also pull a trailing third line back onto the second.
+        if !matches!(natural.lines, 2 | 3) || value.contains(['\r', '\n']) {
+            return Ok(natural);
+        }
+        let mut best = natural;
+        for (split, separator) in value.match_indices(FIELD_SEPARATOR) {
+            let pair = format!("{}\n{}", &value[..split], &value[split + separator.len()..]);
+            let candidate = self.label(&pair, &self.body, width)?;
+            if candidate.lines == 2
+                && candidate.height <= best.height
+                && (best.lines > 2 || candidate.width <= best.width)
+            {
+                best = candidate;
+            }
+        }
+        Ok(best)
     }
 }
 
@@ -343,7 +369,7 @@ impl Panel {
             .map(|(s, rgb)| fonts.label(s, &fonts.meta, width * 0.45).map(|l| (l, rgb)))
             .transpose()?;
         let free = width - meta.as_ref().map_or(0.0, |(l, _)| l.width + 12.0);
-        let label = fonts.label(value, &fonts.body, free)?;
+        let label = fonts.report(value, free)?;
         let h = label
             .height
             .max(meta.as_ref().map_or(0.0, |(l, _)| l.height))
@@ -425,7 +451,7 @@ fn join_fields<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> String 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(FIELD_SEPARATOR)
 }
 
 fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> Result<Panel> {
@@ -743,6 +769,74 @@ fn clothing_items(clothing: &ClothingSnapshot) -> impl Iterator<Item = (&str, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_rows_break_between_fields_without_adding_lines() -> Result<()> {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+        let text = TextEngine::new(None, None, None)?;
+        let fonts = Fonts::new(&text)?;
+        let line_lengths = |layout: IDWriteTextLayout| -> Result<Vec<(u32, u32)>> {
+            let mut metrics = Default::default();
+            unsafe {
+                layout.GetMetrics(&mut metrics)?;
+            }
+            let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+            let mut count = 0;
+            unsafe {
+                layout.GetLineMetrics(Some(&mut lines), &mut count)?;
+            }
+            Ok(lines
+                .iter()
+                .map(|line| (line.length, line.newlineLength))
+                .collect())
+        };
+        for (left, right) in [
+            ("驾车 · 灰色 · 2000年代", "轿车 · 冒险家猛牛"),
+            (
+                "Driving · Silver gray · 2000s",
+                "Four-door sedan · Hurricane GT 350",
+            ),
+            ("Northbound · Route 101", "Unit 2026 · Plate 123456"),
+        ] {
+            let value = format!("{left} · {right}");
+            let measured = |s| fonts.label(s, &fonts.body, 1000.).map(|l| l.width);
+            let width = measured(left)?.max(measured(right)?) + 1.;
+            let mut row = Panel::new(BASE, 1., width + PAD + CONTENT);
+            row.row(&fonts, Icon::Motion, &value, None)?;
+            let Element::Text(layout, _) = row.items.pop().unwrap().element else {
+                panic!()
+            };
+            assert_eq!(
+                line_lengths(layout)?,
+                vec![
+                    (left.encode_utf16().count() as u32 + 1, 1),
+                    (right.encode_utf16().count() as u32, 0)
+                ],
+                "{value}"
+            );
+        }
+        for (text, width) in [
+            ("Gray · 2000s · GT 350", 315.),
+            (
+                "Airport Highway northbound near exit 101 on route 2026",
+                171.,
+            ),
+            ("第一行\n第二行 · 第三段", 160.),
+            (
+                "Northbound near exit 101 · Silver gray · Four-door sedan · Hurricane GT 350",
+                88.,
+            ),
+        ] {
+            let automatic = fonts.label(text, &fonts.body, width)?;
+            let report = fonts.report(text, width)?;
+            assert_eq!(
+                line_lengths(automatic.layout)?,
+                line_lengths(report.layout)?,
+                "{text}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_dispatch_facts_surface_without_a_wanted_mirror() {

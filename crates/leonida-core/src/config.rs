@@ -183,6 +183,7 @@ impl Default for NpcOverheadConfig {
 pub struct PoliceLayoutConfig {
     pub display: ChannelDisplayMode,
     pub show_caption: bool,
+    pub show_ambient_captions: bool,
     pub caption_bottom_margin_px: f32,
     pub show_status_card: bool,
     pub show_major_event_banner: bool,
@@ -199,6 +200,7 @@ impl Default for PoliceLayoutConfig {
         Self {
             display: ChannelDisplayMode::TargetOnly,
             show_caption: true,
+            show_ambient_captions: false,
             caption_bottom_margin_px: 12.0,
             show_status_card: true,
             show_major_event_banner: true,
@@ -552,6 +554,7 @@ mod tests {
         assert_eq!(cfg.police.anchor, OverlayAnchor::BelowWanted);
         assert!(!cfg.police.show_status_card);
         assert!(cfg.police.show_caption);
+        assert!(!cfg.police.show_ambient_captions);
         assert!(cfg.police.keep_intel_until_clear);
         assert_eq!(cfg.police.caption_bottom_margin_px, 12.0);
     }

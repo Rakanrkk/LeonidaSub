@@ -4,7 +4,9 @@ English · [简体中文](police.md)
 
 [Installation](../README.md#installation) · [Playback and rendering](design.md) · [Sources for the subtitles and dispatch board](../NOTICE.md#english)
 
-Police captions follow audio playback. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden. A new call can still have a caption at zero stars.
+By default, police captions follow calls that start while you have a wanted level. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden.
+
+The game can play scanner calls in the background. LeonidaSub can track the recording's progress but cannot tell whether it reaches your speakers or headphones. If you hear police radio at zero stars, set `show_ambient_captions = true` under `[police]` in `LeonidaSub.toml`. This also captions background calls you cannot hear.
 
 ## In-game checks
 
@@ -27,7 +29,7 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 - `keep_intel_until_clear` defaults to `true` in `[police]`, including for older configurations. Locations, vehicles, people, risks and the latest report from each unit stay until a correction, a withdrawal or the end of the pursuit.
 - By default, a clock replaces the colored indicator 30 seconds after a sighting. New clothing or vehicle details cannot light up an older sighting again. A unit report switches to a clock after 20 seconds. Event banners have their own 6.5-second timer (`major_event_duration_sec`).
 - Set `keep_intel_until_clear = false` to remove individual facts after 45 seconds (`fact_expire_sec`), close the board after 30 seconds without new reports (`status_idle_timeout_sec`) and remove unit reports after 20 seconds (`deployment_duration_sec`). When reports are retained, the shorter of the first two timers controls the sighting highlight. The third controls unit highlights.
-- When the wanted level clears, the plugin discards the current pursuit and suppresses speech left over from it. New calls can still display captions.
+- The board clears as soon as you lose your wanted level. A call already in progress can finish if the game still reports playback time. Filtered background calls stay hidden when a pursuit starts.
 - `show_caption`, `show_status_card` and `show_major_event_banner` control captions, the board and event banners separately. Set `display = "off"` to disable the entire police channel.
 
 ## Matching a recording

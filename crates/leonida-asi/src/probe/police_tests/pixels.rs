@@ -315,6 +315,10 @@ fn police_wanted_and_scanner_frames_draw_and_clear() -> Result<()> {
         0
     );
     put(&mut scanner.player, 0x1c8, 2_169_256u32.to_le_bytes());
+    let ambient = frame(scanner.tick(0, Some(&db), 0.08));
+    assert_eq!(render(&ambient, &cfg, "")?.nontransparent, 0);
+    scanner.cfg.police.show_ambient_captions = true;
+    put(&mut scanner.player, 0x1c8, 2_169_257u32.to_le_bytes());
     let snap = frame(scanner.tick(0, Some(&db), 0.08));
     let standalone = render(&snap, &cfg, "")?;
     assert!(standalone.police > 0 && standalone.board_text.is_empty() && standalone.radio == 0);

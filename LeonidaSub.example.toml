@@ -66,6 +66,8 @@ head_z_offset_m = 0.34
 display = "target_only"
 # Police captions sit below the game's dialogue.
 show_caption = true
+# Include zero-star scanner calls even when the player cannot hear them.
+show_ambient_captions = false
 caption_bottom_margin_px = 12.0  # Rendered range 7–32
 # The panel appears only for extra dispatch information. The game shows wanted stars.
 show_status_card = true

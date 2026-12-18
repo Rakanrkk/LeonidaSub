@@ -153,8 +153,42 @@ impl Rig {
 }
 
 #[test]
-fn queued_during_a_pursuit_starts_only_when_audible_even_after_clear() {
+fn ambient_dispatch_cannot_enter_a_new_pursuit() {
     let mut r = Rig::new();
+    for (stars, elapsed) in [(0, 0), (0, 54), (0, 310), (1, 530)] {
+        let state = r.tick(stars, elapsed, 0.08);
+        assert!(!state.visible && !state.caption_visible);
+        assert!(state.caption_source.is_empty() && !state.has_dispatch_facts());
+    }
+}
+
+#[test]
+fn clearing_stars_keeps_the_playing_call_but_immediately_drops_the_board() {
+    let mut r = Rig::new();
+    let active = r.tick(2, 100, 0.08);
+    assert!(active.caption_visible && active.has_dispatch_facts());
+    for elapsed in [180, 410] {
+        let tail = r.tick(0, elapsed, 0.08);
+        assert_eq!(tail.caption_source, "First");
+        assert!(tail.caption_visible && !tail.has_dispatch_facts());
+        assert_eq!(tail.card_alpha, 0.0);
+    }
+    assert!(!r.tick(0, DURATION, 0.08).visible);
+}
+
+#[test]
+fn speech_queued_at_zero_stars_can_start_during_a_pursuit() {
+    let mut r = Rig::new();
+    assert!(!r.tick(0, 0, 0.08).visible);
+    let state = r.tick(1, 54, 0.08);
+    assert_eq!(state.caption_source, "First");
+    assert_eq!(state.location_text.as_deref(), Some("Pier"));
+}
+
+#[test]
+fn opted_in_ambient_call_waits_for_playback_after_clear() {
+    let mut r = Rig::new();
+    r.cfg.police.show_ambient_captions = true;
     for elapsed in [0, u32::MAX, 0] {
         let snap = r.tick(2, elapsed, 2.5);
         assert!(!snap.visible && snap.location_text.is_none());
@@ -192,6 +226,7 @@ fn joining_and_seeking_use_sound_time_including_gaps_and_short_cues() {
     assert_eq!(r.tick(2, 1300, 0.02).caption_source, "Three");
     assert!(!r.tick(2, 1800, 0.02).caption_visible);
     let mut short = Rig::new();
+    short.cfg.police.show_ambient_captions = true;
     put(&mut short.sounds, 0x118, 45u32.to_le_bytes());
     assert!(short.tick(0, 1, 0.08).caption_visible);
     assert!(!short.tick(0, 45, 0.01).caption_visible);
@@ -227,10 +262,11 @@ fn an_audible_second_source_wins_over_a_queued_or_finished_first() {
 #[test]
 fn valid_secondary_handle_reuse_is_a_new_call_even_when_the_primary_is_unchanged() {
     let mut r = Rig::new();
+    r.cfg.police.show_ambient_captions = true;
     put(&mut r.players, 0x1c8, 0u64.to_le_bytes());
     put(&mut r.players, 8, GENERATION.to_le_bytes());
     assert!(r.tick(2, 820, 0.08).caption_visible);
-    assert!(!r.tick(0, 960, 0.08).visible);
+    assert!(r.tick(0, 960, 0.08).caption_visible);
     put(&mut r.players, 8, (GENERATION + 1).to_le_bytes());
     put(&mut r.bucket, 0x6208, (GENERATION + 1).to_le_bytes());
     assert!(r.tick(0, 50, 0.08).caption_visible);
@@ -246,7 +282,8 @@ fn invalid_wanted_read_is_not_a_clear_or_a_new_pursuit() {
         assert_eq!(snap.location_text.as_deref(), Some("Pier"));
         assert!(snap.caption_visible);
     }
-    assert!(!r.tick(0, 240, 0.08).visible);
+    let cleared = r.tick(0, 240, 0.08);
+    assert!(cleared.caption_visible && !cleared.has_dispatch_facts());
 }
 
 #[test]
@@ -266,6 +303,7 @@ fn a_recycled_active_slot_drops_the_old_caption_before_the_new_call_starts() {
 #[test]
 fn cue_end_bounds_a_clock_without_sound_or_track_duration() {
     let mut r = Rig::new();
+    r.cfg.police.show_ambient_captions = true;
     put(&mut r.sounds, 0x118, u32::MAX.to_le_bytes());
     r.db.police.tracks[0].duration_sec = 0.0;
     assert_eq!(r.tick(0, 140, 0.08).caption_source, "First");
@@ -413,7 +451,7 @@ fn a_conflicting_or_missing_request_cannot_steal_a_live_sound_or_replay_a_report
             let mut r = Rig::new();
             assert_eq!(r.tick(2, 100, 0.08).location_text.as_deref(), Some("Pier"));
             if cleared {
-                assert!(!r.tick(0, 130, 0.08).visible);
+                assert!(r.tick(0, 130, 0.08).caption_visible);
             } else {
                 r.engine
                     .police_fsm

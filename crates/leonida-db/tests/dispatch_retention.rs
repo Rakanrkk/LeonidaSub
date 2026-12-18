@@ -84,9 +84,23 @@ fn quiet_pursuit_keeps_facts_after_the_last_unit_stops_pulsing() {
     assert!(fsm.snapshot().card_alpha > 0.0);
     fsm.set_wanted_level(0);
     fsm.apply_annotation(r#"{"location":"Elsewhere"}"#, Some("B"), None, 2.0);
-    assert!(fsm.snapshot().caption_visible && !fsm.snapshot().has_dispatch_facts());
+    assert!(!fsm.snapshot().visible && !fsm.snapshot().has_dispatch_facts());
     fsm.set_wanted_level(1);
     assert!(!fsm.snapshot().has_dispatch_facts());
+}
+
+#[test]
+fn ambient_captions_are_opt_in_and_disabling_them_clears_the_current_line() {
+    let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
+        show_ambient_captions: true,
+        ..Default::default()
+    });
+    fsm.apply_annotation(r#"{"location":"Elsewhere"}"#, Some("B"), None, 2.0);
+    assert!(fsm.snapshot().caption_visible && !fsm.snapshot().has_dispatch_facts());
+    fsm.set_config(PoliceLayoutConfig::default());
+    assert!(!fsm.snapshot().visible);
+    fsm.set_wanted_level(1);
+    assert!(fsm.snapshot().caption_source.is_empty());
 }
 
 #[test]

@@ -13,7 +13,14 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_SUCCESS},
         Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_REPARSE_POINT},
-        System::{Diagnostics::ToolHelp::*, Registry::*},
+        System::{
+            Diagnostics::ToolHelp::*,
+            Registry::*,
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
     },
 };
 
@@ -348,11 +355,29 @@ fn wide_path(buf: &[u16]) -> PathBuf {
     ))
 }
 
+fn process_image(pid: u32) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+    }
+    Some(wide_path(&buf[..len as usize]))
+}
+
 pub fn running(target: &Installation) -> bool {
     let game = target.game.as_ref().map(|dir| dir.join(GAME));
     let hook = target.mods.join(HOOK);
     let same = |a: &Path, b: &Path| {
-        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+        a == b
+            || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
     };
     unsafe {
         let Ok(processes) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -366,7 +391,16 @@ pub fn running(target: &Installation) -> bool {
         let mut found = false;
         while !found && next.is_ok() {
             let name = wide_path(&proc.szExeFile);
-            if name.as_os_str().eq_ignore_ascii_case(GAME)
+            let is_game = name.as_os_str().eq_ignore_ascii_case(GAME);
+            if is_game
+                && game.as_ref().is_some_and(|exe| {
+                    process_image(proc.th32ProcessID).is_none_or(|path| same(&path, exe))
+                })
+            {
+                found = true;
+                break;
+            }
+            if is_game
                 || LAYERS
                     .iter()
                     .any(|exe| name.as_os_str().eq_ignore_ascii_case(exe))
@@ -401,6 +435,13 @@ pub fn running(target: &Installation) -> bool {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn identifies_current_executable_without_a_module_snapshot() -> Result<()> {
+        let path = process_image(std::process::id()).context("No process image")?;
+        assert_eq!(path.canonicalize()?, env::current_exe()?.canonicalize()?);
+        Ok(())
+    }
 
     #[test]
     fn rejects_missing_damaged_and_unrelated_dlls() -> Result<()> {

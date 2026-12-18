@@ -162,23 +162,29 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
     print(f"First install: {elapsed:.2f} s, database: {size:,} bytes", flush=True)
     require(config.exists(), "missing configuration")
     stub = temp / "fixture.rs"
+    busy_marker = game / "running"
+    busy_marker.touch()
     stub.write_text(
-        'fn main() { println!("ready"); std::io::stdin().read_line(&mut String::new()).unwrap(); }',
+        'fn main() { println!("ready"); while std::path::Path::new("running").exists() {'
+        "std::thread::sleep(std::time::Duration::from_millis(25)); } }",
         encoding="ascii",
     )
     subprocess.run(["rustc", stub, "-o", game_exe], cwd=temp, check=True)
     with subprocess.Popen(
         [game_exe],
         cwd=game,
-        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW,
     ) as process:
-        require(
-            process.stdout.readline().strip() == b"ready", "failed to start fixture"
-        )
-        busy = run("--dir", mods, ok=False)
-        require("游戏" in busy["error"], busy)
+        try:
+            require(
+                process.stdout.readline().strip() == b"ready", "failed to start fixture"
+            )
+            busy = run("--dir", mods, ok=False)
+            require(process.poll() is None, "game fixture exited during the check")
+            require("游戏" in busy["error"], busy)
+        finally:
+            busy_marker.unlink(missing_ok=True)
     custom = config.read_bytes() + b"\r\n# Keep this setting\r\n"
     config.write_bytes(custom)
     plugin = mods / "LeonidaSub.asi"

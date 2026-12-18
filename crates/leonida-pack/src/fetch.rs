@@ -100,7 +100,7 @@ pub fn cmd_fetch(
     println!("[verify]");
     let db = SubtitleDatabase::open(dst_dir, "zh-Hans")?;
     verify_channels(&db.stats, include_police)?;
-    download::clear_cache(&targets);
+    download::finish(&manifest, include_police);
     println!(
         "Verified in {} ms: music={} ({} cues) | radio={} ({} cues) | npc={} ({} cues) | police={} ({})",
         db.stats.load_ms,

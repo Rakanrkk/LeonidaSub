@@ -73,7 +73,7 @@ pub fn preflight(target: &Installation) -> Result<()> {
     Ok(())
 }
 
-fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<()> {
+fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>> {
     let exe = std::env::current_exe()?;
     let mut child = Command::new(stage.join("leonidasub-pack.exe"))
         .current_dir(stage)
@@ -83,17 +83,25 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<()> {
             "LEONIDASUB_ARCHIVES",
             exe.parent().context("安装程序目录无效")?,
         )
-        .env("LEONIDASUB_PROGRESS", "1")
+        .env("LEONIDASUB_SETUP", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .context("无法启动字幕下载工具")?;
     let reader = BufReader::new(child.stdout.take().unwrap());
+    let mut hashes = Vec::new();
     let result = std::thread::scope(|scope| -> Result<_> {
         let wait = scope.spawn(move || child.wait_with_output());
         for line in reader.lines() {
-            progress(&line?);
+            let line = line?;
+            if let Some(hash) = line.strip_prefix("[cache] ") {
+                if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    hashes.push(hash.to_owned());
+                }
+            } else {
+                progress(&line);
+            }
         }
         Ok(wait.join().ok().context("等待下载工具时发生错误")??)
     })?;
@@ -102,7 +110,7 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<()> {
         "字幕安装失败。请检查网络和磁盘空间后重试，已校验的缓存可继续使用。也可把 LocalizationPlus 2026.12.7 原版 ZIP 放在安装程序旁。\n{}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
-    Ok(())
+    Ok(hashes)
 }
 
 struct Change {
@@ -200,12 +208,13 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
         fs::write(&path, text)?;
         leonida_core::config::LeonidaConfig::load_or_default(&path)?;
     }
+    let mut hashes = Vec::new();
     let tracks = if plan.tracks.is_some() {
         library::inspect(&plan.db, &plan.language)?
     } else {
         let db = root.join("db");
         if BUNDLE.is_empty() {
-            fetch(root, &db, progress)?;
+            hashes = fetch(root, &db, progress)?;
         } else {
             extract(BUNDLE, DATABASE, &db).context("解压字幕库失败，请检查可用磁盘空间")?;
         }
@@ -223,5 +232,17 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
     };
     ensure!(unchanged, "配置在安装期间被修改，请重新运行安装器");
     commit(mods, stage, plan, config.is_some())?;
+    if !hashes.is_empty() {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            let cache = base.join("LeonidaSub").join("downloads");
+            for hash in hashes {
+                let _ = fs::remove_file(cache.join(hash));
+            }
+            let _ = fs::remove_dir(cache);
+        }
+    }
     Ok(tracks)
 }

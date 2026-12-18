@@ -12,7 +12,7 @@ If you already have the original Music, Radio, NPC or Police ZIPs, leave them un
 
 Setup downloads missing parts over up to six concurrent HTTPS connections. Each request covers at most 4 MiB. If a connection breaks, the downloader requests the remaining bytes through the [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) and retries the release link if needed. Both routes can depend on the same GitHub file server.
 
-The progress bar counts compressed bytes. The dialog reports local reuse separately from average network speed. If setup fails, rerun it to reuse verified parts from `%LOCALAPPDATA%\LeonidaSub\downloads`. Setup checks each part against the embedded SHA-256 list, then checks each decoded ZIP entry's length and CRC-32. It removes the cached parts after the four channels pass verification. If you abandon an installation, you can delete the downloads directory.
+The progress bar counts compressed bytes. The dialog reports local reuse separately from average network speed. If setup fails, rerun it to reuse verified parts from `%LOCALAPPDATA%\LeonidaSub\downloads`. Setup checks each part against the embedded SHA-256 list, then checks each decoded ZIP entry's length and CRC-32. It removes the cached parts after installing the library, configuration and plugin successfully. If you abandon an installation, you can delete the downloads directory.
 
 The offline EXE includes original dialogue, translations and lyrics. Keep it local until the distribution rights for those materials are clear. [NOTICE.md](../NOTICE.md#english) credits the contributors and describes the conversion. The installer includes the [CC BY](https://creativecommons.org/licenses/by/4.0/legalcode.txt) and [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt) legal texts in `THIRD-PARTY-LICENSES.txt`.
 
@@ -40,6 +40,8 @@ Use the Windows MSVC and Python environment in [the release guide](releasing.md)
 python scripts/package_release.py
 python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 ```
+
+Use `--fetch-recovery` in place of `--fetch` to block the last plugin replacement, retry from the verified cache and check cleanup for both the installer and standalone pack utility.
 
 Run `cargo test --locked -p leonida-pack compare_limited_connections -- --ignored --nocapture` to compare one and six connections on a local server. Each connection has its own bandwidth limit. A shared link with a fixed total throughput will not scale the same way.
 

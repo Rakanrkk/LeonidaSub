@@ -94,12 +94,21 @@ fn cache_dir() -> Option<PathBuf> {
         .map(|path| path.join("LeonidaSub").join("downloads"))
 }
 
-pub(super) fn clear_cache(targets: &[Target<'_>]) {
+pub(super) fn finish(manifest: &Manifest, police: bool) {
     if let Some(cache) = cache_dir() {
-        for sha in targets.iter().flat_map(|t| &t.entry.sha256) {
-            let _ = fs::remove_file(cache.join(sha));
+        let hashes = manifest
+            .targets(police)
+            .flat_map(|target| &target.entry.sha256);
+        if env::var_os("LEONIDASUB_SETUP").is_some() {
+            for hash in hashes {
+                println!("[cache] {hash}");
+            }
+        } else {
+            for hash in hashes {
+                let _ = fs::remove_file(cache.join(hash));
+            }
+            let _ = fs::remove_dir(cache);
         }
-        let _ = fs::remove_dir(cache);
     }
 }
 
@@ -124,7 +133,7 @@ struct Progress {
 impl Progress {
     fn report(&mut self) {
         let rate = self.received as f64 / self.start.elapsed().as_secs_f64();
-        if env::var_os("LEONIDASUB_PROGRESS").is_some() {
+        if env::var_os("LEONIDASUB_SETUP").is_some() {
             println!(
                 "[download] {} {} {} {:.0} {}",
                 self.received, self.total, self.local, rate, self.retries

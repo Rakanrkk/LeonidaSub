@@ -1,8 +1,9 @@
-"""Usage: python scripts/test_setup.py SETUP_EXE [--release-dir DIR] [--fetch | --db COMPLETE_LIBRARY]"""
+"""Usage: python scripts/test_setup.py SETUP_EXE [--release-dir DIR] [--fetch | --fetch-recovery | --db COMPLETE_LIBRARY]"""
 
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -31,8 +32,10 @@ def state(directory):
     return files
 
 
-def exercise(exe, temp, release_dir, db=None, fetch=False):
+def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
     report = temp / "result.json"
+    env = dict(os.environ, LOCALAPPDATA=str(temp / "profile"))
+    cache = temp / "profile/LeonidaSub/downloads"
 
     def run(*args, ok=True):
         require(
@@ -44,6 +47,7 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
         result = subprocess.run(
             [exe, "--silent", *args, "--report", report],
             cwd=temp,
+            env=env,
             check=False,
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
@@ -136,6 +140,29 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
     else:
         incomplete.parent.rename(temp / "incomplete")
 
+    if recovery:
+        require(plan["action"] == "fetch", "recovery requires the online installer")
+        exe = Path(shutil.copyfile(exe, temp / "setup.exe"))
+        manifest = json.loads(
+            (package.ROOT / "crates/leonida-pack/subtitles.json").read_bytes()
+        )
+        hashes = {
+            digest: "/police/" in name
+            for archive in manifest["archives"]
+            for name, entry in archive["entries"].items()
+            for digest in entry["sha256"]
+        }
+        lock = mods / "LeonidaSub.asi"
+        lock.write_bytes(b"old plugin")
+        with lock.open("rb"):
+            run("--dir", layer, ok=False)
+        require(lock.read_bytes() == b"old plugin", "locked plugin changed")
+        require(not incomplete.parent.exists(), "failed commit retained database")
+        require(
+            {p.name for p in cache.iterdir()} == hashes.keys(),
+            "lost verified downloads before commit",
+        )
+        print("Failed commit preserved all verified downloads.", flush=True)
     print(f"Installing {plan['action'] if db is None else 'reuse'}", flush=True)
     start = time.monotonic()
     installed = run("--dir", layer, *(["--db", db] if db and not automatic else []))
@@ -159,7 +186,31 @@ def exercise(exe, temp, release_dir, db=None, fetch=False):
     size = sum(
         size for path, (size, _) in original_db.items() if (library / path).is_file()
     )
-    print(f"First install: {elapsed:.2f} s, database: {size:,} bytes", flush=True)
+    label = "Retry" if recovery else "First install"
+    print(f"{label}: {elapsed:.2f} s, database: {size:,} bytes", flush=True)
+    if recovery:
+        require(not cache.exists(), "setup retained downloads after commit")
+        cache.mkdir()
+        for digest in hashes:
+            (cache / digest).touch()
+        for args in (["--no-police"], []):
+            subprocess.run(
+                [mods / "leonidasub-pack.exe", "fetch", library, *args],
+                cwd=temp,
+                env=env,
+                check=True,
+                capture_output=True,
+                timeout=60,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            left = {digest for digest, police in hashes.items() if args and police}
+            require(
+                {p.name for p in cache.glob("*")} == left, "wrong cache cleanup scope"
+            )
+        print(
+            "Setup and standalone fetch cleared only the selected downloads.",
+            flush=True,
+        )
     require(config.exists(), "missing configuration")
     stub = temp / "fixture.rs"
     busy_marker = game / "running"
@@ -253,6 +304,11 @@ def main():
         "--fetch", action="store_true", help="Download all four channels"
     )
     source.add_argument("--db", type=Path)
+    source.add_argument(
+        "--fetch-recovery",
+        action="store_true",
+        help="Block the final replacement, retry and check cache cleanup",
+    )
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
     release_dir = args.release_dir or exe.parent
@@ -267,7 +323,8 @@ def main():
             Path(directory),
             release_dir,
             args.db.resolve(strict=True) if args.db else None,
-            args.fetch,
+            args.fetch or args.fetch_recovery,
+            args.fetch_recovery,
         )
 
 

@@ -66,7 +66,7 @@ fn status(line: &str) -> Option<(String, Option<usize>)> {
     if received > 0 {
         text.push_str(&format!("\n平均下载速度 {:.2} MiB/s", mib(rate)));
     } else if ready < total {
-        text.push_str("\n正在连接 GitHub");
+        text.push_str("\n正在检查本地文件或连接下载源");
     }
     if retries > 0 {
         text.push_str(&format!("　已重试 {retries} 次"));
@@ -252,7 +252,7 @@ fn action(plan: &Plan) -> &'static str {
     match plan.action() {
         "reuse" => "使用已有四路字幕库",
         "extract" => "离线安装四路字幕",
-        _ => "从 LocalizationPlus 下载四路字幕，约 165 MiB，需预留 3 GiB",
+        _ => "优先使用安装程序旁的 LocalizationPlus 2026.12.7 原版 ZIP，仅下载缺失部分，最多 165 MiB。请预留 3 GiB。",
     }
 }
 
@@ -354,6 +354,12 @@ mod tests {
 
     #[test]
     fn progress_counts_local_bytes_separately() {
+        let (initial, _) = status("[download] 0 4194304 0 0 0").unwrap();
+        assert!(initial.contains("检查本地文件"));
+        let (cached, position) = status("[download] 0 4194304 4194304 0 0").unwrap();
+        assert_eq!(position, Some(100));
+        assert!(!cached.contains("连接"));
+        assert!(cached.contains("已复用 4.0 MiB"));
         let (text, position) = status("[download] 1048576 4194304 2097152 524288 1").unwrap();
         assert_eq!(position, Some(75));
         assert!(text.contains("已复用 2.0 MiB"));

@@ -283,6 +283,20 @@ impl Search {
     }
 }
 
+pub fn orphan(path: &Path) -> Result<Option<Installation>> {
+    let mods = absolute(path)?;
+    if regular(&mods, true)
+        && regular(&mods.join(crate::program::RECEIPT), false)
+        && !mods.join(HOOK).exists()
+    {
+        return Ok(Some(Installation {
+            game: associated_game(&mods),
+            mods,
+        }));
+    }
+    Ok(None)
+}
+
 pub fn discover(explicit: Option<&Path>) -> Result<Vec<Installation>> {
     let mut search = Search::default();
     if let Some(path) = explicit {

@@ -69,6 +69,22 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
             require(info.get("error"), info)
         return info
 
+    def record(version, names):
+        receipt.write_text(
+            json.dumps(
+                {
+                    "product": "LeonidaSub",
+                    "schema": 1,
+                    "version": version,
+                    "sha256": {
+                        name: hashlib.sha256((mods / name).read_bytes()).hexdigest()
+                        for name in names
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
     game = temp / "游戏 GTA VI"
     game.mkdir()
     game_exe = game / "game_scarlett_master.exe"
@@ -77,6 +93,7 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
     mods = layer / "mods"
     mods.mkdir(parents=True)
     (layer / "game-dir.txt").write_text(str(game), encoding="utf-8")
+    receipt = mods / "LeonidaSub.install.json"
     hook = mods / "ViceHook.dll"
     run("--dir", mods, ok=False)
     hook.write_bytes(b"MZ")
@@ -154,6 +171,7 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
         }
         lock = mods / "LeonidaSub.asi"
         lock.write_bytes(b"old plugin")
+        record("0.1.5", [lock.name])
         with lock.open("rb"):
             run("--dir", layer, ok=False)
         require(lock.read_bytes() == b"old plugin", "locked plugin changed")
@@ -236,11 +254,24 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
             require("游戏" in busy["error"], busy)
         finally:
             busy_marker.unlink(missing_ok=True)
+    digest = hashlib.sha256((mods / "LeonidaSub.asi").read_bytes()).hexdigest()
+    require(installed["plugin_sha256"] == digest, "wrong plugin checksum")
+    manifest = json.loads(receipt.read_bytes())
+    require(manifest["version"] == installed["version"], manifest)
+    require(set(manifest["sha256"]) == set(package.members("program")), manifest)
+    for name, expected in manifest["sha256"].items():
+        require(
+            hashlib.sha256((mods / name).read_bytes()).hexdigest() == expected, name
+        )
     custom = config.read_bytes() + b"\r\n# Keep this setting\r\n"
     config.write_bytes(custom)
     plugin = mods / "LeonidaSub.asi"
     plugin.write_bytes(b"outdated")
     (mods / "leonidasub-pack.exe").write_bytes(b"old tool")
+    unknown = run("--dir", mods, ok=False)
+    require("LeonidaSub.asi" in unknown["error"], unknown)
+    require(plugin.read_bytes() == b"outdated", "custom plugin overwritten")
+    record("0.1.5", package.members("program"))
     with plugin.open("rb"):
         run("--dir", mods, ok=False)
     require(plugin.read_bytes() == b"outdated", "lost original plugin")
@@ -289,6 +320,82 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
         )
         require(state(moved) == original_db, "changed shared GameSub library")
         print("Reused a separate GameSub library.", flush=True)
+        library = moved
+        custom = config.read_bytes()
+
+    plugin.write_bytes(b"local development build")
+    plan = run("--dir", mods, "--repair", "--check")
+    require(plan["custom"] == [plugin.name], plan)
+    run("--dir", mods, "--repair", ok=False)
+    require(
+        plugin.read_bytes() == b"local development build",
+        "repair overwrote unapproved edits",
+    )
+    fixed = run("--dir", mods, "--repair", "--save-changes")
+    saved = Path(fixed["saved"]) / plugin.name
+    require(saved.read_bytes() == b"local development build", "lost custom plugin")
+    require(
+        hashlib.sha256(plugin.read_bytes()).hexdigest()
+        == fixed["package_plugin_sha256"]
+        == digest,
+        fixed,
+    )
+    config.write_bytes(b"[broken")
+    helper = mods / "install-subtitles.bat"
+    helper.unlink()
+    run("--dir", mods, "--repair")
+    require(
+        helper.is_file() and config.read_bytes() == b"[broken",
+        "repair depended on config",
+    )
+    config.write_bytes(custom)
+    require(state(library) == original_db, "repair touched library")
+    record("999.0.0", package.members("program"))
+    run("--dir", mods, "--repair", ok=False)
+    run("--dir", mods, ok=False)
+    record(installed["version"], package.members("program"))
+    unknown = mods / "LeonidaSub/other.dll"
+    unknown.write_bytes(b"other")
+    record(installed["version"], [unknown.relative_to(mods).as_posix()])
+    run("--dir", mods, "--uninstall", ok=False)
+    require(unknown.read_bytes() == b"other", "receipt expanded the allowlist")
+    record(installed["version"], package.members("program"))
+    helper.write_bytes(b"custom helper")
+    preview = run("--dir", mods, "--uninstall", "--check")
+    require(
+        preview["custom"] == [helper.name] and plugin.name in preview["files"], preview
+    )
+    with receipt.open("rb"):
+        run("--dir", mods, "--uninstall", ok=False)
+    require(
+        plugin.is_file() and receipt.is_file(), "failed uninstall did not roll back"
+    )
+    require(state(library) == original_db, "failed uninstall touched database")
+    hook.rename(mods / "ViceHook.disabled")
+    removed = run("--dir", mods, "--uninstall")
+    require(removed["files"] == preview["files"], removed)
+    require(all(not (mods / name).exists() for name in removed["files"]), removed)
+    require(helper.read_bytes() == b"custom helper", "removed custom helper")
+    require(
+        (mods / "ViceHook.disabled").read_bytes() == original, "uninstall removed hook"
+    )
+    require(
+        config.read_bytes() == custom and state(library) == original_db,
+        "lost personal data",
+    )
+    require(
+        (mods / "other.asi").read_bytes() == b"untouched"
+        and unknown.read_bytes() == b"other",
+        "lost unrelated files",
+    )
+    require(
+        saved.read_bytes() == b"local development build", "lost saved custom plugin"
+    )
+    require(not list(mods.glob(".LeonidaSub-*")), "temporary setup files remain")
+    print(
+        "Offline repair, custom files, downgrade protection and uninstall rollback passed.",
+        flush=True,
+    )
 
 
 def main():

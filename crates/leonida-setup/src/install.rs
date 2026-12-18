@@ -1,27 +1,23 @@
 use crate::{
     discovery::{self, Installation},
     library::{self, Plan, BUNDLE, CONFIG},
+    program::{self, exists as path_exists, Snapshot, FILES, RECEIPT},
 };
 use anyhow::{bail, ensure, Context, Result};
 use lzma_rust2::XzReader;
+use serde_json::{json, Value};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, BufRead, BufReader, Cursor, Read},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        process::CommandExt,
-    },
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
-use windows::Win32::{
-    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_DELETE_ON_CLOSE},
-    System::Threading::CREATE_NO_WINDOW,
-};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const PROGRAM: &[u8] = include_bytes!(env!("LEONIDA_PROGRAM"));
-const FILES: &str = include_str!("../program.txt");
+
 pub const DATABASE: &str = include_str!("../library.txt");
 
 fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
@@ -43,31 +39,11 @@ fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn path_exists(path: &Path, directory: bool) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-        Ok(meta) => {
-            ensure!(
-                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-                    && if directory {
-                        meta.is_dir()
-                    } else {
-                        meta.is_file()
-                    },
-                "路径冲突或存在目录链接：{}",
-                path.display()
-            );
-            Ok(true)
-        }
-    }
-}
-
 pub fn preflight(target: &Installation) -> Result<()> {
     let mods = &target.mods;
     discovery::validate(mods)?;
     path_exists(&mods.join("LeonidaSub"), true)?;
-    for name in FILES.lines().chain([CONFIG]) {
+    for name in FILES.lines().chain([CONFIG, RECEIPT]) {
         path_exists(&mods.join(name), false)?;
     }
     Ok(())
@@ -119,13 +95,78 @@ struct Change {
     from: PathBuf,
 }
 
-fn commit(mods: &Path, stage: tempfile::TempDir, plan: &Plan, config: bool) -> Result<()> {
+struct Program {
+    before: Snapshot,
+    updated: Vec<String>,
+    custom: Vec<String>,
+    hashes: program::Files,
+}
+
+impl Program {
+    fn prepare(mods: &Path, root: &Path) -> Result<Self> {
+        let before = Snapshot::read(mods)?;
+        extract(PROGRAM, FILES, root).context("解压插件失败，请重新下载完整安装程序")?;
+        let hashes = Snapshot::read(root)?.files;
+        let mut updated = Vec::new();
+        let mut custom = Vec::new();
+        for (name, hash) in &hashes {
+            if before.files.get(name) != Some(hash) {
+                if before.changed(name, Some(hash)) {
+                    custom.push(name.clone());
+                }
+                updated.push(name.clone());
+            }
+        }
+        fs::write(
+            root.join(RECEIPT),
+            program::receipt(crate::VERSION, &hashes)?,
+        )?;
+        Ok(Self {
+            before,
+            updated,
+            custom,
+            hashes,
+        })
+    }
+
+    fn permit(&self, save: bool) -> Result<()> {
+        if let Some(version) = &self.before.version {
+            ensure!(
+                program::parse_semver(version)
+                    .context("无效的已安装版本，请检查 LeonidaSub.install.json")?
+                    <= program::parse_semver(crate::VERSION).context("安装程序版本无效")?,
+                "已安装 {version}。请下载同版本或更高版本的安装程序。"
+            );
+        }
+        ensure!(
+            self.custom.is_empty() || save,
+            "这些程序文件存在本地改动，已保留：{}。请将其移出插件目录，或选择“保留改动并修复”（--repair --save-changes）后重试。",
+            self.custom.join("、")
+        );
+        Ok(())
+    }
+}
+
+pub fn detected(mods: &Path) -> bool {
+    mods.join(RECEIPT).is_file()
+        || mods.join("LeonidaSub.asi").is_file()
+        || mods.join("leonidasub-pack.exe").is_file()
+}
+
+fn commit(
+    mods: &Path,
+    stage: tempfile::TempDir,
+    install: Option<(&Plan, bool)>,
+    program: &Program,
+) -> Result<Option<PathBuf>> {
     let owned = mods.join("LeonidaSub");
     let created = !path_exists(&owned, true)?;
     if created {
         fs::create_dir(&owned)?;
     }
     let mut changes: Vec<Change> = Vec::new();
+    let mut recovered = None;
+    let mut backup = None;
     let mut replace = |from: PathBuf, to: PathBuf, file: bool| -> Result<()> {
         let previous = if !file {
             ensure!(!to.try_exists()?, "目标字幕库已存在");
@@ -144,19 +185,43 @@ fn commit(mods: &Path, stage: tempfile::TempDir, plan: &Plan, config: bool) -> R
             .with_context(|| format!("无法安装 {}", change.to.display()))
     };
     let result = (|| -> Result<()> {
-        if plan.tracks.is_none() {
-            replace(stage.path().join("db"), plan.db.clone(), false)?;
-        }
-        if config {
-            if plan.original.is_some() {
-                let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-                let backup = owned.join(format!("backup-{stamp}"));
-                fs::create_dir(&backup)?;
-                fs::copy(mods.join(CONFIG), backup.join(CONFIG))?;
+        if let Some((plan, config)) = install {
+            if plan.tracks.is_none() {
+                replace(stage.path().join("db"), plan.db.clone(), false)?;
             }
-            replace(stage.path().join(CONFIG), mods.join(CONFIG), true)?;
+            if config {
+                if plan.original.is_some() {
+                    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+                    let dir = owned.join(format!("backup-{stamp}"));
+                    fs::create_dir(&dir)?;
+                    backup = Some(dir.clone());
+                    fs::copy(mods.join(CONFIG), dir.join(CONFIG))?;
+                }
+                replace(stage.path().join(CONFIG), mods.join(CONFIG), true)?;
+            }
         }
-        for name in FILES.lines().rev() {
+        if !program.custom.is_empty() {
+            let temp = stage.path().join("recovered");
+            for name in &program.custom {
+                let copy = temp.join(name);
+                fs::create_dir_all(copy.parent().unwrap())?;
+                fs::copy(mods.join(name), &copy)?;
+                ensure!(
+                    program::digest(&copy)? == program.before.files[name],
+                    "文件已改变，请重试：{name}"
+                );
+            }
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let dir = owned.join(format!("recovered-{stamp}"));
+            replace(temp, dir.clone(), false)?;
+            recovered = Some(dir);
+        }
+        for name in FILES
+            .lines()
+            .rev()
+            .filter(|n| program.updated.iter().any(|item| item == n))
+            .chain([RECEIPT])
+        {
             replace(stage.path().join(name), mods.join(name), true)?;
         }
         Ok(())
@@ -172,8 +237,14 @@ fn commit(mods: &Path, stage: tempfile::TempDir, plan: &Plan, config: bool) -> R
                 failed |= fs::rename(old, &change.to).is_err();
             }
         }
-        if created {
-            let _ = fs::remove_dir(owned);
+        if !failed {
+            if let Some(dir) = backup {
+                let _ = fs::remove_file(dir.join(CONFIG));
+                let _ = fs::remove_dir(dir);
+            }
+            if created {
+                let _ = fs::remove_dir(owned);
+            }
         }
         if failed {
             bail!(
@@ -183,25 +254,20 @@ fn commit(mods: &Path, stage: tempfile::TempDir, plan: &Plan, config: bool) -> R
         }
         return Err(error);
     }
-    Ok(())
+    Ok(recovered)
 }
 
 pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> Result<[usize; 4]> {
     let mods = &target.mods;
     preflight(target)?;
     ensure!(!discovery::running(target), "请先退出游戏再安装");
-    let _lock = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(mods.join(".LeonidaSub-install.lock"))
-        .context("插件目录不可写或已有安装程序在运行")?;
+    let _lock = program::lock(mods)?;
     let stage = tempfile::Builder::new()
         .prefix(".LeonidaSub-")
         .tempdir_in(mods)?;
     let root = stage.path();
-    extract(PROGRAM, FILES, root).context("解压插件失败")?;
+    let program = Program::prepare(mods, root)?;
+    program.permit(false)?;
     let config = plan.config(&root.join("LeonidaSub.example.toml"))?;
     if let Some(text) = &config {
         let path = root.join(CONFIG);
@@ -231,7 +297,8 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
         None => !current.try_exists()?,
     };
     ensure!(unchanged, "配置在安装期间被修改，请重新运行安装器");
-    commit(mods, stage, plan, config.is_some())?;
+    program.before.recheck(mods)?;
+    commit(mods, stage, Some((plan, config.is_some())), &program)?;
     if !hashes.is_empty() {
         if let Some(base) = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -245,4 +312,90 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
         }
     }
     Ok(tracks)
+}
+
+fn uninstall(mods: &Path, stage: tempfile::TempDir, remove: &[String]) -> Result<()> {
+    let mut done = Vec::new();
+    for name in remove {
+        let from = mods.join(name);
+        let to = stage.path().join(done.len().to_string());
+        if let Err(err) = fs::rename(&from, &to) {
+            let mut failed = false;
+            for (saved, original) in done.into_iter().rev() {
+                failed |= fs::rename(saved, original).is_err();
+            }
+            if failed {
+                bail!("卸载回滚受阻，请从 {} 恢复文件", stage.keep().display());
+            }
+            return Err(err)
+                .with_context(|| format!("请关闭游戏和更新器再重试卸载 {}", from.display()));
+        }
+        done.push((to, from));
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq, Copy, Clone)]
+pub enum Maintenance {
+    Repair,
+    Uninstall,
+}
+
+pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool) -> Result<Value> {
+    let mods = &target.mods;
+    let repair = op == Maintenance::Repair;
+    ensure!(
+        !repair || detected(mods),
+        "未找到已安装的程序，请先选择一键安装。"
+    );
+    let _lock = if check {
+        None
+    } else {
+        ensure!(!discovery::running(target), "请先退出游戏再重试");
+        Some(program::lock(mods)?)
+    };
+    let stage = if check {
+        tempfile::tempdir()?
+    } else {
+        tempfile::Builder::new()
+            .prefix(".LeonidaSub-")
+            .tempdir_in(mods)?
+    };
+    let program = Program::prepare(mods, stage.path())?;
+    let mut list = if repair {
+        program.updated.clone()
+    } else {
+        program
+            .before
+            .files
+            .keys()
+            .filter(|n| !program.custom.contains(n))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if !repair && program.before.version.is_some() {
+        list.push(RECEIPT.to_owned());
+    }
+    let mut recovered = None;
+    if !check {
+        program.before.recheck(mods)?;
+        ensure!(
+            !discovery::running(target),
+            "检测到游戏已启动，请退出后重试"
+        );
+        if repair {
+            program.permit(save)?;
+            recovered = commit(mods, stage, None, &program)?;
+        } else {
+            uninstall(mods, stage, &list)?;
+        }
+    }
+    let action = if repair { "repair" } else { "uninstall" };
+    Ok(json!({
+        "ok":true,"action":action,"version":crate::VERSION,"previous_version":program.before.version,
+        "game":target.game,"mods":mods,"check":check,"files":list,"custom":program.custom,"saved":recovered,
+        "previous_plugin_sha256":program.before.files.get("LeonidaSub.asi"),
+        "package_plugin_sha256":program.hashes["LeonidaSub.asi"],
+        "program_sha256":program::sha256_hex(PROGRAM)
+    }))
 }

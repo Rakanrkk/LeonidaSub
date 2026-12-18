@@ -157,7 +157,12 @@ pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
                 continue;
             }
         };
-        let redirect = configured.as_ref().or(implicit.as_ref()) != Some(&dir);
+        let redirect = configured
+            .as_ref()
+            .map(|p| target.mods.join(p))
+            .as_ref()
+            .or(implicit.as_ref())
+            != Some(&dir);
         return Ok(Plan {
             db: dir,
             tracks: Some(tracks),

@@ -70,12 +70,29 @@ A manual library selection overrides the configured path. Automatic selection ch
 
 Setup stages files on the destination volume. It checks the game process and configuration again before replacing files. A failed download discards the staging area. A failed replacement restores prior files in reverse order. If Windows prevents restoration, the error identifies the staging directory holding the original files.
 
+## Repair and uninstall
+
+These maintenance options require a build that includes the maintenance menu. The published v0.1.6 EXE predates them. Run Setup again and choose your active ViceHook folder. Setup follows the Windows UI language. To use a different language for one run, set `LEONIDASUB_SETUP_LANGUAGE` to `en` or `zh` in the launching process.
+
+- **Install or update** checks the subtitle library and reuses a complete copy. Use this when a channel is missing.
+- **Repair offline** restores missing or outdated program files from the EXE, even if the configuration cannot be parsed. It never downloads subtitles or changes your TOML. If you edited program files, review the list. **Save changes and repair** keeps those exact files under `LeonidaSub/recovered-*/` before restoring the packaged versions.
+- **Uninstall** removes verified program files and the installation record. Settings, subtitle databases, logs, saved edits, ViceHook and other mods stay in place. A modified ASI stays in the mods directory and can still load. Move it out of the folder if you want to disable it.
+
+Setup and the updater share a lock and record the program version and per-file SHA-256 hashes in `LeonidaSub.install.json`. The list of allowed filenames comes from [program.txt](../crates/leonida-setup/program.txt). The [historical checksums](../crates/leonida-pack/src/legacy-files.json) identify files from the official v0.1.0 through v0.1.6 Windows ZIPs, which predate installation records. Setup also recognizes exact matches to its embedded files. It will not overwrite unrecognized edits during a normal upgrade. Close the game and any other installer before making changes.
+
 ## Command line
 
 ```bash
 setup=target/dist/LeonidaSub-Setup-windows-x64.exe
 "$setup" --check --report probe.json
 "$setup" --silent --dir 'D:/Larp/mods' --db 'D:/GameSub' --report install.json
+"$setup" --gui --dir 'D:/Larp/mods'
+"$setup" --check --repair --dir 'D:/Larp/mods' --report repair-plan.json
+"$setup" --silent --repair --dir 'D:/Larp/mods' --report repaired.json
+"$setup" --check --uninstall --dir 'D:/Larp/mods' --report remove-plan.json
+"$setup" --silent --uninstall --dir 'D:/Larp/mods' --report removed.json
 ```
+
+Maintenance commands require `--dir` and do not take `--db`. Read the `custom` list before adding `--save-changes` to `--repair`. The `saved` field gives the recovery directory. Maintenance reports include the previous and packaged plugin hashes. If ViceHook was removed first, use `--uninstall` with the exact directory containing `LeonidaSub.install.json`.
 
 Use a new report filename each time. `--check` performs discovery and library checks without installing. `--silent` installs to the selected directory, or to the single detected destination when `--dir` is omitted. Omit `--db` to allow reuse, offline extraction or automatic download. A manually selected library must pass validation. Reports include the selected paths, action (`reuse`, `extract` or `fetch`) and available track counts in music, radio, pedestrian and police order. Exit status 1 indicates failure. Reports contain local paths and should stay private.

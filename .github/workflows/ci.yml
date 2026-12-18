@@ -55,7 +55,8 @@ jobs:
       - name: Exercise the updater against the packaged release
         env:
           LEONIDASUB_TEST_RELEASE_DIR: target/dist
-        run: cargo test --locked -p leonida-pack installs_packaged_release
+          LEONIDASUB_TEST_UPDATER: ${{ github.workspace }}/target/release/leonidasub-pack.exe
+        run: cargo test --locked -p leonida-pack update::tests
 
       - name: Upload verified build
         id: upload

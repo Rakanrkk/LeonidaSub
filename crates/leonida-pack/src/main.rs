@@ -72,6 +72,8 @@ fn run(args: &[String]) -> Result<()> {
         ("strip", [src, dst]) => cmd_strip(src, dst),
         ("fetch", [dst]) => fetch::cmd_fetch(dst, include_police, force, extract_npc_tracks_sqlite),
         ("update", [dst]) => update::cmd_update(dst, check_only),
+        #[cfg(windows)]
+        ("--finish-update", []) => update::finish_update(),
         ("update", []) => {
             let exe = env::current_exe()?;
             let dir = exe.parent().context("no parent directory for updater")?;

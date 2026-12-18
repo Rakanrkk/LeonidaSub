@@ -17,7 +17,7 @@ python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
 (cd target/dist && sha256sum --check --strict SHA256SUMS.txt LeonidaSub-Setup-windows-x64.exe.sha256)
 python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
-LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
+LEONIDASUB_TEST_RELEASE_DIR=target/dist LEONIDASUB_TEST_UPDATER="$(cygpath -am target/release/leonidasub-pack.exe)" cargo test --locked -p leonida-pack update::tests
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 

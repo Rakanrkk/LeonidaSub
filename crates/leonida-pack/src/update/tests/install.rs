@@ -165,7 +165,7 @@ fn failed_final_rename_rolls_back_prior_replacements() {
         (plugin.clone(), TempFileGuard(part)),
         (updater.clone(), TempFileGuard(temp.0.join("missing"))),
     ];
-    assert!(replace_staged(staged, "test").is_err());
+    assert!(replace_staged(staged, "test", None).is_err());
     assert_eq!(fs::read(plugin).unwrap(), b"old plugin");
     assert_eq!(fs::read(updater).unwrap(), b"old updater");
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
@@ -195,12 +195,17 @@ fn installs_packaged_release() {
     };
     let temp = TestDir::new("legacy");
     let root = &temp.0;
-    install_archive(root, &release_zip(Path::new(&legacy)), "v0.1.6").unwrap();
+    install_archive(root, &release_zip(Path::new(&legacy)), CURRENT_VERSION).unwrap();
     fs::remove_file(root.join(RECEIPT)).unwrap();
     let before = Snapshot::read(root).unwrap();
     assert_eq!(before.files.len(), 5);
     assert_eq!(before.files, before.legacy);
-    assert_eq!(installed_version(root).unwrap(), "0.1.6");
+    let known: std::collections::BTreeMap<String, program::Files> =
+        serde_json::from_str(include_str!("../../legacy-files.json")).unwrap();
+    let detected = installed_version(root).unwrap();
+    for (name, digest) in &before.files {
+        assert_eq!(known[&detected].get(name), Some(digest), "{name}");
+    }
 
     fs::create_dir_all(root.join("LeonidaSub/db")).unwrap();
     let keep = [
@@ -215,10 +220,7 @@ fn installs_packaged_release() {
     let after = Snapshot::read(root).unwrap();
     assert_eq!(after.version.as_deref(), Some(CURRENT_VERSION));
     assert_eq!(after.recorded, after.files);
-    assert_ne!(
-        after.files["LeonidaSub.asi"],
-        before.files["LeonidaSub.asi"]
-    );
+    assert_ne!(after.files, before.files, "use two distinct packages");
     for name in keep {
         assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
     }

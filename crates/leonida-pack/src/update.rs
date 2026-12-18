@@ -23,6 +23,7 @@ const LATEST_RELEASE_API: &str = "https://api.github.com/repos/Rakanrkk/LeonidaS
 const LATEST_RELEASE_WEB: &str = "https://github.com/Rakanrkk/LeonidaSub/releases/latest";
 const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/Rakanrkk/LeonidaSub/releases/download";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const UPDATER: &str = "leonidasub-pack.exe";
 
 struct LatestReleaseInfo {
     tag: String,
@@ -186,6 +187,14 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     Ok(())
 }
 
+fn transaction_id() -> Result<String> {
+    Ok(format!(
+        "{}_{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ))
+}
+
 fn install_archive(mods_dir: &Path, zip_bytes: &[u8], version: &str) -> Result<()> {
     let (cd_off, cd_size) = locate_central_directory(zip_bytes)?;
     let cd_start = usize::try_from(cd_off).context("ZIP central directory offset overflow")?;
@@ -209,15 +218,11 @@ fn install_archive(mods_dir: &Path, zip_bytes: &[u8], version: &str) -> Result<(
         }
     }
 
-    let id = format!(
-        "{}_{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    );
+    let id = transaction_id()?;
     let mut staged = Vec::new();
     for name in [
         "LeonidaSub.asi",
-        "leonidasub-pack.exe",
+        UPDATER,
         "install-subtitles.bat",
         "update-leonidasub.bat",
         "LeonidaSub.example.toml",
@@ -256,7 +261,7 @@ fn install_archive(mods_dir: &Path, zip_bytes: &[u8], version: &str) -> Result<(
     drop(receipt);
     staged.push((mods_dir.join(RECEIPT), guard));
     before.recheck(mods_dir)?;
-    replace_staged(staged, &id)
+    replace_staged(staged, &id, next.get(UPDATER).map(String::as_str))
         .context("Close the game and any other installers, then retry the update")
 }
 
@@ -282,8 +287,16 @@ fn extract_entry(zip: &[u8], entry: &ZipCdEntry, file: File) -> Result<()> {
     write_decoded_entry(compressed, entry, false, file)
 }
 
-fn replace_staged(staged: Vec<(PathBuf, TempFileGuard)>, id: &str) -> Result<()> {
+fn replace_staged(
+    staged: Vec<(PathBuf, TempFileGuard)>,
+    id: &str,
+    expected_updater: Option<&str>,
+) -> Result<()> {
     let mut installed = Vec::new();
+    #[cfg(not(windows))]
+    let _ = expected_updater;
+    #[cfg(windows)]
+    let mut running = None;
     let result: Result<()> = (|| {
         for (dst, part) in &staged {
             let name = dst.file_name().unwrap().to_string_lossy();
@@ -292,6 +305,15 @@ fn replace_staged(staged: Vec<(PathBuf, TempFileGuard)>, id: &str) -> Result<()>
                     continue;
                 }
                 let backup = dst.with_file_name(format!("{name}.old_{id}"));
+                if program::exists(&backup, false)? {
+                    bail!("backup already exists: {}", backup.display());
+                }
+                #[cfg(windows)]
+                if name == UPDATER
+                    && dst.canonicalize()? == std::env::current_exe()?.canonicalize()?
+                {
+                    running = Some(open_running_updater(dst)?);
+                }
                 fs::rename(dst, &backup)
                     .with_context(|| format!("failed to move {} aside", dst.display()))?;
                 Some(backup)
@@ -328,12 +350,125 @@ fn replace_staged(staged: Vec<(PathBuf, TempFileGuard)>, id: &str) -> Result<()>
         return Err(err);
     }
 
-    for (_, backup) in installed {
-        if let Some(path) = backup {
-            let _ = fs::remove_file(path);
+    for (dst, backup) in installed {
+        let Some(path) = backup else { continue };
+        #[cfg(windows)]
+        if dst.file_name().is_some_and(|n| n == UPDATER) {
+            if let Some(file) = running.take() {
+                if let Err(e) = defer_cleanup(dst, file, id, expected_updater) {
+                    eprintln!(
+                        "Update installed, but could not schedule cleanup of {}: {e:#}",
+                        path.display()
+                    );
+                }
+                continue;
+            }
+        }
+        if let Err(e) = fs::remove_file(&path) {
+            eprintln!(
+                "Updated {}, but could not remove {}: {e}",
+                dst.display(),
+                path.display()
+            );
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn open_running_updater(exe: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const DELETE: u32 = 0x10000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    File::options()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .open(exe)
+}
+
+#[cfg(windows)]
+const CLEANUP_ID: &str = "LEONIDASUB_UPDATE_ID";
+
+#[cfg(windows)]
+fn defer_cleanup(exe: &Path, previous: File, id: &str, expected: Option<&str>) -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::process::{Command, Stdio};
+
+    const FILE_SHARE_READ: u32 = 1;
+    let _pin = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(exe)?;
+    if !program::exists(exe, false)? || expected != Some(program::digest(exe)?.as_str()) {
+        bail!("installed updater does not match the verified archive");
+    }
+    let args: &[&str] = &["--finish-update"];
+    #[cfg(test)]
+    let args = tests::self_update::helper_args(args);
+    let child = Command::new(exe.canonicalize()?)
+        .args(args)
+        .env(CLEANUP_ID, id)
+        .stdin(previous)
+        .stdout(Stdio::null())
+        .spawn()?;
+    drop(child);
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn finish_update() -> Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use std::time::Instant;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            class: i32,
+            info: *const u8,
+            size: u32,
+        ) -> i32;
+    }
+
+    let id = std::env::var(CLEANUP_ID).context("missing update transaction")?;
+    if !id
+        .split_once('_')
+        .is_some_and(|(pid, stamp)| pid.parse::<u32>().is_ok() && stamp.parse::<u128>().is_ok())
+    {
+        bail!("invalid update transaction");
+    }
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let backup = exe.with_file_name(format!("{UPDATER}.old_{id}"));
+    let expected: Vec<_> = backup.as_os_str().encode_wide().collect();
+    let mut path = vec![0; expected.len() + 1];
+    // The inherited stdin refers to the original file opened before the rename.
+    let file = io::stdin().as_raw_handle();
+    let len = unsafe { GetFinalPathNameByHandleW(file, path.as_mut_ptr(), path.len() as u32, 0) };
+    if len as usize != expected.len() || path[..expected.len()] != expected {
+        bail!("unexpected update backup handle");
+    }
+
+    const FILE_DISPOSITION_INFO: i32 = 4;
+    let start = Instant::now();
+    loop {
+        // Windows releases the old executable image shortly after the updater exits.
+        if unsafe { SetFileInformationByHandle(file, FILE_DISPOSITION_INFO, &1, 1) } != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(5 | 32)) || start.elapsed() >= Duration::from_secs(5)
+        {
+            return Err(err).with_context(|| format!("could not remove {}", backup.display()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn is_up_to_date(current: &str, latest: &str) -> Result<bool> {
@@ -376,6 +511,8 @@ mod tests {
     use super::*;
 
     mod install;
+    #[cfg(windows)]
+    pub(super) mod self_update;
 
     #[test]
     fn sha256_matches_nist_vectors() {

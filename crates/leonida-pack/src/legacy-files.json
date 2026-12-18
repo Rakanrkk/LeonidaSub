@@ -1,0 +1,70 @@
+{
+  "0.1.0": {
+    "LeonidaSub.asi": "9e6df7eb10079ac26f22103426d109c80425495e59c610f4a849c55750118b35",
+    "leonidasub-pack.exe": "189bcc89ffc22fb021ee385d3e13a278a808a1e2c6ec9494cbc5fa3ac7a9a33c",
+    "install-subtitles.bat": "ad63c1b25e791a5c4e9820238b332a6b22c489aca2bd1117e7cadc4ffe0c0b83",
+    "update-leonidasub.bat": "9867180001e83ccd306770135c6ef569bd2968c827a327cdc0cca90f21bc79e8",
+    "LeonidaSub.example.toml": "450fdeceba577abde8c52abb1149b53d89b1e58416ae0870f3c9bec964f3d099",
+    "LeonidaSub/LICENSE": "f7ab0d1a5de6f823f9c1982f80f3fd9f4d82abd9e7d1963f75e03a91af4183f5",
+    "LeonidaSub/NOTICE.md": "a04fd2ecd85443958eddea6b1f74d2852f8ffce6d9642742acc0a540fcf16919"
+  },
+  "0.1.1": {
+    "LeonidaSub.asi": "eee418a779d1c524d4d8ee0931e63833b454d588b764d3d8594f8afa7b168f4a",
+    "leonidasub-pack.exe": "b2e42c9cf0298bddba1c3912757c62a0bad3d93b1cc20c795a8939f7b00b5da5",
+    "install-subtitles.bat": "ad63c1b25e791a5c4e9820238b332a6b22c489aca2bd1117e7cadc4ffe0c0b83",
+    "update-leonidasub.bat": "5a447ce1d2c6c8929810d24701731ed051c8d98c0335769a078be1af9d541916",
+    "LeonidaSub.example.toml": "450fdeceba577abde8c52abb1149b53d89b1e58416ae0870f3c9bec964f3d099",
+    "LeonidaSub/LICENSE": "f7ab0d1a5de6f823f9c1982f80f3fd9f4d82abd9e7d1963f75e03a91af4183f5",
+    "LeonidaSub/NOTICE.md": "a04fd2ecd85443958eddea6b1f74d2852f8ffce6d9642742acc0a540fcf16919"
+  },
+  "0.1.2": {
+    "LeonidaSub.asi": "e5f63224704fe8f32b412b5e684879fa6c15354520fd62fd9f4f12c63f724ccd",
+    "leonidasub-pack.exe": "174ab6a319ec265937538b8ed3b06ade273e18bdeb8e4877465c14cba5324bc6",
+    "install-subtitles.bat": "1e877ad661fced002c637d54b5c6521b97995bb632ccb5325684e64e2503e637",
+    "update-leonidasub.bat": "687b4ac1f548d8578dc769371268ff7a849a3737454be1ca658ad55f328bb193",
+    "LeonidaSub.example.toml": "ed933f300ff943379fa50e6e0c5339fe0c4d88e0fbc472aab742737297ed1301",
+    "LeonidaSub/LICENSE": "fee3e842834cce7da533583e57dd99a50127cb4caa8096dbd1f4e7ba251bb603",
+    "LeonidaSub/NOTICE.md": "4fe400b008d206136d2e94b8136626be34750f2ff1b85d49978858f25ed9451d",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt": "e0e7619ad3abb8497d730952243c987456dcb4aa1f07cd8f5316ae170546dbb4"
+  },
+  "0.1.3": {
+    "LeonidaSub.asi": "936b929bc1f6466027a74812a993f287a6ae52103b6943125192d73f29eec743",
+    "leonidasub-pack.exe": "5ae92204059b6d9da43ce5546ff85082d8237761d49cc099a5f2af74b11684ff",
+    "install-subtitles.bat": "1e877ad661fced002c637d54b5c6521b97995bb632ccb5325684e64e2503e637",
+    "update-leonidasub.bat": "687b4ac1f548d8578dc769371268ff7a849a3737454be1ca658ad55f328bb193",
+    "LeonidaSub.example.toml": "db04ea1debf49832c511dc966f10f29a9f17d2f709b4d37a0e5edd88aaffb476",
+    "LeonidaSub/LICENSE": "fee3e842834cce7da533583e57dd99a50127cb4caa8096dbd1f4e7ba251bb603",
+    "LeonidaSub/NOTICE.md": "be6f0dbac9ac653e0204178bb02bad16f3cee15e78f64137eff8225797964a6d",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt": "e0e7619ad3abb8497d730952243c987456dcb4aa1f07cd8f5316ae170546dbb4"
+  },
+  "0.1.4": {
+    "LeonidaSub.asi": "d1557e43b3fb6c5e320c8b770a73a6441f10da08077dcee7ef4e521e7f0e2926",
+    "leonidasub-pack.exe": "6f0de023f4cfe610a5dc4f42ece399b0986bcabfabfb80bd7c27005e91cf8962",
+    "install-subtitles.bat": "1e877ad661fced002c637d54b5c6521b97995bb632ccb5325684e64e2503e637",
+    "update-leonidasub.bat": "687b4ac1f548d8578dc769371268ff7a849a3737454be1ca658ad55f328bb193",
+    "LeonidaSub.example.toml": "db04ea1debf49832c511dc966f10f29a9f17d2f709b4d37a0e5edd88aaffb476",
+    "LeonidaSub/LICENSE": "fee3e842834cce7da533583e57dd99a50127cb4caa8096dbd1f4e7ba251bb603",
+    "LeonidaSub/NOTICE.md": "fafc9c8eb9cd097d6baf72e6e0ee3eed4bb9f074fc0e2a455cde2b91281d14ca",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt": "e0e7619ad3abb8497d730952243c987456dcb4aa1f07cd8f5316ae170546dbb4"
+  },
+  "0.1.5": {
+    "LeonidaSub.asi": "3c49f69d009a8fe56cdc6f70c6ce69ade6d023c98db1dd6dc52174777db883f8",
+    "leonidasub-pack.exe": "d496afd4281613b81873d60080e621e2a8f656f2550b05132793f37e3583e38f",
+    "install-subtitles.bat": "1e877ad661fced002c637d54b5c6521b97995bb632ccb5325684e64e2503e637",
+    "update-leonidasub.bat": "687b4ac1f548d8578dc769371268ff7a849a3737454be1ca658ad55f328bb193",
+    "LeonidaSub.example.toml": "db04ea1debf49832c511dc966f10f29a9f17d2f709b4d37a0e5edd88aaffb476",
+    "LeonidaSub/LICENSE": "fee3e842834cce7da533583e57dd99a50127cb4caa8096dbd1f4e7ba251bb603",
+    "LeonidaSub/NOTICE.md": "6cdc7e4980687b1f9fc8212f1cdc2c55e5f47fc8f9922f832d22d342baabd5e2",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt": "185d32c201d56e0574de15c9fac6956bf014550cb6a3383355774ab30e7f9193"
+  },
+  "0.1.6": {
+    "LeonidaSub.asi": "8122f71e5b5f0b504702d72fdb45c53740de262434e7ebc0d9bd3bc5a4d75207",
+    "leonidasub-pack.exe": "18a565b84213ebfa7e727ecc81b63216c41a262b84f05a9fa382ca343c48e4b0",
+    "install-subtitles.bat": "1e877ad661fced002c637d54b5c6521b97995bb632ccb5325684e64e2503e637",
+    "update-leonidasub.bat": "687b4ac1f548d8578dc769371268ff7a849a3737454be1ca658ad55f328bb193",
+    "LeonidaSub.example.toml": "fe6607bed30f187eaa899140dfa74503d78ebace93d15e32cba0caeeddb0c72a",
+    "LeonidaSub/LICENSE": "fee3e842834cce7da533583e57dd99a50127cb4caa8096dbd1f4e7ba251bb603",
+    "LeonidaSub/NOTICE.md": "b49484eceed55ac01b392dfb77a7d4f381c80f4236c27247080e296847b4d84f",
+    "LeonidaSub/THIRD-PARTY-LICENSES.txt": "185d32c201d56e0574de15c9fac6956bf014550cb6a3383355774ab30e7f9193"
+  }
+}

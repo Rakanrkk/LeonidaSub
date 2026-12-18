@@ -169,6 +169,7 @@ impl Progress {
 struct Client {
     agent: ureq::Agent,
     cache: Option<PathBuf>,
+    cache_warning: std::sync::Once,
     archives: Option<PathBuf>,
     progress: Mutex<Progress>,
 }
@@ -235,7 +236,9 @@ impl Part<'_> {
         self.transfer(client, &[&first, &api, &direct])?;
         if let Some(path) = &cache {
             if let Err(e) = save(path, self.output) {
-                eprintln!("Cannot save download for resume: {e}");
+                client.cache_warning.call_once(|| {
+                    eprintln!("Cannot save a verified part in the LeonidaSub download cache. Check free space and write access before retrying. {e}");
+                });
             }
         }
         Ok(())
@@ -247,7 +250,9 @@ impl Part<'_> {
             if attempt > 0 {
                 let mut progress = client.progress.lock().unwrap();
                 progress.retries += 1;
-                progress.report();
+                if progress.retries == 1 || progress.last.elapsed() >= Duration::from_millis(250) {
+                    progress.report();
+                }
                 drop(progress);
                 thread::sleep(Duration::from_millis(350 * attempt as u64));
             }
@@ -322,6 +327,7 @@ pub(super) fn fetch(manifest: &Manifest, targets: &[Target<'_>]) -> Result<Vec<V
             .user_agent(concat!("LeonidaSub-Pack/", env!("CARGO_PKG_VERSION")))
             .build(),
         cache: cache_dir(),
+        cache_warning: std::sync::Once::new(),
         archives: env::var_os("LEONIDASUB_ARCHIVES")
             .map(PathBuf::from)
             .or_else(|| env::current_exe().ok()?.parent().map(Path::to_owned)),

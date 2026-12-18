@@ -7,7 +7,11 @@
 use crate::fetch::{
     locate_central_directory, parse_central_directory, write_decoded_entry, ZipCdEntry,
 };
-use crate::{request_error, TempFileGuard};
+pub use crate::program::sha256_hex;
+use crate::{
+    program::{self, parse_semver, Snapshot, RECEIPT},
+    request_error, TempFileGuard,
+};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -95,10 +99,32 @@ fn extract_tag_from_release_url(url: &str) -> Option<String> {
     Some(tag.to_string())
 }
 
+fn installed_version(dir: &Path) -> Result<String> {
+    let snapshot = Snapshot::read(dir)?;
+    let plugin = "LeonidaSub.asi";
+    if let Some(hash) = snapshot.files.get(plugin) {
+        if snapshot.recorded.get(plugin) == Some(hash) {
+            if let Some(version) = snapshot.version {
+                return Ok(version);
+            }
+        }
+        let previous: std::collections::BTreeMap<String, program::Files> =
+            serde_json::from_str(include_str!("legacy-files.json"))?;
+        if let Some((version, _)) = previous
+            .into_iter()
+            .find(|(_, files)| files.get(plugin) == Some(hash))
+        {
+            return Ok(version);
+        }
+    }
+    Ok(CURRENT_VERSION.to_owned())
+}
+
 pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     println!("=== LeonidaSub Updater ===");
-    println!("Installed version: v{CURRENT_VERSION}");
+    println!("Updater version:   v{CURRENT_VERSION}");
     println!("Target mods dir:   {}", mods_dir.display());
+    let installed = installed_version(mods_dir)?;
 
     let agent = ureq::AgentBuilder::new()
         .https_only(true)
@@ -111,13 +137,15 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     let tag = rel.tag.as_str();
     println!("Latest release:    {tag}");
 
-    if is_up_to_date(CURRENT_VERSION, tag)? {
-        println!("Already up to date (v{CURRENT_VERSION}).");
+    if is_up_to_date(&installed, tag)? {
+        println!(
+            "No newer release than v{installed}. Use Setup to repair missing or edited files."
+        );
         return Ok(());
     }
 
     if check_only {
-        println!("Update available: v{CURRENT_VERSION} -> {tag}");
+        println!("Update available: v{installed} -> {tag}");
         println!(
             "Run `leonidasub-pack update` or double-click `update-leonidasub.bat` to install."
         );
@@ -152,13 +180,13 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     }
     println!("SHA-256 verified:  {actual_sha}");
 
-    install_archive(mods_dir, &zip_bytes)?;
+    install_archive(mods_dir, &zip_bytes, tag)?;
     println!("\nUpdated to {tag} successfully!");
-    println!("If GTA VI is currently running, press Insert in-game to hot-reload LeonidaSub.");
+    println!("Start the game to load the updated plugin. Your settings and library were kept.");
     Ok(())
 }
 
-fn install_archive(mods_dir: &Path, zip_bytes: &[u8]) -> Result<()> {
+fn install_archive(mods_dir: &Path, zip_bytes: &[u8], version: &str) -> Result<()> {
     let (cd_off, cd_size) = locate_central_directory(zip_bytes)?;
     let cd_start = usize::try_from(cd_off).context("ZIP central directory offset overflow")?;
     let cd_len = usize::try_from(cd_size).context("ZIP central directory size overflow")?;
@@ -170,6 +198,16 @@ fn install_archive(mods_dir: &Path, zip_bytes: &[u8]) -> Result<()> {
         .context("ZIP central directory out of bounds")?;
     let entries = parse_central_directory(cd_slice)?;
     fs::create_dir_all(mods_dir)?;
+    let _lock = program::lock(mods_dir)?;
+    let before = Snapshot::read(mods_dir)?;
+    let mut next = before.recorded.clone();
+    if let Some(installed) = &before.version {
+        if parse_semver(installed).context("Invalid version in LeonidaSub.install.json")?
+            > parse_semver(version).context("Invalid update version")?
+        {
+            bail!("Installed version {installed} is newer than {version}. Download the latest installer.");
+        }
+    }
 
     let id = format!(
         "{}_{}",
@@ -191,22 +229,35 @@ fn install_archive(mods_dir: &Path, zip_bytes: &[u8]) -> Result<()> {
             bail!("duplicate entry for {name}");
         }
         let dst = mods_dir.join(name);
-        if dst.try_exists()? {
-            if name == "LeonidaSub.toml" {
-                println!("  [keep]   {name} (user config preserved)");
-                continue;
-            }
-            if !fs::symlink_metadata(&dst)?.is_file() {
-                bail!("expected regular file at {}", dst.display());
-            }
+        if program::exists(&dst, false)? && name == "LeonidaSub.toml" {
+            println!("  [keep]   {name} (user config preserved)");
+            continue;
         }
         let part = mods_dir.join(format!("{name}.part_{id}"));
         let file = File::create_new(&part)?;
         let guard = TempFileGuard(part);
         extract_entry(zip_bytes, entry, file).with_context(|| format!("extracting {name}"))?;
+        if name != "LeonidaSub.toml" {
+            let hash = program::digest(&guard.0)?;
+            if before.changed(name, Some(&hash)) {
+                bail!("Local changes in {name}. Move the file out of the mods folder or run Setup --repair --save-changes before updating.");
+            }
+            next.insert(name.to_owned(), hash.clone());
+            if before.files.get(name) == Some(&hash) {
+                continue;
+            }
+        }
         staged.push((dst, guard));
     }
+    let part = mods_dir.join(format!("{RECEIPT}.part_{id}"));
+    let mut receipt = File::create_new(&part)?;
+    let guard = TempFileGuard(part);
+    std::io::Write::write_all(&mut receipt, &program::receipt(version, &next)?)?;
+    drop(receipt);
+    staged.push((mods_dir.join(RECEIPT), guard));
+    before.recheck(mods_dir)?;
     replace_staged(staged, &id)
+        .context("Close the game and any other installers, then retry the update")
 }
 
 fn extract_entry(zip: &[u8], entry: &ZipCdEntry, file: File) -> Result<()> {
@@ -285,19 +336,6 @@ fn replace_staged(staged: Vec<(PathBuf, TempFileGuard)>, id: &str) -> Result<()>
     Ok(())
 }
 
-fn parse_semver(ver: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = ver.strip_prefix(['v', 'V']).unwrap_or(ver).split('.');
-    let mut component = || {
-        let part = parts.next()?;
-        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
-            return None;
-        }
-        part.parse().ok()
-    };
-    let version = (component()?, component()?, component()?);
-    parts.next().is_none().then_some(version)
-}
-
 fn is_up_to_date(current: &str, latest: &str) -> Result<bool> {
     let installed = parse_semver(current).context("invalid installed version")?;
     let available = parse_semver(latest).context("expected a stable vMAJOR.MINOR.PATCH release")?;
@@ -331,80 +369,6 @@ fn parse_sha256_for<'a>(sums: &'a str, filename: &str) -> Option<&'a str> {
         }
     }
     expected
-}
-
-/// Compact pure-Rust FIPS 180-4 SHA-256 (zero external crate dependency).
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for block in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (hv, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *hv = hv.wrapping_add(delta);
-        }
-    }
-
-    let mut out = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{word:08x}");
-    }
-    out
 }
 
 #[cfg(test)]

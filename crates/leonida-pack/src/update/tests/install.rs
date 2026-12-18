@@ -79,7 +79,23 @@ fn check_upgrade(zip: &[u8]) {
     }
     fs::write(root.join("LeonidaSub.asi"), b"old plugin").unwrap();
     fs::write(root.join("leonidasub-pack.exe"), b"old updater").unwrap();
-    install_archive(root, zip).unwrap();
+    assert!(install_archive(root, zip, "v0.1.6").is_err());
+    assert_eq!(
+        fs::read(root.join("LeonidaSub.asi")).unwrap(),
+        b"old plugin"
+    );
+    let old = Snapshot::read(root).unwrap();
+    fs::write(
+        root.join(RECEIPT),
+        program::receipt("0.1.5", &old.files).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(installed_version(root).unwrap(), "0.1.5");
+    install_archive(root, zip, "v0.1.6").unwrap();
+    let installed = Snapshot::read(root).unwrap();
+    assert_eq!(installed.recorded, installed.files);
+    assert_eq!(installed.version.as_deref(), Some("0.1.6"));
+    assert!(install_archive(root, zip, "0.1.5").is_err());
     for name in preserved {
         assert_eq!(fs::read(root.join(name)).unwrap(), b"custom", "{name}");
     }
@@ -88,7 +104,7 @@ fn check_upgrade(zip: &[u8]) {
         assert!(!data.is_empty() && !data.starts_with(b"old "), "{name}");
     }
     fs::remove_file(root.join("LeonidaSub.toml")).unwrap();
-    install_archive(root, zip).unwrap();
+    install_archive(root, zip, "v0.1.6").unwrap();
     assert!(root.join("LeonidaSub.toml").is_file());
 }
 
@@ -105,7 +121,7 @@ fn rejects_incomplete_or_corrupt_archive_before_replacement() {
     let mut damaged = fixture(ASSETS);
     damaged[30 + ASSETS[0].len()] ^= 0x01;
     for zip in [fixture(&ASSETS[1..]), damaged] {
-        assert!(install_archive(&temp.0, &zip).is_err());
+        assert!(install_archive(&temp.0, &zip, "v0.1.6").is_err());
         assert_eq!(fs::read(&plugin).unwrap(), b"installed");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
     }
@@ -118,7 +134,7 @@ fn never_extracts_nested_names_or_unrelated_files() {
     fs::create_dir(&root).unwrap();
     let mut names = ASSETS.to_vec();
     names.extend(["extras/other.txt", "..\\outside.txt", "unrelated.dll"]);
-    let _ = install_archive(&root, &fixture(&names));
+    let _ = install_archive(&root, &fixture(&names), "v0.1.6");
     for path in ["other.txt", "../outside.txt", "unrelated.dll"] {
         assert!(!root.join(path).exists(), "{path}");
     }
@@ -130,7 +146,7 @@ fn blocked_update_keeps_original_plugin_and_utility() {
     let root = &temp.0;
     fs::write(root.join("LeonidaSub.asi"), b"original").unwrap();
     fs::create_dir(root.join("leonidasub-pack.exe")).unwrap();
-    assert!(install_archive(root, &fixture(ASSETS)).is_err());
+    assert!(install_archive(root, &fixture(ASSETS), "v0.1.6").is_err());
     assert_eq!(fs::read(root.join("LeonidaSub.asi")).unwrap(), b"original");
     assert!(root.join("leonidasub-pack.exe").is_dir());
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);

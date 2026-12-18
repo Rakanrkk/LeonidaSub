@@ -46,6 +46,7 @@ fn client() -> Client {
             .timeout(Duration::from_secs(2))
             .build(),
         cache: None,
+        cache_warning: std::sync::Once::new(),
         archives: None,
         progress: Mutex::new(Progress {
             total: 3,

@@ -1,5 +1,6 @@
 mod fetch;
 mod index_radio;
+mod program;
 mod update;
 
 use anyhow::{bail, Context, Result};

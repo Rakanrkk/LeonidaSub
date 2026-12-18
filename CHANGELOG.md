@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## Unreleased · 尚未发布
+
+- 多人同时开口时，优先给正在说话的人留位置，再安排淡出的字幕。双语长句按画面宽度换行。
+- 安装器可直接读取同目录的原版字幕 ZIP，并行下载缺少的部分。安装中断后重新运行，可复用校验通过的数据。
+
+- Active speakers take priority over fading captions in crowds. Long bilingual lines wrap to fit the screen.
+- Setup reads original subtitle ZIPs beside the EXE and downloads missing parts in parallel. Run it again after an interruption to reuse verified data.
+
 ## v0.1.6 (2026-12-19)
 
 **修复无通缉时出现听不到的警频字幕。** 游戏有时会推进背景警频的播放时间，即使玩家听不到通话。现在默认忽略无星时开始的通报。消星时战术板立即清空，正在播放的追捕通话可以说完。

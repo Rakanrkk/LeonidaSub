@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="README.md">English</a> · <b>简体中文</b> &nbsp;·&nbsp;
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><b>下载 Windows x64 版</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>下载 Windows x64 安装器</b></a> &nbsp;·&nbsp;
   <a href="#安装">安装说明</a>
 </p>
 
@@ -14,19 +14,36 @@
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5466a4"></a>
 </p>
 
-**LeonidaSub** 为《侠盗猎车手 VI》的汽车电台、警用电台、路人对话和歌曲加上字幕。插件按游戏实际播放进度查找本地字幕，装好字幕库后可以离线使用。
+**LeonidaSub** 让《侠盗猎车手 VI》里的路人开口时，头顶就出现中文字幕。人走过去，字幕也跟着走。街边几拨人同时聊天，也能看出是谁在说话。汽车电台、警频和歌词可以分别开关，装好字幕库后即可离线使用。
 
-LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 的基础上开发的。我们从 GSO 使用的四路字幕库和界面布局出发，将这套方案改成了游戏内插件。[项目来源与致谢](#项目来源与致谢)
+![夜店门口四人聊天，坐在台阶上的路人头顶显示“你平时都是怎么举铁的？”](docs/assets/pedestrians.jpg)
+
+**看街头对话实录** · 16 秒 · 游戏原声与中文字幕
+
+https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
+
+*使用开发版在单人游戏中录制，路人字号设为 `npc.scale_multiplier = 1.32`。画面从 4K 实录中裁切，字幕由插件实时显示。*
+
+<details>
+<summary><b>查看两组路人同时交谈的实机截图和电台布局</b></summary>
+
+![左边街角与右边露台各有一组路人在说话，字幕分别出现在说话人头顶](docs/assets/crowd.jpg)
+
+*街角两人正在聊价格，露台上的人也在说话。*
 
 ![左侧为调度情报，右侧车台字幕在上、警频字幕在下，中间留给游戏原生对白](docs/assets/dispatch.png)
 
 *两处画面均取自插件的布局预览。右图两路字幕之间的空白留给游戏原生对白。*
 
+</details>
+
+四路字幕库来自 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)，界面布局沿用了 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 的设计。[项目来源与致谢](#项目来源与致谢)
+
 | 频道 | 显示位置 |
 | --- | --- |
+| 路人对话 | 字幕跟随说话人，随距离淡出，多人同时开口时错开排列。 |
 | 汽车电台 | 主持人、新闻、广告等节目字幕居中显示在原生对白上方。 |
 | 警用电台 | 居中显示在原生对白下方，与汽车电台共用字体、描边和说话人样式。 |
-| 路人对话 | 字幕跟随说话人，随距离淡出，多人同时开口时错开排列。 |
 | 歌词 | 在画面右侧滚动，当前句可同时显示原文和译文。 |
 
 **战术板只展示警频补充的情报。** 追捕中，目击位置、行进方向、车辆、衣着和增援会随通报更新。电台安静下来后，最近的情报仍留在板上，时钟图标标出较早的通报。撤回时清掉对应内容，消星时清空整板。单纯升星不会弹板，也不会重复显示警星。
@@ -37,7 +54,7 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 
 ### 一键安装（v0.1.5 起推荐）
 
-1. 退出游戏。在[发行版](https://github.com/Rakanrkk/LeonidaSub/releases)中下载并双击 **`LeonidaSub-Setup-windows-x64.exe`**。旧版请用下方的 ZIP。
+1. 退出游戏。下载并双击 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)。[更新记录及校验值](https://github.com/Rakanrkk/LeonidaSub/releases/latest)
 2. 安装器会自动查找游戏和 ViceHook。核对插件目录，点 **一键安装**。发现多个 ViceHook 时，选择启动游戏所用的那一份。
 3. 进入单人游戏后按 **End** 预览布局，再按一次返回实时字幕。
 
@@ -119,7 +136,7 @@ show_major_event_banner = false
 
 退出游戏，运行新版安装器即可升级。原有设置和字幕库会保留。需要修改字幕库路径时，安装器先将原配置 `LeonidaSub.toml` 备份到 `LeonidaSub/backup-*/`。
 
-**使用 ZIP 更新。** 从 v0.1.2 起，双击 `update-leonidasub.bat` 可下载发行版 ZIP，按 `SHA256SUMS.txt` 校验后仅更新插件。v0.1.0 和 v0.1.1 的旧更新器可能覆盖其他同名文件，请使用新版 EXE 或手动替换上方清单中的文件，保留 `LeonidaSub.toml` 和 `LeonidaSub/db/`。
+**在插件目录更新。** 使用安装器或完整 ZIP 安装的玩家，可双击 `LeonidaSub.asi` 旁的 `update-leonidasub.bat`。从 v0.1.2 起，它会下载发行版 ZIP，按 `SHA256SUMS.txt` 校验后仅更新插件。手动只装了 ASI 的玩家，从[最新 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 中取出同名文件替换即可。v0.1.0 和 v0.1.1 的旧更新器可能覆盖其他同名文件，请直接用新版安装器。
 
 卸载时先退出游戏，移除安装清单中的文件和插件日志。可留存个人配置和字幕库供以后使用，删除前请确认其他插件没有共用该库。
 

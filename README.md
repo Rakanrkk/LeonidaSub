@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><b>Windows x64 downloads</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download for Windows x64</b></a> &nbsp;·&nbsp;
   <a href="#installation">Installation</a>
 </p>
 
@@ -14,19 +14,36 @@
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5466a4"></a>
 </p>
 
-**LeonidaSub** adds subtitles for the parts of Grand Theft Auto VI you hear while exploring. Follow a radio interview, read a passing remark above the speaker or catch a police call without losing the main dialogue. The plugin reads playback state and looks up timed text locally. It works offline after installation.
+**LeonidaSub** puts Chinese subtitles above the people talking on the streets of Grand Theft Auto VI. Follow a conversation as the speakers walk past, even when another group starts talking nearby. Car radio, police dispatch and song lyrics have separate controls. All four channels work offline once installed.
 
-LeonidaSub builds on [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay). We started with the four subtitle libraries and layouts used by GSO, then adapted them for an in-game plugin. [Project origins and credits](#project-origins-and-credits)
+![Four pedestrians outside a club, with a question about lifting weights above the seated speaker](docs/assets/pedestrians.jpg)
+
+**Watch the street conversations** · 16 seconds · In-game audio and Chinese subtitles
+
+https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
+
+*Captured in single-player with the development build and `npc.scale_multiplier = 1.32`. The clips are cropped from 4K. The plugin draws the captions live.*
+
+<details>
+<summary><b>Two groups talking at once · radio and dispatch layout</b></summary>
+
+![Two conversations outside a club, each with its own captions](docs/assets/crowd.jpg)
+
+*The couple on the left and the group on the terrace are talking at the same time.*
 
 ![Dispatch board, car radio above a clear dialogue band and police radio below it](docs/assets/dispatch.png)
 
 *Two crops from the in-game preview renderer. The space between the two broadcasts belongs to the game's own dialogue.*
 
+</details>
+
+The subtitle libraries come from [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus). The layouts build on [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay). [Project origins and credits](#project-origins-and-credits)
+
 | Channel | Where it appears |
 | --- | --- |
+| Pedestrians | Short lines follow the person speaking, with distance fading and overlap handling. |
 | Car radio | News, ads and presenters above the game's dialogue. |
 | Police radio | Centered below dialogue, with the same type, outline and speaker treatment as the car radio. |
-| Pedestrians | Short lines follow the person speaking, with distance fading and overlap handling. |
 | Music | Lyrics scroll on the right. The current line can show both languages. |
 
 **Dispatch board.** Sightings, locations, vehicle descriptions, clothing and unit reports stay on screen during a pursuit, even when the radio goes quiet. A clock marks older reports. Corrections and withdrawals update the relevant details. The board clears when the pursuit ends. A change in wanted level alone leaves it hidden, and the game draws the stars.
@@ -37,7 +54,7 @@ Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp
 
 ### Windows installer (recommended from v0.1.5)
 
-1. Close the game. Download and run **`LeonidaSub-Setup-windows-x64.exe`** from [Releases](https://github.com/Rakanrkk/LeonidaSub/releases). For older releases, use the ZIP below.
+1. Close the game. Download and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe). [Release notes and checksums](https://github.com/Rakanrkk/LeonidaSub/releases/latest)
 2. Setup looks for the game and ViceHook. Check the plugin directory and click **一键安装** (Install). If you have multiple copies, choose the one you launch the game with.
 3. Start single-player gameplay. Press **End** to preview the layout and again to return to live subtitles.
 
@@ -119,7 +136,7 @@ Set the board's `anchor` to `top_left`, `top_right`, `bottom_left`, `bottom_righ
 
 Close the game and run the latest installer. It keeps your settings and existing libraries. If it needs to change the library path, it first backs up `LeonidaSub.toml` under `LeonidaSub/backup-*/`.
 
-**ZIP updates.** From v0.1.2 onward, `update-leonidasub.bat` downloads and verifies the release ZIP against `SHA256SUMS.txt`. It updates the plugin only. For v0.1.0 and v0.1.1, avoid the old updater as it can overwrite unrelated files. Use the EXE or manually replace the files listed above, keeping `LeonidaSub.toml` and `LeonidaSub/db/`.
+**Updating from the plugin folder.** If you installed the EXE or extracted the full ZIP, run `update-leonidasub.bat` next to `LeonidaSub.asi`. From v0.1.2 onward it checks the release ZIP against `SHA256SUMS.txt` and updates the plugin only. If you installed just the ASI, replace it with the copy from the [latest ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip). For v0.1.0 and v0.1.1, use the latest EXE. The old updater can overwrite unrelated files.
 
 To uninstall, close the game and remove the six LeonidaSub files and its log. Keep your TOML and database for a future install, or remove them if no other plugin uses them.
 

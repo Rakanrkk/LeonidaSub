@@ -8,6 +8,8 @@ The online EXE carries the same plugin and tools as the ZIP. When no complete li
 
 ### Slow or interrupted connections
 
+The ZIP lookup, parallel transfers and retry cache described here are available in source builds on `main`. The v0.1.6 installer can reuse a complete GameSub folder or download the full library.
+
 If you already have the original Music, Radio, NPC or Police ZIPs, leave them unopened with their original filenames next to the installer. Setup reads the parts it needs, even if only one ZIP is available. All four matching ZIPs allow installation without contacting GitHub. A complete GameSub directory can be selected directly.
 
 Setup downloads missing parts over up to six concurrent HTTPS connections. Each request covers at most 4 MiB. If a connection breaks, the downloader requests the remaining bytes through the [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) and retries the release link if needed. Both routes can depend on the same GitHub file server.

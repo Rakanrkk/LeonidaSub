@@ -8,4 +8,5 @@
 *.bat text eol=crlf
 *.svg text eol=lf
 *.png binary
+*.jpg binary
 licenses/CC-*.txt text eol=lf whitespace=-blank-at-eof

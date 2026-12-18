@@ -40,7 +40,7 @@ PACKAGE = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"][
 TAG = "v" + PACKAGE["version"]
 
 
-def build() -> None:
+def build_env() -> dict[str, str]:
     env = os.environ.copy()
     encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
     flags = encoded.split("\x1f") if encoded else env.get("RUSTFLAGS", "").split()
@@ -51,6 +51,10 @@ def build() -> None:
     ]:
         flags.append(f"--remap-path-prefix={path.resolve()}={label}")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    return env
+
+
+def build() -> None:
     subprocess.run(
         [
             "cargo",
@@ -67,7 +71,7 @@ def build() -> None:
             "leonida-render",
         ],
         cwd=ROOT,
-        env=env,
+        env=build_env(),
         check=True,
     )
 

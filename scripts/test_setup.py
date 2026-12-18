@@ -1,0 +1,253 @@
+"""Usage: python scripts/test_setup.py SETUP_EXE [--release-dir DIR] [--fetch | --db COMPLETE_LIBRARY]"""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+if __package__:
+    from . import package_setup as package
+    from .smoke_asi import synthetic_pack
+else:
+    import package_setup as package
+    from smoke_asi import synthetic_pack
+
+
+def require(ok, detail):
+    if not ok:
+        raise AssertionError(detail)
+
+
+def state(directory):
+    files = {}
+    for path in directory.rglob("*"):
+        stat = path.stat()
+        files[path.relative_to(directory)] = stat.st_size, stat.st_mtime_ns
+    return files
+
+
+def exercise(exe, temp, release_dir, db=None, fetch=False):
+    report = temp / "result.json"
+
+    def run(*args, ok=True):
+        require(
+            args[0] == "--dir" and args[1].resolve().is_relative_to(temp.resolve()),
+            args,
+        )
+        report.unlink(missing_ok=True)
+        before = state(layer) if "--check" in args else None
+        result = subprocess.run(
+            [exe, "--silent", *args, "--report", report],
+            cwd=temp,
+            check=False,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=1800,
+        )
+        require(report.is_file(), (args, result.returncode, result.stderr[-1500:]))
+        info = json.loads(report.read_bytes())
+        require(
+            result.returncode == (0 if ok else 1) and info.get("ok") is ok, (args, info)
+        )
+        if before is not None:
+            require(state(layer) == before, f"--check changed {layer}")
+        if ok:
+            require(info["version"] == package.release.PACKAGE["version"], info)
+            require(info["check"] is ("--check" in args), info)
+            require(Path(info["mods"]).samefile(mods), info)
+            require(Path(info["game"]).samefile(game), info)
+        else:
+            require(info.get("error"), info)
+        return info
+
+    game = temp / "游戏 GTA VI"
+    game.mkdir()
+    game_exe = game / "game_scarlett_master.exe"
+    game_exe.touch()
+    layer = temp / "Larp"
+    mods = layer / "mods"
+    mods.mkdir(parents=True)
+    (layer / "game-dir.txt").write_text(str(game), encoding="utf-8")
+    hook = mods / "ViceHook.dll"
+    run("--dir", mods, ok=False)
+    hook.write_bytes(b"MZ")
+    run("--dir", mods, "--check", ok=False)
+    subprocess.run(
+        [
+            "rustc",
+            "--edition=2021",
+            "--crate-type=cdylib",
+            package.ROOT / "scripts/fixtures/vicehook.rs",
+            "-o",
+            hook.name,
+        ],
+        cwd=mods,
+        check=True,
+    )
+    original = hook.read_bytes()
+    other = game / "mods"
+    other.mkdir()
+    shutil.copyfile(hook, other / hook.name)
+    run("--dir", temp, ok=False)
+    require(not list(temp.rglob("LeonidaSub.asi")), "ambiguous target modified")
+    plan = run("--dir", layer, "--check")
+    require(plan["action"] in {"fetch", "extract"}, plan)
+    incomplete = mods / "LeonidaSub/db/music"
+    incomplete.mkdir(parents=True)
+    (incomplete / "tracks.sqlite").write_bytes(b"damaged")
+    repair = run("--dir", mods, "--check")
+    require(repair["action"] == plan["action"], repair)
+    require(Path(repair["db"]) != incomplete.parent, repair)
+    run("--dir", mods, "--db", incomplete.parent, ok=False)
+    require(
+        (incomplete / "tracks.sqlite").read_bytes() == b"damaged", "lost partial data"
+    )
+    incomplete.parent.rename(temp / "incomplete")
+    config = mods / "LeonidaSub.toml"
+    config.write_bytes(b"[general\n")
+    run("--dir", mods, ok=False)
+    require(config.read_bytes() == b"[general\n", "lost invalid user configuration")
+    config.unlink()
+    print("Discovery, ambiguity, damaged data and read-only checks passed.", flush=True)
+    if db is None and plan["action"] == "fetch" and not fetch:
+        db = synthetic_pack(temp / "GameSub")
+        for channel in ("radio", "npc"):
+            shutil.copytree(db / "music", db / channel)
+        metadata = db / "police/police-metadata.sqlite"
+        valid = metadata.read_bytes()
+        metadata.write_bytes(b"broken")
+        run("--dir", mods, "--db", db, ok=False)
+        require(
+            not (mods / "LeonidaSub.asi").exists(), "installed with invalid metadata"
+        )
+        metadata.write_bytes(valid)
+
+    print(f"Installing {plan['action'] if db is None else 'reuse'}", flush=True)
+    start = time.monotonic()
+    installed = run("--dir", layer, *(["--db", db] if db else []))
+    elapsed = time.monotonic() - start
+    require(installed["action"] == ("reuse" if db else plan["action"]), installed)
+    library = Path(installed["db"])
+    if db:
+        require(library.samefile(db), installed)
+    else:
+        require(library.samefile(mods / "LeonidaSub/db"), installed)
+        for name in package.members("library"):
+            require((library / name).stat().st_size > 0, name)
+    original_db = state(library)
+    size = sum(
+        size for path, (size, _) in original_db.items() if (library / path).is_file()
+    )
+    print(f"First install: {elapsed:.2f} s, database: {size:,} bytes", flush=True)
+    require(config.exists(), "missing configuration")
+    stub = temp / "fixture.rs"
+    stub.write_text(
+        'fn main() { println!("ready"); std::io::stdin().read_line(&mut String::new()).unwrap(); }',
+        encoding="ascii",
+    )
+    subprocess.run(["rustc", stub, "-o", game_exe], cwd=temp, check=True)
+    with subprocess.Popen(
+        [game_exe],
+        cwd=game,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as process:
+        require(
+            process.stdout.readline().strip() == b"ready", "failed to start fixture"
+        )
+        busy = run("--dir", mods, ok=False)
+        require("游戏" in busy["error"], busy)
+    custom = config.read_bytes() + b"\r\n# Keep this setting\r\n"
+    config.write_bytes(custom)
+    plugin = mods / "LeonidaSub.asi"
+    plugin.write_bytes(b"outdated")
+    (mods / "leonidasub-pack.exe").write_bytes(b"old tool")
+    with plugin.open("rb"):
+        run("--dir", mods, ok=False)
+    require(plugin.read_bytes() == b"outdated", "lost original plugin")
+    require(
+        (mods / "leonidasub-pack.exe").read_bytes() == b"old tool", "rollback failed"
+    )
+    (mods / "other.asi").write_bytes(b"untouched")
+    updated = run("--dir", mods)
+    require(
+        updated["action"] == "reuse" and Path(updated["db"]).samefile(library), updated
+    )
+    require(len(updated["tracks"]) == 4 and min(updated["tracks"]) > 0, updated)
+    require(config.read_bytes() == custom, "reinstall replaced custom settings")
+    require(state(library) == original_db, "reinstall rewrote the database")
+    require(hook.read_bytes() == original, "reinstall changed ViceHook")
+    require(
+        (mods / "other.asi").read_bytes() == b"untouched", "changed unrelated plugin"
+    )
+    archive = release_dir / package.release.ARCHIVE
+    with package.release.checked_archive(archive) as release:
+        for name in package.members("program"):
+            require((mods / name).read_bytes() == release.read(Path(name).name), name)
+    print(
+        f"Installed and upgraded files match the release. Tracks {updated['tracks']}",
+        flush=True,
+    )
+
+    if db is None:
+        moved = game / "tools/GameSubOverlay/db/GameSub"
+        moved.parent.mkdir(parents=True)
+        library.rename(moved)
+        external = run("--dir", mods)
+        require(
+            external["action"] == "reuse" and Path(external["db"]).samefile(moved),
+            external,
+        )
+        saved = tomllib.loads(config.read_text(encoding="utf-8"))
+        require(Path(saved["general"]["db_dir"]).samefile(moved), saved["general"])
+        require(
+            b"# Keep this setting" in config.read_bytes(), "lost settings on redirect"
+        )
+        backups = (mods / "LeonidaSub").glob("backup-*/LeonidaSub.toml")
+        require(
+            any(path.read_bytes() == custom for path in backups),
+            "missing config backup",
+        )
+        require(state(moved) == original_db, "changed shared GameSub library")
+        print("Reused a separate GameSub library.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Exercise a packaged Windows installer in isolation."
+    )
+    parser.add_argument("exe", type=Path)
+    parser.add_argument(
+        "--release-dir", type=Path, help="Directory with the matching ZIP and checksums"
+    )
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--fetch", action="store_true", help="Download all four channels"
+    )
+    source.add_argument("--db", type=Path)
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    release_dir = args.release_dir or exe.parent
+    with exe.open("rb") as stream:
+        print(
+            f"{exe.name} SHA-256 {hashlib.file_digest(stream, 'sha256').hexdigest()}",
+            flush=True,
+        )
+    with tempfile.TemporaryDirectory(prefix="leonidasub-setup-") as directory:
+        exercise(
+            exe,
+            Path(directory),
+            release_dir,
+            args.db.resolve(strict=True) if args.db else None,
+            args.fetch,
+        )
+
+
+if __name__ == "__main__":
+    main()

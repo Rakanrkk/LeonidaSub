@@ -1,0 +1,8 @@
+LeonidaSub.asi
+leonidasub-pack.exe
+install-subtitles.bat
+update-leonidasub.bat
+LeonidaSub.example.toml
+LeonidaSub/LICENSE
+LeonidaSub/NOTICE.md
+LeonidaSub/THIRD-PARTY-LICENSES.txt

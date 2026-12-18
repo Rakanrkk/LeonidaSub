@@ -41,7 +41,7 @@ def _dependencies() -> list[dict]:
         )
     )
     # The workspace also enables features used only by tests. Ask Cargo which
-    # dependencies the two shipped binaries use, excluding dev and build edges.
+    # dependencies the shipped binaries use, excluding dev and build edges.
     tree = cargo(
         "tree",
         "--locked",
@@ -56,6 +56,8 @@ def _dependencies() -> list[dict]:
         "leonida-asi",
         "-p",
         "leonida-pack",
+        "-p",
+        "leonida-setup",
     )
     required = {line.partition(" (")[0] for line in tree.splitlines() if line}
     found = {}
@@ -113,7 +115,7 @@ def _render(packages: list[dict]) -> bytes:
         raise ValueError("Empty Cargo dependency list")
     lines = [
         "LeonidaSub | Third-party licenses",
-        f"Windows x64 ({TARGET}) | LeonidaSub.asi and leonidasub-pack.exe",
+        f"Windows x64 ({TARGET}) | LeonidaSub.asi, leonidasub-pack.exe and Windows Setup",
         "",
         "Each number refers to a license or notice reproduced below.",
     ]

@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.1.5
+
+The Windows installer locates ViceHook and reuses compatible four-channel libraries. It can install the plugin and fetch missing subtitles in one run. Keep the ZIP for manual installation and in-place updates.
+
+Windows 安装器可定位 ViceHook、复用已有的四路字幕库。缺库时可一次完成插件安装和字幕下载。手动安装和原地更新仍可使用 ZIP。
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.1.4 (2026-12-17)
 
 **[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)

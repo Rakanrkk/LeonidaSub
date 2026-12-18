@@ -1,0 +1,28 @@
+[package]
+name = "leonida-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "leonidasub-setup"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+leonida-core = { path = "../leonida-core" }
+leonida-db = { path = "../leonida-db" }
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
+object = { version = "0.41", default-features = false, features = ["read_core", "pe", "std"] }
+rusqlite.workspace = true
+serde_json.workspace = true
+toml_edit = "0.22"
+tempfile = "3"
+windows = { workspace = true, features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+] }

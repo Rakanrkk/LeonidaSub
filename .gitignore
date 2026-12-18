@@ -1,4 +1,5 @@
 /target/
+/build/installer-library/
 **/*.rs.bk
 *.pdb
 *.log

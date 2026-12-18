@@ -5,7 +5,7 @@
 <p align="center">
   <a href="README.md">English</a> · <b>简体中文</b> &nbsp;·&nbsp;
   <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>下载 Windows x64 安装器</b></a> &nbsp;·&nbsp;
-  <a href="#安装">安装说明</a>
+  <a href="#安装">安装</a> · <a href="docs/settings.zh-CN.md">游戏内设置</a> · <a href="#更新与卸载">升级与卸载</a>
 </p>
 
 <p align="center">
@@ -16,13 +16,24 @@
 
 **LeonidaSub** 让《侠盗猎车手 VI》里的路人开口时，头顶就出现中文字幕。人走过去，字幕也跟着走。街边几拨人同时聊天，也能看出是谁在说话。汽车电台、警频和歌词可以分别开关，装好字幕库后即可离线使用。
 
+## 实机演示
+
+**完整演示 · 2 分 04 秒**　00:00 路人对话　00:09 车台　00:21 歌词　00:25 警频　00:43 预览　00:59 设置　01:43 安装维护
+
+https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
+
+*单人游戏实录，含路人特写。四路字幕由插件实时绘制，歌词片段换用原创配乐。设置录自开发版，安装维护展示 v0.2.0 的实际窗口。*
+
 ![夜店门口四人聊天，坐在台阶上的路人头顶显示“你平时都是怎么举铁的？”](docs/assets/pedestrians.jpg)
 
-**看街头对话实录** · 16 秒 · 游戏原声与中文字幕
+<details>
+<summary><b>路人对话预告 · 16 秒</b></summary>
 
 https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
 
-*使用开发版在单人游戏中录制，路人字号设为 `npc.scale_multiplier = 1.32`。画面从 4K 实录中裁切，字幕由插件实时显示。*
+*从 4K 实录中裁切，路人字号设为 `npc.scale_multiplier = 1.32`。*
+
+</details>
 
 <details>
 <summary><b>查看两组路人同时交谈的实机截图和电台布局</b></summary>
@@ -52,13 +63,15 @@ https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
 
 实测环境为 Windows x64、GTA VI 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`）、Larp 和 ViceHook `0.3.4`。其他游戏版本和兼容层仍需实机验证。
 
-### 一键安装（v0.1.5 起推荐）
+### Windows 安装器
 
 1. 退出游戏。下载并双击 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)。[更新记录及校验值](https://github.com/Rakanrkk/LeonidaSub/releases/latest)
-2. 安装器会自动查找游戏和 ViceHook。核对插件目录，点 **一键安装**。发现多个 ViceHook 时，选择启动游戏所用的那一份。
-3. 进入单人游戏后按 **End** 预览布局，再按一次返回实时字幕。
+2. 安装器会自动查找游戏和 ViceHook。核对插件目录，点 **一键安装**。如果有多个目录，选择你启动游戏所用的那一份。
+3. 进入单人游戏，按 **End** 预览布局，再按一次返回实况。v0.2.0 起，按 `\` 打开[游戏内设置](docs/settings.zh-CN.md)。
 
 安装器优先复用可用的四路字幕库。也可点 **选择已有字幕库**，指定 GSO 的 `db/GameSub`。找不到完整库时，安装器会自动从 [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 下载并校验四路字幕，下载量约 165 MiB，请预留 3 GiB 磁盘空间。
+
+**慢网或离线安装**　v0.2.0 起，可以把原版字幕 ZIP 保留原文件名放在安装器旁边。安装器只下载缺少的部分。下载中断后重新运行，可复用已校验数据。[下载与恢复说明](docs/installer.md#slow-or-interrupted-connections)
 
 **没找到 ViceHook？** 手动选择游戏目录或 `ViceHook.dll` 所在的插件目录。尚未安装时，请按所用兼容层的说明[安装 ViceHook](https://github.com/0x000NULL/vicehook#install)，再运行安装器。
 
@@ -97,15 +110,20 @@ https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
 
 ## 默认按键
 
+按 `\` 打开或关闭[游戏内设置](docs/settings.zh-CN.md)。面板内按 **End** 换页，**PgUp / PgDn** 选行，减号或等号调整。设置自动保存，关闭面板后可使用下列快捷键。
+
+![设置面板显示字幕语言和各频道的实际译文语言](docs/assets/settings-zh-Hans-subtitles.png)
+
 | 按键 | 功能 |
 | --- | --- |
+| 英文分号 `;` | 切换已安装的字幕语言。 |
 | **Page Up** | 显示或隐藏全部字幕。 |
 | **Page Down** | 在译文和双语之间切换汽车电台、路人和警频。保留歌词设置，已关闭或仅原文的频道也保持原样。 |
 | **End** | 开关布局预览。预览使用自拟台词。 |
 | **Pause** | 在游玩时把诊断信息写入 `LeonidaSub.probe.log`。 |
 | **Insert** | ViceHook 默认重载键，会重新加载**全部插件**。 |
 
-快捷键切换只对当前会话生效。要保留自己的设置，编辑 [LeonidaSub.toml](LeonidaSub.example.toml)。多数改动约一秒生效。更换字体或原地替换数据库文件后请重载插件。
+也可编辑 [LeonidaSub.toml](LeonidaSub.example.toml)，多数设置约一秒生效。更换字体或原地替换数据库文件后请重载插件。v0.1.6 及更早版本通过配置文件保存偏好。
 
 <details>
 <summary><b>语言、位置和独立开关</b></summary>
@@ -134,16 +152,19 @@ show_major_event_banner = false
 
 ## 更新与卸载
 
-退出游戏，运行新版安装器即可升级。原有设置和字幕库会保留。需要修改字幕库路径时，安装器先将原配置 `LeonidaSub.toml` 备份到 `LeonidaSub/backup-*/`。
+先退出游戏，运行[最新安装器](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)，选择原来的插件目录。v0.2.0 起，安装器提供三种操作。
 
-**在插件目录更新。** 使用安装器或完整 ZIP 安装的玩家，可双击 `LeonidaSub.asi` 旁的 `update-leonidasub.bat`。从 v0.1.2 起，它会下载发行版 ZIP，按 `SHA256SUMS.txt` 校验后仅更新插件。手动只装了 ASI 的玩家，从[最新 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 中取出同名文件替换即可。v0.1.0 和 v0.1.1 的旧更新器可能覆盖其他同名文件，请直接用新版安装器。
+- **安装或升级**　保留设置和可用字幕库，补齐缺少的频道。
+- **离线修复**　从安装器恢复程序文件。遇到本地修改，先核对清单，再决定是否另存并修复。
+- **卸载**　仅移除可核实的程序文件和安装记录。配置、字幕库、日志和其他模组会保留。如果改过 ASI，请将卸载后留在原处的 ASI 移出插件目录，避免继续加载。
 
-卸载时先退出游戏，移除安装清单中的文件和插件日志。可留存个人配置和字幕库供以后使用，删除前请确认其他插件没有共用该库。
+使用完整安装或 ZIP 且没有修改程序文件时，也可双击 `LeonidaSub.asi` 旁的 `update-leonidasub.bat`。v0.1.0、v0.1.1 和只安装过 ASI 的用户请直接运行新版安装器。旧版批处理可能覆盖本地改动。若提示找不到安装记录，运行安装器的 **安装或升级**。
 
 ## 常见问题
 
 | 现象 | 排查方法 |
 | --- | --- |
+| 按 `\` 没有反应 | 在正常游玩画面输入，退出输入法组字和其他菜单。检查插件版本是否达到 v0.2.0，以及 `[hotkeys]` 是否改过按键。 |
 | 按 **End** 没有画面 | 回到正常游玩画面，按一次 **Page Up** 再试。检查 ASI 旁的日志是否有 `InlineDComp OK`，确认 ViceHook 只加载了一份插件。 |
 | 预览正常，游戏中没有字幕 | 退出预览，在日志里找 `DB Ready` 和对应频道数量。确认 `db_dir` 指向包含各频道子目录的文件夹。 |
 | 有警频字幕，没看到战术板 | 单纯升星或一般呼叫不会开板。详见[警频识别与显示条件](docs/police.md)。 |

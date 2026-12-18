@@ -5,7 +5,7 @@
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
   <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download for Windows x64</b></a> &nbsp;·&nbsp;
-  <a href="#installation">Installation</a>
+  <a href="#installation">Install</a> · <a href="docs/settings.md">In-game settings</a> · <a href="#updating-and-removal">Update or remove</a>
 </p>
 
 <p align="center">
@@ -16,13 +16,24 @@
 
 **LeonidaSub** puts Chinese subtitles above the people talking on the streets of Grand Theft Auto VI. Follow a conversation as the speakers walk past, even when another group starts talking nearby. Car radio, police dispatch and song lyrics have separate controls. All four channels work offline once installed.
 
+## Gameplay
+
+**Full walkthrough · 2:04**　00:00 Pedestrians · 00:09 Radio · 00:21 Lyrics · 00:25 Dispatch · 00:43 Preview · 00:59 Settings · 01:43 Setup
+
+https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
+
+*Single-player footage with close-ups of street conversations. All four channels use live captions. The lyrics clip uses replacement music. Settings were recorded on a development build, followed by the v0.2.0 installer windows.*
+
 ![Four pedestrians outside a club, with a question about lifting weights above the seated speaker](docs/assets/pedestrians.jpg)
 
-**Watch the street conversations** · 16 seconds · In-game audio and Chinese subtitles
+<details>
+<summary><b>Street conversations · 16-second teaser</b></summary>
 
 https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
 
-*Captured in single-player with the development build and `npc.scale_multiplier = 1.32`. The clips are cropped from 4K. The plugin draws the captions live.*
+*Cropped from 4K gameplay with `npc.scale_multiplier = 1.32`.*
+
+</details>
 
 <details>
 <summary><b>Two groups talking at once · radio and dispatch layout</b></summary>
@@ -52,13 +63,15 @@ The subtitle libraries come from [GameSub / LocalizationPlus](https://github.com
 
 Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp `1794606036`), Larp and ViceHook `0.3.4`. Other builds and compatibility layers need separate testing.
 
-### Windows installer (recommended from v0.1.5)
+### Windows installer
 
 1. Close the game. Download and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe). [Release notes and checksums](https://github.com/Rakanrkk/LeonidaSub/releases/latest)
-2. Setup looks for the game and ViceHook. Check the plugin directory and click **一键安装** (Install). If you have multiple copies, choose the one you launch the game with.
-3. Start single-player gameplay. Press **End** to preview the layout and again to return to live subtitles.
+2. Setup looks for the game and ViceHook. Check the plugin directory and click **Install** (一键安装). If you have multiple copies, choose the one you launch the game with.
+3. During single-player gameplay, press **End** to preview the layout and again to return to live captions. From v0.2.0, press `\` for [in-game settings](docs/settings.md).
 
 Setup reuses a working four-channel library. To point it to GSO’s `db/GameSub`, click **选择已有字幕库** (Choose existing library). If no complete library is available, setup automatically downloads and verifies all four channels from [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Allow about 165 MiB of network traffic and 3 GiB of free space.
+
+**Slow or offline connection?** With Setup v0.2.0 or later, place the original subtitle ZIPs beside the EXE without renaming them. Setup downloads only the missing parts. Run it again after an interruption to reuse verified downloads. [Download and recovery details](docs/installer.md#slow-or-interrupted-connections)
 
 **ViceHook not found?** Select the game or plugin folder containing `ViceHook.dll`. If ViceHook is missing, [install it for your compatibility layer](https://github.com/0x000NULL/vicehook#install), then run setup again.
 
@@ -97,15 +110,20 @@ Restart the game. The command reads metadata offline for the supported 1.0.2.1 l
 
 ## Controls
 
+Press `\` to open or close [in-game settings](docs/settings.md). **End** changes pages, **PgUp / PgDn** select a row and **− / =** adjust it. Changes are saved automatically. With the panel closed, use these shortcuts.
+
+![Settings showing the preferred subtitle language and the translation available for each channel](docs/assets/settings-en-subtitles.png)
+
 | Key | Effect |
 | --- | --- |
+| Semicolon `;` | Cycle through installed subtitle languages. |
 | **Page Up** | Show or hide the overlay. |
 | **Page Down** | Switch radio, pedestrian and police text between translation and bilingual. Leaves lyrics, source-only and disabled channels alone. |
 | **End** | Toggle the layout preview with original sample text. |
 | **Pause** | Write diagnostics to `LeonidaSub.probe.log` during gameplay. |
 | **Insert** | Reload **all** ViceHook plugins with the default ViceHook binding. |
 
-Hotkey changes last for the session. Edit [LeonidaSub.toml](LeonidaSub.example.toml) to keep preferences. Most changes apply within about a second. Reload the plugin after changing fonts or replacing database files in place.
+You can also edit [LeonidaSub.toml](LeonidaSub.example.toml). Most changes apply within a second. Reload the plugin after changing fonts or replacing database files in place. Versions through v0.1.6 use the file to save preferences.
 
 <details>
 <summary><b>Languages, placement and independent switches</b></summary>
@@ -134,16 +152,19 @@ Set the board's `anchor` to `top_left`, `top_right`, `bottom_left`, `bottom_righ
 
 ## Updating and removal
 
-Close the game and run the latest installer. It keeps your settings and existing libraries. If it needs to change the library path, it first backs up `LeonidaSub.toml` under `LeonidaSub/backup-*/`.
+Close the game, run the [latest installer](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) and select your existing plugin directory. Setup v0.2.0 and later offer three actions.
 
-**Updating from the plugin folder.** If you installed the EXE or extracted the full ZIP, run `update-leonidasub.bat` next to `LeonidaSub.asi`. From v0.1.2 onward it checks the release ZIP against `SHA256SUMS.txt` and updates the plugin only. If you installed just the ASI, replace it with the copy from the [latest ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip). For v0.1.0 and v0.1.1, use the latest EXE. The old updater can overwrite unrelated files.
+- **Install or update** keeps your preferences, reuses working libraries and checks for missing channels.
+- **Repair offline** restores program files from the EXE. If you have local edits, review the list before choosing **Save changes and repair**.
+- **Uninstall** removes verified program files and the installation record. Your settings, subtitles, logs and other mods stay in place. If you modified the ASI and it remains installed, move it outside the plugin folder to stop it loading.
 
-To uninstall, close the game and remove the six LeonidaSub files and its log. Keep your TOML and database for a future install, or remove them if no other plugin uses them.
+With an unmodified full install or ZIP, you can also run `update-leonidasub.bat` beside `LeonidaSub.asi`. For v0.1.0, v0.1.1 or an ASI-only install, use the new EXE. Older batch updaters may overwrite program edits. If the installation record is missing, run **Install or update** to create one.
 
 ## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
+| `\` does nothing | Return to gameplay and close text input or other menus. Check for v0.2.0 or later and review `[hotkeys]`. |
 | **End** shows nothing | Return to gameplay, press **Page Up** once and try **End**. Look for `InlineDComp OK` in the log beside the ASI. Check that ViceHook loaded only one copy. |
 | Preview works, live captions do not | Exit preview. Find `DB Ready` and the affected channel counts in the log. Verify `db_dir` points to the folder **containing** the channel directories. |
 | Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.en.md). |

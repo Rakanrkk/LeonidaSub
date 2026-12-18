@@ -16,13 +16,11 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 
 ### Internationalization (i18n)
 
-Today, `general.language` selects subtitle content. Music and car radio include Simplified and Traditional Chinese. The current pedestrian and police libraries fall back to Simplified Chinese. Setup uses Chinese, the batch launchers include both languages, and the guides are available in English and Simplified Chinese.
+The [settings panel on main](docs/settings.md) adds English and Simplified Chinese controls, a saved interface language and per-channel subtitle language indicators. The published v0.1.6 uses file-based settings. [Translation guidance](CONTRIBUTING.md#data-and-translation) covers the panel catalog and screenshot tests.
 
-1. **Interface language.** Move in-game labels, preview text, setup prompts, download progress and updater errors into shared message catalogs. Start with English and Simplified Chinese. Keep command names and machine-readable fields stable.
-2. **Language selection.** Offer a saved interface choice with a system-language default and an English fallback for missing messages. Allow players to change subtitle language separately. Show the actual language used by each channel and preserve existing settings during updates.
-3. **Subtitle packs.** Test one channel at a time with partial libraries and missing translations. Check source-only, translated and bilingual output after a language change. Coordinate new tracks with the subtitle authors.
-4. **Layout and testing.** Check font fallback, missing glyphs, long strings, wrapping and line height in busy street scenes, the dispatch board and setup dialogs. Test a fresh install, an upgrade, live changes and a return to the original language.
-5. **Contributions.** Publish a message template and glossary alongside the [contribution guide](CONTRIBUTING.md). Check placeholders and missing keys in CI. Review both README files and installation instructions together when controls or defaults change.
+- Extend the catalog to dispatch labels, setup, download progress and updater errors. Keep command names and machine-readable fields stable.
+- Test partial community packs, missing translations and long lines across writing systems. Check font fallback, wrapping and safe areas during play.
+- Check placeholders when adding formatted messages. Publish a glossary with new language packs.
 
 ## 简体中文
 
@@ -38,10 +36,8 @@ Today, `general.language` selects subtitle content. Music and car radio include 
 
 ### 国际化计划（i18n）
 
-目前，`general.language` 控制字幕语言。歌词和汽车电台有简繁中文，路人与警频在缺少繁体字幕时回退到简体。安装器使用中文，批处理入口有中英文提示，使用指南提供英文和简体中文。
+[主分支的设置面板](docs/settings.zh-CN.md)提供简体中文和英文界面，记住界面语言，并显示各频道实际采用的字幕语言。已发布的 v0.1.6 通过配置文件保存设置。[翻译指南](CONTRIBUTING.zh-CN.md#数据与翻译)介绍面板词库和截图测试。
 
-1. **界面翻译。** 提取游戏内标签、预览文字、安装提示、下载进度和更新错误，先整理英文与简体中文两套文案。命令名和供程序读取的字段保持稳定。
-2. **语言切换。** 界面默认跟随系统，允许手动选择并记住设置，缺失的界面文案回退到英文。字幕语言独立切换，显示各频道实际采用的语言，升级保留已有选择。
-3. **字幕库。** 逐路测试库不齐、缺译文和切换语言后的原文、译文、双语显示。新增字幕轨与上游字幕作者协作。
-4. **排版与验收。** 在多人对话、战术板和安装窗口检查缺字、字体回退、长句换行和行高。覆盖新装、升级、运行中切换和切回原语言。
-5. **参与翻译。** 在[贡献指南](CONTRIBUTING.zh-CN.md)中提供翻译模板和术语表，用自动检查找出漏译和占位符错误。按键或默认设置变动时同步核对中英文首页和安装说明。
+- 将警频标签、安装提示、下载进度和更新报错接入词库，保留命令名和供程序读取的字段。
+- 用部分频道缺失的社区字幕库、缺译内容和多种文字的长句测试字体回退、换行和游戏安全区。
+- 加入带参数的消息时校验占位符。发布新语言包时同步提供术语表。

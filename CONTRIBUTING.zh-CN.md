@@ -6,7 +6,7 @@
 
 ## 反馈问题
 
-请在[问题表单](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)中写明游戏版本、兼容层、ViceHook 版本、分辨率、HDR 设置、字幕语言和受影响的频道。按 **End** 确认能否看到预览，再退出预览，在实际游玩中复现。
+请在[问题表单](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)中写明游戏版本、兼容层、ViceHook 版本、分辨率、HDR 设置、字幕语言和受影响的频道。先关闭[设置面板](docs/settings.zh-CN.md)，按 **End** 确认能否看到预览，再退出预览，在实际游玩中复现。
 
 附上一小段脱敏日志，保留启动版本、相关频道或报错信息。删去姓名、绝对路径、原始内存、私密链接和无关事件。安全问题请走[私密报告](SECURITY.md#中文)。
 
@@ -34,11 +34,15 @@ python -m unittest discover -s scripts -p "test_*.py"
 ```
 
 - 用尽量小的测试样本复现问题。修复时间同步时覆盖切换前后一帧，调整布局时检查双语短句、折行和原生对白预留区域。
-- 在 PowerShell 中设置 `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"`，运行 `cargo test --locked -p leonida-asi police_tests::pixels` 可导出预览图。首页使用 `gallery-2160p.png`。
+- 在 PowerShell 中设置 `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"`，运行 `cargo test --locked -p leonida-asi police_tests::pixels` 可导出预览图。只看面板时将筛选词换成 `settings_pages_draw`，对照检查 720p、1080p 和 2160p 下的中英文截图。
 - 扩展测试可将 `LEONIDASUB_TEST_GAME_EXE` 设为本机 1.0.2.1 可执行文件的路径，将 `LEONIDASUB_TEST_DB_DIR` 设为兼容的 GameSub 库目录。详见[警频检查指南](docs/police.md)。只做合成测试时无需设置这两个变量。
 - 每份拉取请求聚焦一个问题，说明玩家能看到的变化、测试方式和配置改动。区分合成样本、预览和实机结果。
 
 ## 数据与翻译
+
+[游戏内设置](docs/settings.zh-CN.md)的文字集中在[界面词库](crates/leonida-core/src/i18n.rs)。词条依次写固定标识、英文和简体中文，例如 `Outline: "Text outline", "文字描边";`。标签尽量简短，保留配置键和语言标记。[面板逻辑](crates/leonida-core/src/panel.rs)负责选词，渲染器负责排版。
+
+运行 `cargo test --locked -p leonida-core` 检查两种译文、缺译回退英文和字幕语言的独立切换。提交时附上改动中最长标签的截图。增加界面语言还需补齐语言识别、菜单选项和来回切换测试。
 
 使用自拟台词和合成测试数据。提交内容不要包含游戏文件、存档、字体、提取的游戏对白、歌词或数据库压缩包。沿用上游代码、数据定义或界面设计时，请在[中英文署名页](NOTICE.md#简体中文)写明作者、原始版本、许可和本项目的改动。
 

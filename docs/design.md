@@ -42,6 +42,12 @@ The script resolves ViceHook exports dynamically. There are 19 required exports.
 - The [inline host](../crates/leonida-render/src/inline.rs) binds to the game window and reacts to visibility, resize and owner replacement. Menu and focus transitions hide the overlay. A heartbeat also hides it if script ticks stop.
 - [Fiber-local cleanup](../crates/leonida-asi/src/lifetime.rs) releases the active session on script deletion. Workers finish independently. A second loaded copy cannot register a second active session.
 
+## In-game settings on main
+
+The [settings panel](settings.md) shares the HUD surface. It stays usable with subtitles hidden or fully transparent. The [ViceHook callback](../crates/leonida-asi/src/input.rs) queues key presses for the script thread without activating a window. It checks focus, text input, modifiers and key repeats. Focus loss closes the panel. A paused script discards pending input when it resumes.
+
+The [configuration watcher](../crates/leonida-core/src/config.rs) validates edits, updates only changed fields and checks for outside edits before replacing the file. Invalid reloads leave the active settings in place. The [interface catalog](../crates/leonida-core/src/i18n.rs) resolves the menu language independently of the database. Each channel tries the requested translation, Simplified Chinese, a matching language family and finally the first available library in tag order.
+
 ## Verification
 
 [Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise six audio addresses. Live startup and [dispatch checks](police.en.md) cover the game itself.

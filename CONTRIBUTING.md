@@ -6,7 +6,7 @@ We welcome issues and pull requests in English and Chinese.
 
 ## Report a problem
 
-Start with the [issue forms](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose). Tell us the game build, compatibility layer, ViceHook version, resolution, HDR setting, subtitle language and affected channel. Check whether **End** shows the preview, then leave the preview before reproducing a live issue.
+Start with the [issue forms](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose). Tell us the game build, compatibility layer, ViceHook version, resolution, HDR setting, subtitle language and affected channel. Close [settings](docs/settings.md) before testing **End** for the preview. Exit the preview before reproducing a live issue.
 
 A short sanitized log excerpt helps. Include the startup version and the relevant channel or error lines. Remove names, absolute paths, raw memory, private links and unrelated events. Use [private reporting](SECURITY.md) for vulnerabilities.
 
@@ -34,11 +34,15 @@ python -m unittest discover -s scripts -p "test_*.py"
 ```
 
 - Use a small fixture that reproduces the defect. For a timing fix, include the frame before and after a transition. For layout changes, check short and wrapped bilingual lines and the native dialogue band.
-- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi police_tests::pixels`. The README uses `gallery-2160p.png`.
+- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi police_tests::pixels`. For the panel alone, use the filter `settings_pages_draw`. Check the 720p, 1080p and 2160p crops in both languages.
 - Optional tests use `LEONIDASUB_TEST_GAME_EXE` for a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` for a compatible GameSub folder. The [dispatch guide](docs/police.en.md) lists the checks. Leave both variables unset for synthetic tests.
 - Keep a pull request focused. Explain the effect on players, how you tested it and any changes to settings. Identify whether evidence came from fixtures, preview or live gameplay.
 
 ## Data and translation
+
+For [in-game settings](docs/settings.md), edit the [message catalog](crates/leonida-core/src/i18n.rs). Each entry pairs a stable ID with English and Simplified Chinese text, as in `Outline: "Text outline", "文字描边";`. Keep labels short and leave configuration keys and language tags unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
+
+Run `cargo test --locked -p leonida-core` to check both translations, English fallback and independent subtitle selection. Include a screenshot of the longest changed label. A new interface language also needs locale resolution, a menu choice and a round-trip test.
 
 Use invented lines and synthetic fixtures in this repository. Keep game binaries, saves, font files, ripped dialogue, lyrics and database archives out of commits. For upstream code, data definitions or design work, credit the authors in both languages in [NOTICE.md](NOTICE.md#english). Link the source revision and license, and describe what you adapted.
 

@@ -5,15 +5,20 @@ body:
   - type: markdown
     attributes:
       value: |
-        English and Chinese are welcome. Please remove personal paths and account names. Keep game files, subtitle databases and memory dumps off the issue.
-        可以用中文填写。请隐去个人路径和账号名，勿上传游戏文件、字幕库或内存转储。
+        Public reports are visible to everyone. Remove names, local paths, tokens and signed URLs. Omit full logs, setup reports, game files, saves, databases and dumps. [Report security issues privately](https://github.com/Rakanrkk/LeonidaSub/security/advisories/new).
+        这里的反馈公开可见。请隐去账号、个人路径、令牌和签名网址。勿上传完整日志、安装报告、游戏文件、存档、字幕库或转储。[安全问题请私密提交](https://github.com/Rakanrkk/LeonidaSub/security/advisories/new)。
   - type: dropdown
     id: area
     attributes:
       label: Affected feature · 出问题的功能
       multiple: true
       options:
-        - Installation or update · 安装或更新
+        - Install or update · 安装或更新
+        - Library download or resume · 字幕库下载或续传
+        - Repair or uninstall · 修复或卸载
+        - Settings and shortcuts · 设置与快捷键
+        - Interface language · 界面语言
+        - Subtitle language or fallback · 字幕语言或频道回退
         - Radio dialogue · 汽车电台
         - Music lyrics · 歌词
         - Pedestrian dialogue · 路人字幕
@@ -27,24 +32,36 @@ body:
     id: versions
     attributes:
       label: Versions · 版本
-      description: LeonidaSub, ViceHook, game build and compatibility layer. 填写插件、ViceHook、游戏和兼容层版本。
+      description: Give the release tag or build commit. For upgrades, include both versions. For gameplay, add ViceHook, game build and layer. 填写版本标签或构建提交。升级问题请写明前后版本，实机问题补充 ViceHook、游戏和兼容层版本。
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where did it happen? · 出现场景
+      options:
+        - Setup or updater · 安装器或更新器
+        - In-game preview · 游戏内预览
+        - Single-player gameplay · 单人游戏实景
+        - Test fixture · 测试样本
     validations:
       required: true
   - type: input
     id: display
     attributes:
       label: Display and language · 显示与语言
-      placeholder: Windows 11, 2560 × 1440, SDR, zh-Hans, bilingual
+      description: For a language issue, give the interface language, selected subtitle language and actual language for that channel. 语言问题请区分界面语言、所选字幕语言与该频道实际显示的语言。
+      placeholder: Windows 11, 2560 × 1440, HDR, UI en, subtitles zh-Hant, NPC zh-Hans
   - type: textarea
     id: reproduce
     attributes:
       label: How to reproduce · 复现步骤
-      description: Include what you expected and what happened. When relevant, does End show the preview? 描述预期与实际现象，显示问题请补充 End 预览能否出现。
+      description: |
+        Describe the action, expected result and actual result. For setup, name the failing step and whether the library was reused or downloaded. For captions, specify the channel, whether the line was audible and whether End opens the preview.
+        描述操作、预期和实际结果。安装问题注明失败步骤和字幕库来源。字幕问题请说明频道、当时能否听到对应语音，以及 End 能否打开预览。
     validations:
       required: true
   - type: textarea
     id: log
     attributes:
       label: Relevant log lines · 相关日志片段
-      description: Copy the relevant error or startup lines from LeonidaSub.probe.log or the installer. 仅粘贴相关报错或启动信息。
+      description: Paste only the relevant redacted error and timestamp. For a checksum mismatch include the filename, release tag and SHA-256. 只贴脱敏后的报错和时间。校验失败请注明文件名、标签和 SHA-256。
       render: text

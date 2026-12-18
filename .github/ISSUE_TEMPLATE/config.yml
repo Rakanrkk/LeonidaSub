@@ -6,3 +6,6 @@ contact_links:
   - name: Installation and controls · 安装与按键
     url: https://github.com/Rakanrkk/LeonidaSub#installation
     about: Check the installation steps, channel switches and troubleshooting guide. 先查看安装步骤与频道开关。
+  - name: Repair and uninstall · 修复与卸载
+    url: https://github.com/Rakanrkk/LeonidaSub/blob/main/docs/installer.md#repair-and-uninstall
+    about: Check which files Setup can restore or remove. 查看可修复或移除的文件范围。

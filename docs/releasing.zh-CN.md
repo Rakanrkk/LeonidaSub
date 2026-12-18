@@ -6,23 +6,35 @@
 
 ## 准备候选版本
 
-更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，例如 `## v0.1.3 (2026-12-14)`。标题下的正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南，确保署名一致。将下方的标签改成目标版本。任一步失败都应先停止发布。
+更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南。下方命令从工作区版本读取标签。任一步失败都应先停止发布。
 
 ```bash
-tag=v0.1.3
+tag=$(python -c 'from scripts.package_release import TAG; print(TAG)')
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
-python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
+(cd target/dist && sha256sum --check --strict SHA256SUMS.txt LeonidaSub-Setup-windows-x64.exe.sha256)
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
 LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
 `GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
 
-[安装器指南](installer.md)说明目录探测、静默检查和本地离线打包方法。公开发布仅上传在线 EXE、ZIP 和各自的校验文件。
+保留项目的 [MIT 许可](../LICENSE)、[NOTICE.md](../NOTICE.md#简体中文) 和 `THIRD-PARTY-LICENSES.txt`。核对 NativeDB 的来源、改动说明及 CC BY 4.0 全文，保留适用社区译文的署名和 CC BY-SA 4.0 全文。公开发布仅上传在线安装器、ZIP 和各自的校验文件。[离线字幕库](installer.md#what-the-public-terms-cover)留在本地。
+
+## 验证安装与更新
+
+在独立插件目录安装上一稳定版，自定义一项设置，记录 TOML、字幕库和一个无关插件的哈希。用候选版升级，逐一核对程序文件与候选 ZIP、`LeonidaSub.install.json`。字幕库位置不变时，前三项哈希都应保持一致。另按[安装器指南](installer.md)测试字幕库迁移。
+
+在中英文界面分别测试[离线修复和卸载](installer.md#repair-and-uninstall)。检查缺失文件能否补齐、确认后能否另存本地改动、文件被占用时能否回滚，以及卸载后有改动的文件是否保留。检查仍在原位的自定义 ASI 是否列在结果中。命令行操作先用 `--check` 预演。下载器有改动时，运行断流测试和真实字幕库恢复测试。后者最多下载 165 MiB，需预留 3 GiB 磁盘空间。
+
+```bash
+cargo test --locked -p leonida-pack retry_resumes_truncation_and_discards_corrupt_data
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch-recovery
+```
 
 ## 测试插件
 
@@ -43,6 +55,8 @@ python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dis
 ```
 
 回到游戏按一次 **Insert**，重载全部 ViceHook 插件。运行 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"` 检查启动记录。按 **End** 打开预览，再按一次退出。听到一次有字幕的警频播报后，用 `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` 核对本次启动中的语音进度、字幕匹配和实际出字记录。实机检查切歌、路人语音以及[战术板显隐](police.md)。确认汽车电台字幕在原生对白上方，警频字幕在下方，战术板避开人物状态条。检查排队阶段无字幕、语音起播后再出字。追捕中保持电台静默超过 45 秒，核对情报仍在，清星后收板。
+
+每项结果注明提交与 ASI 哈希，区分合成样本、**End** 预览和单人实机。零星且听不到警频时应无警频字幕。真实播报要对照可听台词、画面时间和日志事件。分别核对[界面语言与各频道的字幕回退](settings.zh-CN.md)，验证游戏失焦后不拦截前台应用的按键。对外只提供脱敏片段，隐去账号、个人路径和签名网址，勿附完整日志或安装报告。
 
 ## 发布与验收
 
@@ -70,7 +84,11 @@ python scripts/verify_release.py "$tag" --output "target/verified/$tag"
 LEONIDASUB_TEST_RELEASE_DIR="target/verified/$tag" cargo test --locked -p leonida-pack installs_packaged_release
 ```
 
-验收脚本会比对标签指向的提交和 `HEAD`，确认发布的是正式版，检查附件名称、大小、GitHub 提供的摘要（如有）、`SHA256SUMS.txt` 和 ZIP 内容。记录公开下载链接及哈希值。运行 `target/release/leonidasub-pack.exe update --check`，确认显示的最新标签符合预期。
+验收脚本会比对标签指向的提交和 `HEAD`，确认发布的是正式版，检查附件名称、大小、GitHub 提供的摘要、两份校验文件和 ZIP 内容。将下载的安装器与同一标签的 ZIP 配对实测，记录公开下载链接及哈希值。运行 `target/release/leonidasub-pack.exe update --check`，确认显示的最新标签符合预期。
+
+```bash
+python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.exe"
+```
 
 ## 故障恢复
 

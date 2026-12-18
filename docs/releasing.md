@@ -6,23 +6,35 @@ Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/w
 
 ## Prepare the candidate
 
-Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Write the GitHub release notes under one dated [changelog](../CHANGELOG.md) heading, e.g. `## v0.1.3 (2026-12-14)`. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages. Link [the full credits](../NOTICE.md#english) and check the archive’s two guides against them. Set the corresponding tag below. Stop on any failure.
+Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Give this version a single dated [changelog](../CHANGELOG.md) heading. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages and link [the full credits](../NOTICE.md#english). Check both archived guides. The tag below comes from the workspace version. Stop on any failure.
 
 ```bash
-tag=v0.1.3
+tag=$(python -c 'from scripts.package_release import TAG; print(TAG)')
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
-python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
+(cd target/dist && sha256sum --check --strict SHA256SUMS.txt LeonidaSub-Setup-windows-x64.exe.sha256)
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
 LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
 `GITHUB_REF` enables local tag and date checks. Packaging calls [third_party_licenses.py](../scripts/third_party_licenses.py) for the locked dependencies. Review links, notices and ZIP contents. Exclude personal settings, logs, game files, credentials and subtitle databases. Recheck an existing ZIP and adjacent checksum with `python scripts/package_release.py --verify-only --output target/dist`.
 
-The [installer guide](installer.md) covers discovery, silent checks and building a local offline installer. Publish only the online EXE, ZIP and their checksums.
+Keep the project [MIT notice](../LICENSE), [NOTICE.md](../NOTICE.md#licenses-and-distribution) and `THIRD-PARTY-LICENSES.txt` together. Check the NativeDB attribution, modification notes and CC BY 4.0 text. Keep the translation credits and CC BY-SA 4.0 text for covered contributions. The public release contains only the online installer, ZIP and their matching checksums. Keep the [offline library](installer.md#what-the-public-terms-cover) local.
+
+## Verify setup and updates
+
+Use an isolated mods folder. Install the previous stable release, customize a setting and record the hashes of the TOML, database and an unrelated plugin. Upgrade with the candidate. Check the program files against the candidate ZIP and `LeonidaSub.install.json`. When the library stays in place, all three original hashes must match. Check redirection separately with the [installer guide](installer.md).
+
+Run [offline repair and uninstall](installer.md#repair-and-uninstall) in English and Chinese. Check the missing-file repair, explicit recovery of edited files, locked-file rollback and preservation of edited files on removal. Verify that modified ASIs left in place appear in the result. Use `--check` before each command-line action. For downloader changes run the interruption test and a transfer with the real library. The latter can download up to 165 MiB and needs 3 GiB of disk space.
+
+```bash
+cargo test --locked -p leonida-pack retry_resumes_truncation_and_discards_corrupt_data
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch-recovery
+```
 
 ## Exercise the plugin
 
@@ -43,6 +55,8 @@ python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dis
 ```
 
 Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. After hearing a captioned call, run `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` to check for audio progress, a track match and live caption output since the latest startup. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.en.md) clear of native status bars. Check that queued speech stays silent on screen until audio starts. During a pursuit, check the board after 45 seconds of radio silence and again when the pursuit ends.
+
+Record the commit and ASI hash with each result. Label fixture, **End** preview and live gameplay separately. Check that zero wanted stars and silence produce no dispatch captions. On a live call, match the audible line, screen timestamp and probe event. Verify [interface language and per-channel fallback](settings.md) separately. Check that focus loss leaves the foreground application’s shortcuts alone. Save only redacted excerpts for public reports. Exclude account names, personal paths, signed URLs, full logs and setup reports.
 
 ## Publish and verify
 
@@ -70,7 +84,11 @@ python scripts/verify_release.py "$tag" --output "target/verified/$tag"
 LEONIDASUB_TEST_RELEASE_DIR="target/verified/$tag" cargo test --locked -p leonida-pack installs_packaged_release
 ```
 
-Verification covers the tag commit against `HEAD`, stable release status, asset names and sizes, available GitHub digests, `SHA256SUMS.txt` and ZIP contents. Record the public links and hashes. Confirm `target/release/leonidasub-pack.exe update --check` reports the expected latest tag.
+Verification checks the tag against `HEAD`, stable release status, asset names and sizes, available GitHub digests, both checksum files and ZIP contents. Test the downloaded installer against the ZIP from that same tag. Record both public links and hashes. Confirm `target/release/leonidasub-pack.exe update --check` reports the expected latest tag.
+
+```bash
+python scripts/test_setup.py "target/verified/$tag/LeonidaSub-Setup-windows-x64.exe"
+```
 
 ## Recover
 

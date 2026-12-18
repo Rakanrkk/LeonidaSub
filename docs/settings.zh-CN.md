@@ -2,7 +2,7 @@
 
 [English](settings.md) · 简体中文
 
-面板是[主分支](../CONTRIBUTING.zh-CN.md#在-windows-x64-上构建)中尚未发布的功能。使用 [v0.1.6](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.6) 时，显隐和双语快捷键只对本次游玩生效。要保存偏好，请编辑 ASI 同目录的 `LeonidaSub.toml`。
+游戏内设置面板需要 v0.2.0 或更高版本。[从旧版本升级](../README.zh-CN.md#更新与卸载)会保留已有设置。使用 v0.1.6 时，编辑 ASI 同目录的 `LeonidaSub.toml` 即可保存偏好。
 
 ## 快速上手
 

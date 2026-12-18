@@ -2,7 +2,7 @@
 
 English · [简体中文](settings.zh-CN.md)
 
-The panel is part of the [unreleased main branch](../CONTRIBUTING.md#build-on-windows-x64). In [v0.1.6](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v0.1.6), edit `LeonidaSub.toml` beside the ASI to save preferences. Visibility and bilingual shortcuts in that release last for the session.
+The panel requires v0.2.0 or later. [Upgrade from an earlier version](../README.md#updating-and-removal) to keep your existing settings. On v0.1.6, edit `LeonidaSub.toml` beside the ASI to save preferences.
 
 ## Quick tips
 

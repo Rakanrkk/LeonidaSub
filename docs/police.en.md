@@ -17,6 +17,7 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 | Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=19/19` and the plugin version. |
 | Preview or captions missing | Look for `Overlay: InlineDComp OK` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
 | Police speech has no captions | Check `DB Ready` for `police=true`, `[M3]` for active speech and `[M3_HIT]` for a match. Check `police.display` and `show_caption`. |
+| A brief officer reply is missing | Some replies lack a unique match. If you see `[M3_MISS]`, report the time, source (`via`), wave ID and duration. Similar words may occur in several recordings. |
 | Captions appear at the wrong time | `[M3_WAIT]` means playback is pending. Check `clock`, `elapsed_ms` and `wait_s` in `[M3_START]`, then compare `[M3_HIT]` for the same `wave` with `[M3_DRAW]`. `sound_ms` is the recording length. |
 | A call plays without a board | `W` is the game’s wanted level. A phase change or a routine call can produce `card=false`. If a report adds information during an active pursuit, check `show_status_card`. |
 | The log and screen seem to disagree | `[M3_DRAW]` records changes to the set of visible layers and manual snapshots. The preview sets `preview=true`. Leave the preview before checking live calls. |

@@ -17,6 +17,7 @@
 | 切换插件后没有反应 | 看最新的 `ViceHook: hook=` 启动行。1.0.2.1 完整匹配时有 `anchors=19/19` 和插件版本。 |
 | 预览或字幕不可见 | 找 `Overlay: InlineDComp OK` 和 `[OVERLAY_ERR]`。确认游戏在前台，`render.opacity` 大于 0.01。 |
 | 警频无字幕 | 看 `DB Ready` 是否有 `police=true`，`[M3]` 是否有活动语音，`[M3_HIT]` 是否命中。检查 `police.display` 和 `show_caption`。 |
+| 漏掉警员的简短回应 | 部分回应无法唯一匹配录音。遇到 `[M3_MISS]` 时，请附上当时的时间、音源 `via`、录音编号 `wave` 和时长。相近台词可能对应多条录音。 |
 | 字幕时机异常 | `[M3_WAIT]` 表示等待起播。看 `[M3_START]` 里的 `clock`、`elapsed_ms` 和 `wait_s`，再比对同一 `wave` 的 `[M3_HIT]` 和 `[M3_DRAW]`。`sound_ms` 是录音总长。 |
 | 听到播报却没有战术板 | `W` 表示原生通缉等级。仅阶段变化或普通呼叫时，`card=false` 正常。收到额外情报且仍在通缉时检查 `show_status_card`。 |
 | 画面和日志看似对不上 | `[M3_DRAW]` 在图层组合变化或手动诊断时记录。预览带 `preview=true`，退出后再核实实况。 |

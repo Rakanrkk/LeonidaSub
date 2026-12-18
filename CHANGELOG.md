@@ -2,14 +2,14 @@
 
 ## v0.2.0 (2026-12-19)
 
-**游戏内设置与安装维护。** 退出游戏，运行新版 [Windows 安装器](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.2.0/LeonidaSub-Setup-windows-x64.exe)，选择「安装或升级」。已有的配置与字幕库会保留。也可双击插件目录里的 `update-leonidasub.bat`。
+**游戏内设置与安装维护。** 退出游戏，运行新版 [Windows 安装器](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.2.0/LeonidaSub-Setup-windows-x64.exe)，选择「安装或升级」。已有的配置与字幕库会保留。改过插件程序文件时，请使用新版安装器，旧版批处理可能覆盖本地修改。
 
 - 按 `\` 打开游戏内设置。**End** 换页，**PgUp / PgDn** 选行，减号或等号调整并保存。可选中英文界面、各频道显示模式、字号、描边、透明度、路人距离、同屏人数及快捷键。
 - 关闭面板后，按英文分号切换字幕语言，**PgUp** 显隐，**PgDn** 切换译文和双语。路人和警频缺少繁体字幕时使用简体。无星时开始的警频仍默认隐藏。
 - 多人同时开口时，优先给正在说话的人留位置，再安排淡出的字幕。双语长句按画面宽度换行。
 - 安装器读取同目录的原版字幕 ZIP，并行下载缺少的部分。中断后重试可复用已校验数据。离线修复和卸载均保留配置、字幕库与其他模组。
 
-**In-game settings and installer maintenance.** Close the game and run the new [Windows installer](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.2.0/LeonidaSub-Setup-windows-x64.exe). Choose **Install or update** to keep your settings and subtitle library. You can also run `update-leonidasub.bat` in the plugin folder.
+**In-game settings and installer maintenance.** Close the game and run the new [Windows installer](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.2.0/LeonidaSub-Setup-windows-x64.exe). Choose **Install or update** to keep your settings and subtitle library. Use the new installer if you edited any program files. Older batch updaters may overwrite local changes.
 
 - Press `\` to open settings. **End** changes pages, **PgUp / PgDn** select a row and **− / =** adjust and save it. Choose the interface language, channel modes, size, outlines, opacity, distance, visible speaker count and shortcuts.
 - With settings closed, the semicolon key changes subtitle language. **PgUp** toggles visibility and **PgDn** switches between translated and bilingual captions. Missing Traditional Chinese tracks use Simplified Chinese. Dispatch calls starting at zero stars remain hidden by default.

@@ -8,7 +8,7 @@ The online EXE carries the same plugin and tools as the ZIP. When no complete li
 
 ### Slow or interrupted connections
 
-The ZIP lookup, parallel transfers and retry cache described here are available in source builds on `main`. The v0.1.6 installer can reuse a complete GameSub folder or download the full library.
+ZIP lookup, parallel transfers and the retry cache require Setup v0.2.0 or later.
 
 If you already have the original Music, Radio, NPC or Police ZIPs, leave them unopened with their original filenames next to the installer. Setup reads the parts it needs, even if only one ZIP is available. All four matching ZIPs allow installation without contacting GitHub. A complete GameSub directory can be selected directly.
 
@@ -72,7 +72,7 @@ Setup stages files on the destination volume. It checks the game process and con
 
 ## Repair and uninstall
 
-These maintenance options require a build that includes the maintenance menu. The published v0.1.6 EXE predates them. Run Setup again and choose your active ViceHook folder. Setup follows the Windows UI language. To use a different language for one run, set `LEONIDASUB_SETUP_LANGUAGE` to `en` or `zh` in the launching process.
+Run Setup v0.2.0 or later again and choose your active ViceHook folder. Setup follows the Windows UI language. To use a different language for one run, set `LEONIDASUB_SETUP_LANGUAGE` to `en` or `zh` in the launching process.
 
 - **Install or update** checks the subtitle library and reuses a complete copy. Use this when a channel is missing.
 - **Repair offline** restores missing or outdated program files from the EXE, even if the configuration cannot be parsed. It never downloads subtitles or changes your TOML. If you edited program files, review the list. **Save changes and repair** keeps those exact files under `LeonidaSub/recovered-*/` before restoring the packaged versions.

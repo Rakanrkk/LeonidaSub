@@ -16,9 +16,9 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 
 ### Internationalization (i18n)
 
-The [settings panel on main](docs/settings.md) adds English and Simplified Chinese controls, a saved interface language and per-channel subtitle language indicators. The published v0.1.6 uses file-based settings. [Translation guidance](CONTRIBUTING.md#data-and-translation) covers the panel catalog and screenshot tests.
+The [v0.2.0 settings panel](docs/settings.md) offers English and Simplified Chinese controls and shows the subtitle language in use for each channel. [Windows Setup](docs/installer.md#repair-and-uninstall) follows the system language. [Translation guidance](CONTRIBUTING.md#data-and-translation) covers the panel catalog and screenshot tests.
 
-- Extend the catalog to dispatch labels, setup, download progress and updater errors. Keep command names and machine-readable fields stable.
+- Bring dispatch labels, setup dialogs, download progress and updater errors into the shared catalog. Keep command names and machine-readable fields stable.
 - Test partial community packs, missing translations and long lines across writing systems. Check font fallback, wrapping and safe areas during play.
 - Check placeholders when adding formatted messages. Publish a glossary with new language packs.
 
@@ -36,7 +36,7 @@ The [settings panel on main](docs/settings.md) adds English and Simplified Chine
 
 ### 国际化计划（i18n）
 
-[主分支的设置面板](docs/settings.zh-CN.md)提供简体中文和英文界面，记住界面语言，并显示各频道实际采用的字幕语言。已发布的 v0.1.6 通过配置文件保存设置。[翻译指南](CONTRIBUTING.zh-CN.md#数据与翻译)介绍面板词库和截图测试。
+[v0.2.0 的设置面板](docs/settings.zh-CN.md)提供简体中文和英文界面，并显示各频道实际采用的字幕语言。[Windows 安装器](docs/installer.md#repair-and-uninstall)跟随系统语言。[翻译指南](CONTRIBUTING.zh-CN.md#数据与翻译)介绍面板词库和截图测试。
 
 - 将警频标签、安装提示、下载进度和更新报错接入词库，保留命令名和供程序读取的字段。
 - 用部分频道缺失的社区字幕库、缺译内容和多种文字的长句测试字体回退、换行和游戏安全区。

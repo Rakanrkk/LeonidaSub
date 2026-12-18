@@ -33,7 +33,15 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 
 ## 安装
 
-实测环境为 Windows x64、GTA VI 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`）、Larp 和 ViceHook `0.3.4`。其他游戏版本和兼容层仍需实机验证。游戏、加载器和字幕库均需单独准备。
+实测环境为 Windows x64、GTA VI 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`）、Larp 和 ViceHook `0.3.4`。其他游戏版本和兼容层仍需实机验证。
+
+### 一键安装
+
+装好 [ViceHook](https://github.com/0x000NULL/vicehook#install) 后退出游戏。在[发行版](https://github.com/Rakanrkk/LeonidaSub/releases)中下载并运行 `LeonidaSub-Setup-windows-x64.exe`，核对插件目录，点 **一键安装**。发现多个 ViceHook 时，选择启动游戏所用的那一份。进入单人游戏后按 **End** 预览布局。
+
+安装器会先检查已有的四路字幕库。可手动选择 GSO 的 `db/GameSub`。找不到完整库时自动下载约 165 MiB，预留 3 GiB。已有配置和旧库会保留。需要修改库路径时，原配置保存在 `LeonidaSub/backup-*/`。
+
+### 手动安装 ZIP
 
 1. 按所用兼容层的说明安装 [ViceHook](https://github.com/0x000NULL/vicehook#install)。找到正在生效的 `ViceHook.dll`，插件只装在它所在的目录。
 2. 下载 [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip)，解压到临时文件夹。初次安装时，将下面六个文件复制到插件目录。
@@ -110,7 +118,7 @@ show_major_event_banner = false
 | 按 **End** 没有画面 | 回到正常游玩画面，按一次 **Page Up** 再试。检查 ASI 旁的日志是否有 `InlineDComp OK`，确认 ViceHook 只加载了一份插件。 |
 | 预览正常，游戏中没有字幕 | 退出预览，在日志里找 `DB Ready` 和对应频道数量。确认 `db_dir` 指向包含各频道子目录的文件夹。 |
 | 有警频字幕，没看到战术板 | 单纯升星或一般呼叫不会开板。详见[警频识别与显示条件](docs/police.md)。 |
-| 下载中断 | 重新运行安装器，会复用已安装的有效文件。选项 2 会保留之前下载的警频库。 |
+| 下载中断 | 重新运行 EXE 重试。使用 ZIP 内的 `install-subtitles.bat` 时，可以复用已下载的有效文件，选项 2 会保留已有警频库。 |
 
 [反馈问题](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [构建与贡献](CONTRIBUTING.zh-CN.md) · [项目设计](docs/design.zh-CN.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md#中文)
 

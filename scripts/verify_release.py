@@ -15,12 +15,14 @@ from typing import NamedTuple
 
 if __package__:
     from . import package_release as package
+    from .package_setup import SETUP
 else:
     import package_release as package
+    from package_setup import SETUP
 
 REPO = "Rakanrkk/LeonidaSub"
 RELEASES = f"https://github.com/{REPO}/releases"
-FILES = (package.ARCHIVE, package.SUMS)
+FILES = (package.ARCHIVE, package.SUMS, SETUP, SETUP + ".sha256")
 
 
 class Asset(NamedTuple):
@@ -82,7 +84,7 @@ def published_assets(tag: str, commit: str) -> dict[str, Asset]:
         raise ValueError(f"Expected a published stable release for {tag}")
     items = release.get("assets")
     if not isinstance(items, list) or len(items) != len(FILES):
-        raise ValueError(f"Expected exactly {package.ARCHIVE} and {package.SUMS}")
+        raise ValueError(f"Expected exactly {', '.join(FILES)}")
     assets = {}
     for item in items:
         name = item.get("name") if isinstance(item, dict) else None
@@ -137,6 +139,9 @@ def verify(tag: str, output: Path) -> None:
         stage.mkdir()
         hashes = download(assets, stage)
         package.verify(stage)
+        digest = (stage / (SETUP + ".sha256")).read_text("ascii")
+        if digest != f"{hashes[SETUP]}  {SETUP}\n":
+            raise ValueError("Setup SHA-256 mismatch")
         if published_assets(tag, commit) != assets:
             raise ValueError("Release assets changed during verification")
         if os.path.lexists(output):

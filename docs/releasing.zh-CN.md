@@ -15,11 +15,15 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
+python scripts/package_setup.py --from-zip
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
 `GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
+
+[安装器指南](installer.md)说明目录探测、静默检查和本地离线打包方法。公开发布仅上传在线 EXE、ZIP 和各自的校验文件。
 
 ## 测试插件
 
@@ -60,7 +64,7 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
   git push origin "refs/tags/$tag"
 ```
 
-在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的两个附件，逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
+在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的四个附件，逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
 
 ```bash
 python scripts/verify_release.py "$tag" --output "target/verified/$tag"

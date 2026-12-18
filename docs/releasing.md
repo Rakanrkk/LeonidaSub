@@ -15,11 +15,15 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 python -m unittest discover -s scripts -p 'test_*.py'
 GITHUB_REF="refs/tags/$tag" python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
+python scripts/package_setup.py --from-zip
+python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 LEONIDASUB_TEST_RELEASE_DIR=target/dist cargo test --locked -p leonida-pack installs_packaged_release
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
 `GITHUB_REF` enables local tag and date checks. Packaging calls [third_party_licenses.py](../scripts/third_party_licenses.py) for the locked dependencies. Review links, notices and ZIP contents. Exclude personal settings, logs, game files, credentials and subtitle databases. Recheck an existing ZIP and adjacent checksum with `python scripts/package_release.py --verify-only --output target/dist`.
+
+The [installer guide](installer.md) covers discovery, silent checks and building a local offline installer. Publish only the online EXE, ZIP and their checksums.
 
 ## Exercise the plugin
 
@@ -60,7 +64,7 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
   git push origin "refs/tags/$tag"
 ```
 
-Follow the tag run in [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml). CI re-downloads both draft assets, compares them with the build and rechecks the tag before publishing. Stay on the tagged commit and choose a fresh output directory.
+Follow the tag run in [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml). CI re-downloads all four draft assets, compares them with the build and rechecks the tag before publishing. Stay on the tagged commit and choose a fresh output directory.
 
 ```bash
 python scripts/verify_release.py "$tag" --output "target/verified/$tag"

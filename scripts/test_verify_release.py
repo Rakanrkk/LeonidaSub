@@ -32,6 +32,12 @@ class VerifyReleaseTests(unittest.TestCase):
             lambda name: fixture(name) if name in package.BINS else payload(name),
         ):
             package.package(self.root)
+        setup = self.root / release.SETUP
+        setup.write_bytes(fixture(setup.name))
+        digest = hashlib.sha256(setup.read_bytes()).hexdigest()
+        (self.root / (setup.name + ".sha256")).write_text(
+            f"{digest}  {setup.name}\n", encoding="ascii", newline="\n"
+        )
         self.files = [(self.root / name).read_bytes() for name in release.FILES]
         self.record = {
             "tag_name": TAG,
@@ -111,7 +117,7 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_rejects_unexpected_missing_and_invalid_assets(self):
-        first, second = self.record["assets"]
+        first, second, *extra = self.record["assets"]
         for items in (
             [first],
             [second, second],
@@ -122,12 +128,15 @@ class VerifyReleaseTests(unittest.TestCase):
             [first, dict(second, state="starter")],
             [first, dict(second, browser_download_url="https://example.com/")],
         ):
-            with patch.dict(self.record, assets=items), self.assertRaises(ValueError):
+            with (
+                patch.dict(self.record, assets=items + extra),
+                self.assertRaises(ValueError),
+            ):
                 release.verify(TAG, self.output)
         self.assertFalse(self.output.exists())
 
     def test_rejects_truncation_wrong_github_digest_and_invalid_sha256sums(self):
-        first, second = self.record["assets"]
+        first, second, *_ = self.record["assets"]
         with patch.dict(first, size=1), self.assertRaisesRegex(ValueError, "Size"):
             release.verify(TAG, self.output)
         with (
@@ -142,6 +151,13 @@ class VerifyReleaseTests(unittest.TestCase):
         ):
             release.verify(TAG, self.output)
         self.assertEqual({p.name for p in self.root.iterdir()}, set(release.FILES))
+
+    def test_invalid_setup_checksum_is_not_saved(self):
+        self.files[-1] = b"!" * len(self.files[-1])
+        self.record["assets"][-1]["digest"] = None
+        with self.assertRaisesRegex(ValueError, "Setup SHA-256"):
+            release.verify(TAG, self.output)
+        self.assertFalse(self.output.exists())
 
     def test_invalid_zip_with_matching_hashes_is_not_saved(self):
         self.files[0] = b"invalid zip"
@@ -160,7 +176,7 @@ class VerifyReleaseTests(unittest.TestCase):
             self.commit = "c" * 40
 
         def replace_asset(_):
-            self.record["assets"][0]["id"] = 3
+            self.record["assets"][0]["id"] = 5
 
         for side_effect in (move_tag, replace_asset):
             self.commit = COMMIT

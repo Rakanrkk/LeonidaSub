@@ -49,6 +49,11 @@ jobs:
       - name: Build and verify release archive
         run: python scripts/package_release.py --notes-file target/dist/RELEASE_NOTES.md
 
+      - name: Build and check the online installer
+        run: |
+          python scripts/package_setup.py --from-zip
+          python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe
+
       - name: Exercise the updater against the packaged release
         env:
           LEONIDASUB_TEST_RELEASE_DIR: target/dist
@@ -64,6 +69,8 @@ jobs:
           path: |
             target/dist/LeonidaSub-windows-x64.zip
             target/dist/SHA256SUMS.txt
+            target/dist/LeonidaSub-Setup-windows-x64.exe
+            target/dist/LeonidaSub-Setup-windows-x64.exe.sha256
             target/dist/RELEASE_NOTES.md
 
   release:
@@ -92,12 +99,14 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           zip=LeonidaSub-windows-x64.zip
+          setup=LeonidaSub-Setup-windows-x64.exe
           notes=RELEASE_NOTES.md
           test -s "$notes"
           verify_archive() {
             local sum
             sum=$(sha256sum "$zip")
             test "${sum%% *}  $zip" = "$(cat SHA256SUMS.txt)"
+            test "$(sha256sum "$setup")" = "$(cat "$setup.sha256")"
           }
           verify_archive
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
@@ -115,18 +124,20 @@ jobs:
           fi
           if [[ "$state" != published ]]; then
             test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
-            gh release upload "$tag" "$zip" SHA256SUMS.txt --clobber
+            gh release upload "$tag" "$zip" SHA256SUMS.txt "$setup" "$setup.sha256" --clobber
           fi
 
           gh release view "$tag" --json assets |
-            jq -e --arg zip "$zip" '([.assets[].name] | sort) == [$zip, "SHA256SUMS.txt"]'
-          gh release download "$tag" --pattern "$zip" --pattern SHA256SUMS.txt --dir remote
+            jq -e --arg zip "$zip" --arg setup "$setup" '([.assets[].name] | sort) == ([$zip, "SHA256SUMS.txt", $setup, ($setup + ".sha256")] | sort)'
+          gh release download "$tag" --pattern "$zip" --pattern SHA256SUMS.txt --pattern "$setup" --pattern "$setup.sha256" --dir remote
           (cd remote && verify_archive)
           if [[ "$state" == published ]]; then
             echo "$tag already published. Verified existing assets."
             exit 0
           fi
           cmp "$zip" "remote/$zip"
+          cmp "$setup" "remote/$setup"
+          cmp "$setup.sha256" "remote/$setup.sha256"
           cmp SHA256SUMS.txt remote/SHA256SUMS.txt
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           gh release edit "$tag" --tag "$tag" --verify-tag --draft=false --prerelease=false

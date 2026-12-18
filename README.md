@@ -33,7 +33,15 @@ LeonidaSub builds on [GameSub / LocalizationPlus](https://github.com/liusihang/V
 
 ## Installation
 
-Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp `1794606036`), Larp and ViceHook `0.3.4`. Other builds and compatibility layers need separate testing. The game, loader and subtitle databases are separate downloads.
+Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp `1794606036`), Larp and ViceHook `0.3.4`. Other builds and compatibility layers need separate testing.
+
+### Windows installer
+
+Install [ViceHook](https://github.com/0x000NULL/vicehook#install) and close the game. Run `LeonidaSub-Setup-windows-x64.exe` from [Releases](https://github.com/Rakanrkk/LeonidaSub/releases). Check the plugin directory and select **一键安装** (Install). If you have multiple copies of ViceHook, choose the one used to launch the game. Press **End** during single-player gameplay to preview the layout.
+
+Setup checks for a compatible four-channel library first. You can also select GSO’s `db/GameSub` manually. A fresh download is about 165 MiB and needs 3 GiB of free space. Setup preserves existing databases and settings. When changing the library path, it saves the original configuration under `LeonidaSub/backup-*/`.
+
+### Manual ZIP installation
 
 1. Set up [ViceHook](https://github.com/0x000NULL/vicehook#install) for your compatibility layer. Find the active plugin directory containing `ViceHook.dll`. Install LeonidaSub in that directory only.
 2. Download [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip). Extract to a temporary folder. For a first install, copy these files into the plugin directory.
@@ -110,7 +118,7 @@ To uninstall, close the game and remove the six LeonidaSub files and its log. Ke
 | **End** shows nothing | Return to gameplay, press **Page Up** once and try **End**. Look for `InlineDComp OK` in the log beside the ASI. Check that ViceHook loaded only one copy. |
 | Preview works, live captions do not | Exit preview. Find `DB Ready` and the affected channel counts in the log. Verify `db_dir` points to the folder **containing** the channel directories. |
 | Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.en.md). |
-| Download stopped | Run the installer again. It reuses complete files. Option 2 leaves any existing police files in place. |
+| Download stopped | Run the EXE again to retry. The ZIP’s `install-subtitles.bat` can reuse completed files and keeps the police library when you choose option 2. |
 
 [Report a problem](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [Contribute and build](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 

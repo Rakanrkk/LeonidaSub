@@ -6,13 +6,13 @@ use anyhow::{bail, ensure, Context, Result};
 use lzma_rust2::XzReader;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read},
+    io::{self, BufRead, BufReader, Cursor, Read},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows::Win32::{
@@ -73,17 +73,33 @@ pub fn preflight(target: &Installation) -> Result<()> {
     Ok(())
 }
 
-fn fetch(stage: &Path, to: &Path) -> Result<()> {
-    let result = Command::new(stage.join("leonidasub-pack.exe"))
+fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut child = Command::new(stage.join("leonidasub-pack.exe"))
         .current_dir(stage)
         .args(["fetch"])
         .arg(to)
+        .env(
+            "LEONIDASUB_ARCHIVES",
+            exe.parent().context("安装程序目录无效")?,
+        )
+        .env("LEONIDASUB_PROGRESS", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW.0)
-        .output()
+        .spawn()
         .context("无法启动字幕下载工具")?;
+    let reader = BufReader::new(child.stdout.take().unwrap());
+    let result = std::thread::scope(|scope| -> Result<_> {
+        let wait = scope.spawn(move || child.wait_with_output());
+        for line in reader.lines() {
+            progress(&line?);
+        }
+        Ok(wait.join().ok().context("等待下载工具时发生错误")??)
+    })?;
     ensure!(
         result.status.success(),
-        "下载字幕失败，请检查 GitHub 连接后重试。\n{}",
+        "字幕安装失败。请检查网络和磁盘空间后重试，已校验的缓存可继续使用。也可把 LocalizationPlus 2026.12.7 原版 ZIP 放在安装程序旁。\n{}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
     Ok(())
@@ -162,11 +178,7 @@ fn commit(mods: &Path, stage: tempfile::TempDir, plan: &Plan, config: bool) -> R
     Ok(())
 }
 
-pub fn install(
-    target: &Installation,
-    plan: &Plan,
-    downloading: impl FnOnce(&Path),
-) -> Result<[usize; 4]> {
+pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> Result<[usize; 4]> {
     let mods = &target.mods;
     preflight(target)?;
     ensure!(!discovery::running(target), "请先退出游戏再安装");
@@ -193,8 +205,7 @@ pub fn install(
     } else {
         let db = root.join("db");
         if BUNDLE.is_empty() {
-            downloading(&db);
-            fetch(root, &db)?;
+            fetch(root, &db, progress)?;
         } else {
             extract(BUNDLE, DATABASE, &db).context("解压字幕库失败，请检查可用磁盘空间")?;
         }

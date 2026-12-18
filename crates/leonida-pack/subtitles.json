@@ -1,0 +1,181 @@
+{
+  "version": "2026.12.7",
+  "chunk": 4194304,
+  "archives": [
+    {
+      "asset": "LocalizationPlus-Database-Music-2026.12.7.zip",
+      "size": 50673095,
+      "entries": {
+        "GameSub/music/subtitles.zh-Hans.sqlite": {
+          "offset": 46410568,
+          "method": 8,
+          "compressed": 1840709,
+          "size": 4603904,
+          "crc32": 3263410072,
+          "sha256": [
+            "18de4cf12f63684066e2704c5e1b82350326dd6a640630da0a69fc2fbc375f58"
+          ]
+        },
+        "GameSub/music/subtitles.zh-Hant.sqlite": {
+          "offset": 48251345,
+          "method": 8,
+          "compressed": 1842358,
+          "size": 4603904,
+          "crc32": 38248871,
+          "sha256": [
+            "e0a2a839eb9de7f74425949d5a52f6ef9bb45f5456949b9e311437a5039ee019"
+          ]
+        },
+        "GameSub/music/tracks.sqlite": {
+          "offset": 50093760,
+          "method": 8,
+          "compressed": 578684,
+          "size": 2981888,
+          "crc32": 1015838933,
+          "sha256": [
+            "ecc91742bd2ef9a0c0e7044f772b194b2ed34b487ce201ab90a89a6249837953"
+          ]
+        }
+      },
+      "id": 845312867
+    },
+    {
+      "asset": "LocalizationPlus-Database-Radio-2026.12.7.zip",
+      "size": 36241317,
+      "entries": {
+        "GameSub/radio/subtitles.zh-Hans.sqlite": {
+          "offset": 30791771,
+          "method": 8,
+          "compressed": 2424901,
+          "size": 6737920,
+          "crc32": 1916412360,
+          "sha256": [
+            "e745c55574ee13a54fd3b4b710b0ad2fd4e6586f03bff61049b027171b81d0af"
+          ]
+        },
+        "GameSub/radio/subtitles.zh-Hant.sqlite": {
+          "offset": 33216740,
+          "method": 8,
+          "compressed": 2427232,
+          "size": 6733824,
+          "crc32": 1749517386,
+          "sha256": [
+            "7e981fb2825eda83fd9f39516062889e97cb682c0f49427a188e485e133bedb4"
+          ]
+        },
+        "GameSub/radio/tracks.sqlite": {
+          "offset": 35644029,
+          "method": 8,
+          "compressed": 595647,
+          "size": 7536640,
+          "crc32": 1659453271,
+          "sha256": [
+            "de9572c29b2d9c01797700a5db29e9ab40fc6a03fad7de144caced965a76e730"
+          ]
+        }
+      },
+      "id": 845312868
+    },
+    {
+      "asset": "LocalizationPlus-Database-NPC-2026.12.7.zip",
+      "size": 83148109,
+      "entries": {
+        "GameSub/npc/conversations.json": {
+          "offset": 60,
+          "method": 8,
+          "compressed": 378917,
+          "size": 5193325,
+          "crc32": 3653911451,
+          "sha256": [
+            "1a356de8ab0c1bff714922fd9c2dd61a44c2d406e4c59cf430f0557f7097b828"
+          ]
+        },
+        "GameSub/npc/fingerprints.sqlite": {
+          "offset": 379287,
+          "method": 8,
+          "compressed": 6291148,
+          "size": 53387264,
+          "crc32": 1865802408,
+          "sha256": [
+            "ae574875244b42307e4e01551fa32aebf904772be274499494eb472e9e347ee1",
+            "357b370bbd961ca0032065a3a1ea2633770aa629d76c093fcacc2e9633d21439"
+          ]
+        },
+        "GameSub/npc/subtitles.zh-Hans.sqlite": {
+          "offset": 68246705,
+          "method": 8,
+          "compressed": 14900753,
+          "size": 40484864,
+          "crc32": 4032106150,
+          "sha256": [
+            "3f852dc811e6cd23f715185a3607739f1ae49ad429076e989159dc852fa0fd27",
+            "488386f0f4fa7283a37c3d60d9f839cb91b37a5c3943cf8e0d7569467d6dc2e3",
+            "654ef4d4f5b195d4099e666ce292d43be4a0764a994e772265b35b12f03e8036",
+            "221673677a67a37e512e5bdc0fe5c7c328674b48a5432e31da7e095bd028ebb8"
+          ]
+        }
+      },
+      "id": 845312869
+    },
+    {
+      "asset": "LocalizationPlus-Database-Police-2026.12.7.zip",
+      "size": 2003592198,
+      "entries": {
+        "GameSub/.distribution/police/unified.subtitles.zh-Hans.sqlite.zst": {
+          "offset": 615,
+          "method": 0,
+          "compressed": 51107672,
+          "size": 51107672,
+          "crc32": 1261367987,
+          "sha256": [
+            "00ec67e460ce1bd4ec3ac6073e3a614132d444aef333ec4cc34e5b5e11780f40",
+            "d76c2c5be116d791821f8c0760e3bde0edffd4d2e9bba7b31113bed082b1caff",
+            "1adc8aab3180a9d9157ab8087b91f116e41ef8ce5144bf698ae08b0379e72665",
+            "9d8019cd1e602a34cda149f7f00162e7dde581155d7b5e1de434fc6ef8078345",
+            "48bb8267669fe183e566d5bbb8a2e7fda878d0c91038f1b652fa886ef2388e9f",
+            "f8465f511f79f4ade021143586cddc3c47049565b03a7c44fb16184b35ec9c8f",
+            "cbaf2d43463e80a561cf151b2846224160b408a58d5a5f98c04c6b4fefbf6e26",
+            "3800bcc2c7dbcb9c652683b160b1cb96d62defbddee909ddb97efc04e5eeefb0",
+            "83f8da58b9dc6a78a56d72b9ab631952d3afd214831e31a3a5d8777c106dff80",
+            "6cc3734829473a93d69a39b761bd56cb5c5589b4260e05cd2be190ab769875be",
+            "e553abbb7777056109efbd5f521e71711e05cfbb1ff66631eb22d376063ee46b",
+            "5c2f6dd4049901221e6a5ba5b4ad59e179357bd92e93773868caaa11a98e830a",
+            "7e89d37de46122eb17d28a14d4b056a9923cfb10801b3060bde119347b7635ab"
+          ]
+        },
+        "GameSub/.distribution/police/police-metadata.sqlite.zst": {
+          "offset": 1913392582,
+          "method": 0,
+          "compressed": 90195952,
+          "size": 90195952,
+          "crc32": 2143487248,
+          "sha256": [
+            "564ebb710f92adf0f34a0f216cd12e4c44393d3df4577852f18451f3893926f7",
+            "93c09f605feb389d88210ef2b631b1d99e9f2392de7ac45268d7dddeb0da0c2c",
+            "7d9daa35fedee64c11a98f58a2c246f71e52b677436ea65d6f286b1706c66a2f",
+            "0be483956d49eebc9d4292a441e72a0944cb0837fb065b3ae1c0933e09fb5cde",
+            "643d888788bcfcb51efac961ed96d0bd0c8f2a60d64d733cb23e4547dc8f76fb",
+            "35731bc5ddcbcc891e5e65e86e3cac18afbc44a86725d55ef40cef0eacc4e83b",
+            "e792de17ce90d6c5230450b8f0d5e110b47460afd89fb879887fb86028cb89e2",
+            "a5a82d5dd9c2a2650acf5c00a401d35ba2bf07596ad8e940cf0ea4b7866cae35",
+            "03de1fb8f268d18cbb595f38b8add7ef62f0fbfeafc2dce2392288a108a60976",
+            "95cc747647bf095d8eef8c3490345eeffa2f2ac3ce17c88e679234935b03c28c",
+            "4019a26aa95f0256fb98b1077e4e3afacdf4626d9f856097711cffbccc8ca383",
+            "fd498cebf933f9e7e62d6e9d2dabf9602c16a6e2dfa01b88c1bd49ea7ad3d0fd",
+            "252b1406354b4133b1fbf9dd984dda9161740695b4c1b648fe09e67a1f9526e9",
+            "7b207a4fcf300bc102d136680c2656a140f35e70b7e0af73e43d39178b957808",
+            "418b4eaf329f6ee2941007a4c4a7ac3df46e29e0e1bc736e692dd1c486d0f385",
+            "4aca58806f4c4e1714acaf0239b93eb4598e1e1d9febbe4d1cda422be92467ac",
+            "f12148fb2671c442e1e1af0f2852e02d2a7e813084a3d613f2fd0def28039528",
+            "916c3e3283aae06204d46df1a6750c49e551194c4c23a7d3076801c07e173890",
+            "7097c58673aaf8fe43071a747c8e1e670e7eb7ede8455a72d6f64e52f2db1d9b",
+            "4a9a2a2285823a2e068c97ef9aca07830c54287495d392ea97e669f895651ee4",
+            "6ff4e2ce4fb92a998c7f60fc69311fff5d262a92dcaa20548b979810de7a23a5",
+            "f2b6a2791c5077e9944b510819e7a52ba8b2d9ac61ca95421dc73e1782dedb09"
+          ]
+        }
+      },
+      "id": 845314987
+    }
+  ]
+}

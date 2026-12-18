@@ -430,7 +430,9 @@ dependencies = [
  "leonida-db",
  "rusqlite",
  "ruzstd",
+ "serde",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 

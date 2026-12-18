@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        Mutex,
     },
     thread,
 };
@@ -30,45 +30,48 @@ use windows::{
 #[derive(Default)]
 struct Progress {
     done: AtomicBool,
-    staging: OnceLock<PathBuf>,
+    message: Mutex<Option<(String, Option<usize>)>>,
 }
 
-impl Progress {
-    fn status(&self) -> Option<String> {
-        let root = self.staging.get()?;
-        let mut bytes = 0;
-        let mut finished = 0;
-        let mut writing = "";
-        for (channel, label) in [
-            ("music", "歌词"),
-            ("radio", "汽车电台"),
-            ("npc", "路人对话"),
-            ("police", "警用电台"),
-        ] {
-            for file in std::fs::read_dir(root.join(channel))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if let Ok(meta) = std::fs::File::open(file.path()).and_then(|f| f.metadata()) {
-                    if file.file_name().to_string_lossy().contains(".part_") {
-                        writing = label;
-                    } else {
-                        finished += 1;
-                    }
-                    bytes += meta.len();
-                }
-            }
-        }
-        let total = install::DATABASE.lines().count();
-        if finished == total && writing.is_empty() {
-            return Some("正在验证四路字幕库".to_owned());
-        }
-        Some(format!(
-            "正在下载和解压{writing}　已完成 {finished} / {total} 个文件\n当前占用 {:.1} MiB",
-            bytes as f64 / 1048576.0
-        ))
+fn status(line: &str) -> Option<(String, Option<usize>)> {
+    if line == "[verify]" {
+        return Some(("正在校验四路字幕库".to_owned(), None));
     }
+    if line.starts_with("[extract] ") {
+        return Some(("正在解压字幕库".to_owned(), None));
+    }
+    let mut values = line
+        .strip_prefix("[download] ")?
+        .split_ascii_whitespace()
+        .map(|value| value.parse::<usize>().ok());
+    let received = values.next()??;
+    let total = values.next()??;
+    let local = values.next()??;
+    let rate = values.next()??;
+    let retries = values.next()??;
+    let ready = received.checked_add(local)?;
+    if total == 0 || ready > total {
+        return None;
+    }
+    let percent = ready.checked_mul(100)? / total;
+    let mib = |bytes: usize| bytes as f64 / 1048576.0;
+    let mut text = format!(
+        "正在准备字幕　{percent}%　{:.1} / {:.1} MiB",
+        mib(ready),
+        mib(total)
+    );
+    if local > 0 {
+        text.push_str(&format!("　已复用 {:.1} MiB", mib(local)));
+    }
+    if received > 0 {
+        text.push_str(&format!("\n平均下载速度 {:.2} MiB/s", mib(rate)));
+    } else if ready < total {
+        text.push_str("\n正在连接 GitHub");
+    }
+    if retries > 0 {
+        text.push_str(&format!("　已重试 {retries} 次"));
+    }
+    Some((text, Some(percent)))
 }
 
 fn dialog(
@@ -140,7 +143,29 @@ unsafe extern "system" fn progress(
             SendMessageW(window, TDM_CLICK_BUTTON.0 as u32, WPARAM(100), LPARAM(0));
         }
         TDN_TIMER => {
-            if let Some(text) = state.status() {
+            let next = state.message.lock().unwrap().take();
+            if let Some((text, percent)) = next {
+                let busy = WPARAM(usize::from(percent.is_none()));
+                SendMessageW(
+                    window,
+                    TDM_SET_MARQUEE_PROGRESS_BAR.0 as u32,
+                    busy,
+                    LPARAM(0),
+                );
+                SendMessageW(
+                    window,
+                    TDM_SET_PROGRESS_BAR_MARQUEE.0 as u32,
+                    busy,
+                    LPARAM(35),
+                );
+                if let Some(value) = percent {
+                    SendMessageW(
+                        window,
+                        TDM_SET_PROGRESS_BAR_POS.0 as u32,
+                        WPARAM(value),
+                        LPARAM(0),
+                    );
+                }
                 let text = HSTRING::from(text);
                 SendMessageW(
                     window,
@@ -235,8 +260,10 @@ fn run_install(target: &Installation, plan: &Plan) -> Result<()> {
     let progress = Progress::default();
     thread::scope(|scope| -> Result<()> {
         let worker = scope.spawn(|| {
-            let result = install::install(target, plan, |path| {
-                let _ = progress.staging.set(path.to_owned());
+            let result = install::install(target, plan, |line| {
+                if let Some(message) = status(line) {
+                    *progress.message.lock().unwrap() = Some(message);
+                }
             });
             progress.done.store(true, Ordering::Release);
             result
@@ -318,5 +345,23 @@ pub fn run() -> Result<()> {
             }
             _ => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status;
+
+    #[test]
+    fn progress_counts_local_bytes_separately() {
+        let (text, position) = status("[download] 1048576 4194304 2097152 524288 1").unwrap();
+        assert_eq!(position, Some(75));
+        assert!(text.contains("已复用 2.0 MiB"));
+        assert!(text.contains("0.50 MiB/s"));
+        assert!(text.contains("已重试 1 次"));
+        assert_eq!(status("[verify]").unwrap().1, None);
+        assert!(status("[download] 3 2 1 0 0").is_none());
+        assert!(status("[download] 0 0 0 0 0").is_none());
+        assert!(status("[download] missing").is_none());
     }
 }

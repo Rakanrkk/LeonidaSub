@@ -1,19 +1,16 @@
-//! HTTP Range subtitle installer for `leonidasub-pack`.
-//!
-//! Requests the ZIP directory and selected caption and metadata entries from GitHub Releases.
+//! Download the pinned ZIP ranges for the selected subtitle channels.
 
-use crate::{request_error, TempFileGuard};
+mod download;
+
+use crate::TempFileGuard;
 use anyhow::{bail, Context, Result};
+use download::{Manifest, Target};
 use flate2::read::DeflateDecoder;
 use leonida_db::{usable_cues, usable_police_cues, DbLoadStats, SubtitleDatabase};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::time::Duration;
-
-const UPSTREAM_BASE: &str =
-    "https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7";
 
 #[derive(Debug, Clone)]
 pub struct ZipCdEntry {
@@ -25,19 +22,12 @@ pub struct ZipCdEntry {
     pub lfh_offset: u64,
 }
 
-struct FetchTarget {
-    zip_entry: &'static str,
-    rel_dst: &'static str,
-    is_zstd: bool,
-    extract_npc_tracks: bool,
-}
-
-impl FetchTarget {
+impl Target<'_> {
     fn ready(&self, path: &Path) -> bool {
         if !path.is_file() {
             return false;
         }
-        let query = match self.rel_dst {
+        let query = match self.destination() {
             "npc/conversations.json" => return path.metadata().is_ok_and(|m| m.len() > 0),
             "police/police-metadata.sqlite" => {
                 "SELECT asset_id, metadata_json FROM audio_metadata LIMIT 1"
@@ -54,106 +44,6 @@ impl FetchTarget {
     }
 }
 
-struct ArchivePlan {
-    label: &'static str,
-    asset_name: &'static str,
-    targets: &'static [FetchTarget],
-}
-
-const CORE_PLANS: &[ArchivePlan] = &[
-    ArchivePlan {
-        label: "Music (798 tracks / 32k cues)",
-        asset_name: "LocalizationPlus-Database-Music-2026.12.7.zip",
-        targets: &[
-            FetchTarget {
-                zip_entry: "GameSub/music/tracks.sqlite",
-                rel_dst: "music/tracks.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/music/subtitles.zh-Hans.sqlite",
-                rel_dst: "music/subtitles.zh-Hans.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/music/subtitles.zh-Hant.sqlite",
-                rel_dst: "music/subtitles.zh-Hant.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-        ],
-    },
-    ArchivePlan {
-        label: "Radio (5,109 tracks / 33k cues)",
-        asset_name: "LocalizationPlus-Database-Radio-2026.12.7.zip",
-        targets: &[
-            FetchTarget {
-                zip_entry: "GameSub/radio/tracks.sqlite",
-                rel_dst: "radio/tracks.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/radio/subtitles.zh-Hans.sqlite",
-                rel_dst: "radio/subtitles.zh-Hans.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/radio/subtitles.zh-Hant.sqlite",
-                rel_dst: "radio/subtitles.zh-Hant.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-        ],
-    },
-    ArchivePlan {
-        label: "NPC (35,485 tracks / 82k cues)",
-        asset_name: "LocalizationPlus-Database-NPC-2026.12.7.zip",
-        targets: &[
-            FetchTarget {
-                zip_entry: "GameSub/npc/fingerprints.sqlite",
-                rel_dst: "npc/tracks.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: true,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/npc/subtitles.zh-Hans.sqlite",
-                rel_dst: "npc/subtitles.zh-Hans.sqlite",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-            FetchTarget {
-                zip_entry: "GameSub/npc/conversations.json",
-                rel_dst: "npc/conversations.json",
-                is_zstd: false,
-                extract_npc_tracks: false,
-            },
-        ],
-    },
-];
-
-const POLICE_PLAN: ArchivePlan = ArchivePlan {
-    label: "Police (1,112,690 audio IDs + tactical metadata)",
-    asset_name: "LocalizationPlus-Database-Police-2026.12.7.zip",
-    targets: &[
-        FetchTarget {
-            zip_entry: "GameSub/.distribution/police/unified.subtitles.zh-Hans.sqlite.zst",
-            rel_dst: "police/unified.subtitles.zh-Hans.sqlite",
-            is_zstd: true,
-            extract_npc_tracks: false,
-        },
-        FetchTarget {
-            zip_entry: "GameSub/.distribution/police/police-metadata.sqlite.zst",
-            rel_dst: "police/police-metadata.sqlite",
-            is_zstd: true,
-            extract_npc_tracks: false,
-        },
-    ],
-};
-
 pub fn cmd_fetch(
     dst_dir: &Path,
     include_police: bool,
@@ -161,118 +51,56 @@ pub fn cmd_fetch(
     extract_npc_fn: fn(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
     fs::create_dir_all(dst_dir)?;
-    let agent = ureq::AgentBuilder::new()
-        .https_only(true)
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(180))
-        .user_agent(concat!("LeonidaSub-Pack/", env!("CARGO_PKG_VERSION")))
-        .build();
 
-    let mut plans: Vec<&ArchivePlan> = CORE_PLANS.iter().collect();
-    if include_police {
-        plans.push(&POLICE_PLAN);
-    }
-
-    println!("=== LeonidaSub Pure-Subtitle Fetcher ===");
-    println!("Target: {}", dst_dir.display());
-    println!(
-        "Mode:   {}",
-        if include_police {
-            "Full 4-Channel (~165 MiB)"
+    let manifest: Manifest = serde_json::from_str(include_str!("../subtitles.json"))?;
+    let mut targets = manifest
+        .targets(include_police)
+        .filter(|target| {
+            let path = dst_dir.join(target.destination());
+            force || !target.ready(&path)
+        })
+        .collect::<Vec<_>>();
+    targets.sort_by_key(|target| std::cmp::Reverse(target.zip().comp_size));
+    let data = download::fetch(&manifest, &targets)?;
+    let extract = |(target, bytes): (&Target<'_>, &Vec<u8>)| -> Result<()> {
+        let name = target.destination();
+        println!("[extract] {name}");
+        let dst_path = dst_dir.join(name);
+        fs::create_dir_all(dst_path.parent().unwrap())?;
+        let (guard, file) = TempFileGuard::create(&dst_path)?;
+        let mut buffered = io::BufWriter::with_capacity(256 * 1024, file);
+        write_decoded_entry(
+            bytes.as_slice(),
+            &target.zip(),
+            target.name.ends_with(".zst"),
+            &mut buffered,
+        )
+        .with_context(|| format!("decoding {name}"))?;
+        buffered.flush()?;
+        drop(buffered);
+        if !target.ready(&guard.0) {
+            bail!("invalid subtitle data for {name}");
+        }
+        if target.name.ends_with("/fingerprints.sqlite") {
+            extract_npc_fn(&guard.0, &dst_path)?;
         } else {
-            "Fast 3-Channel (~30 MiB)"
+            fs::rename(&guard.0, &dst_path)?;
         }
-    );
-
-    let mut total_downloaded: u64 = 0;
-
-    for plan in plans {
-        let needed: Vec<_> = plan
-            .targets
-            .iter()
-            .filter(|target| force || !target.ready(&dst_dir.join(target.rel_dst)))
-            .collect();
-        if needed.is_empty() {
-            println!("\n[skip] {} — already installed", plan.label);
-            continue;
-        }
-
-        println!("\n[fetch] {} ({})", plan.label, plan.asset_name);
-        let url = format!("{UPSTREAM_BASE}/{}", plan.asset_name);
-        let (final_url, total_size) = probe_remote_size(&agent, &url)?;
-        let entries = fetch_central_directory(&agent, &final_url, total_size)?;
-
-        for target in needed {
-            let dst_path = dst_dir.join(target.rel_dst);
-            if let Some(parent) = dst_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            let entry = entries
-                .iter()
-                .find(|e| e.name == target.zip_entry)
-                .with_context(|| {
-                    format!(
-                        "entry '{}' not found in {}",
-                        target.zip_entry, plan.asset_name
-                    )
-                })?;
-
-            println!(
-                "  [range] {} ({:.2} MiB compressed)...",
-                target.rel_dst,
-                entry.comp_size as f64 / 1_048_576.0
-            );
-
-            let header_end = entry
-                .lfh_offset
-                .checked_add(29)
-                .filter(|&end| end < total_size)
-                .context("invalid ZIP header offset")?;
-            let lfh = http_range_bytes(&agent, &final_url, entry.lfh_offset, header_end)?;
-            if &lfh[0..4] != b"PK\x03\x04" {
-                bail!("invalid ZIP LFH at offset {}", entry.lfh_offset);
-            }
-            let name_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
-            let extra_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
-            let start = header_end
-                .checked_add(1 + name_len + extra_len)
-                .context("invalid ZIP payload offset")?;
-            let end = start
-                .checked_add(entry.comp_size)
-                .filter(|&end| end > start && end <= total_size)
-                .context("invalid ZIP payload size")?
-                - 1;
-            let resp = http_range(&agent, &final_url, start, end)?;
-            let (guard, file) = TempFileGuard::create(&dst_path)?;
-            write_decoded_entry(resp.into_reader(), entry, target.is_zstd, file)
-                .with_context(|| format!("decoding {}", target.rel_dst))?;
-            if !target.ready(&guard.0) {
-                bail!("invalid subtitle data for {}", target.rel_dst);
-            }
-            if target.extract_npc_tracks {
-                println!(
-                    "  [strip] extracting pure tracks table -> {}",
-                    target.rel_dst
-                );
-                extract_npc_fn(&guard.0, &dst_path)?;
-            } else {
-                fs::rename(&guard.0, &dst_path)?;
-            }
-            total_downloaded += entry.comp_size;
-
-            let out_mb = dst_path.metadata().map(|m| m.len()).unwrap_or(0) as f64 / 1_048_576.0;
-            println!("  [ok]    {} ({:.2} MiB on disk)", target.rel_dst, out_mb);
-        }
+        Ok(())
+    };
+    let mut entries = targets.iter().zip(&data);
+    if let Some(largest) = entries.next() {
+        std::thread::scope(|scope| -> Result<()> {
+            let worker = scope.spawn(|| extract(largest));
+            entries.try_for_each(extract)?;
+            worker.join().ok().context("extract thread failed")?
+        })?;
     }
-
-    println!("\n=== Verifying Installed Database ===");
+    drop(data);
+    println!("[verify]");
     let db = SubtitleDatabase::open(dst_dir, "zh-Hans")?;
     verify_channels(&db.stats, include_police)?;
-    println!(
-        "Downloaded: {:.2} MiB of subtitle data",
-        total_downloaded as f64 / 1_048_576.0
-    );
+    download::clear_cache(&targets);
     println!(
         "Verified in {} ms: music={} ({} cues) | radio={} ({} cues) | npc={} ({} cues) | police={} ({})",
         db.stats.load_ms,
@@ -333,92 +161,6 @@ pub fn write_decoded_entry<R: Read>(
         bail!("ZIP entry failed length or CRC-32 check");
     }
     Ok(())
-}
-
-fn probe_remote_size(agent: &ureq::Agent, url: &str) -> Result<(String, u64)> {
-    // Use a 1-byte Range GET (GitHub CDN returns Content-Range: bytes 0-0/<total> reliably after redirect)
-    let resp = agent
-        .get(url)
-        .set("Range", "bytes=0-0")
-        .call()
-        .map_err(request_error)
-        .with_context(|| format!("probing {url}"))?;
-    let final_url = resp.get_url().to_string();
-    let total = resp
-        .header("content-range")
-        .and_then(|cr| cr.rsplit('/').next())
-        .and_then(|n| n.trim().parse::<u64>().ok())
-        .or_else(|| {
-            resp.header("content-length")
-                .and_then(|n| n.trim().parse::<u64>().ok())
-        })
-        .context("remote server did not report Content-Range / Content-Length")?;
-    Ok((final_url, total))
-}
-
-fn http_range(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Result<ureq::Response> {
-    let resp = agent
-        .get(url)
-        .set("Range", &format!("bytes={start}-{end}"))
-        .call()
-        .map_err(request_error)
-        .with_context(|| format!("range {start}-{end} failed"))?;
-    if resp.status() != 206
-        || !resp
-            .header("content-range")
-            .is_some_and(|h| h.starts_with(&format!("bytes {start}-{end}/")))
-    {
-        bail!(
-            "expected HTTP 206 for bytes {start}-{end}, got HTTP {}",
-            resp.status()
-        );
-    }
-    Ok(resp)
-}
-
-fn http_range_bytes(agent: &ureq::Agent, url: &str, start: u64, end: u64) -> Result<Vec<u8>> {
-    let resp = http_range(agent, url, start, end)?;
-    let expected = end
-        .checked_sub(start)
-        .and_then(|n| n.checked_add(1))
-        .context("invalid range")?;
-    let mut buf = Vec::new();
-    resp.into_reader()
-        .take(expected.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 != expected {
-        bail!("wrong length for bytes {start}-{end}: {}", buf.len());
-    }
-    Ok(buf)
-}
-
-fn fetch_central_directory(
-    agent: &ureq::Agent,
-    url: &str,
-    total_size: u64,
-) -> Result<Vec<ZipCdEntry>> {
-    if total_size == 0 {
-        bail!("remote archive is empty (0 bytes)");
-    }
-    let tail_len = total_size.min(65536);
-    let tail_start = total_size - tail_len;
-    let tail = http_range_bytes(agent, url, tail_start, total_size - 1)?;
-    let (cd_off, cd_size) = locate_central_directory(&tail)?;
-    if cd_size == 0 {
-        bail!("ZIP central directory is empty");
-    }
-
-    let cd_end = cd_off
-        .checked_add(cd_size)
-        .filter(|&end| end <= total_size)
-        .context("ZIP central directory out of bounds")?;
-    let cd = if cd_off >= tail_start {
-        tail[(cd_off - tail_start) as usize..(cd_end - tail_start) as usize].to_vec()
-    } else {
-        http_range_bytes(agent, url, cd_off, cd_end - 1)?
-    };
-
-    parse_central_directory(&cd)
 }
 
 pub fn locate_central_directory(tail: &[u8]) -> Result<(u64, u64)> {
@@ -549,7 +291,11 @@ mod tests {
         let (temp, handle) = TempFileGuard::create(&path).unwrap();
         drop(handle);
         let db = Connection::open(&temp.0).unwrap();
-        let target = &POLICE_PLAN.targets[0];
+        let manifest: Manifest = serde_json::from_str(include_str!("../subtitles.json")).unwrap();
+        let target = manifest
+            .targets(true)
+            .find(|t| t.destination() == "police/unified.subtitles.zh-Hans.sqlite")
+            .unwrap();
         db.execute_batch(
             "CREATE TABLE subtitle_sources(canonical_source_id TEXT);
              INSERT INTO subtitle_sources VALUES('sample');",

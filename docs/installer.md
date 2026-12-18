@@ -4,7 +4,15 @@
 
 ## Distribution
 
-The online EXE carries the same plugin and tools as the ZIP. When no complete library is available it runs the embedded pack utility against [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Eleven ZIP entries total 172,583,973 compressed bytes. The HTTP range probes, ZIP directories and local headers add 262,478 bytes. Allow 3 GiB on the installation drive for the expanded library.
+The online EXE carries the same plugin and tools as the ZIP. When no complete library is available it reads eleven entries from [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). The compressed data totals 172,583,973 bytes (164.6 MiB). Allow 3 GiB on the installation drive for the expanded library and up to 165 MiB in the Windows user profile for temporary downloads.
+
+### Slow or interrupted connections
+
+If you already have the original Music, Radio, NPC or Police ZIPs, leave them unopened with their original filenames next to the installer. Setup reads the parts it needs, even if only one ZIP is available. All four matching ZIPs allow installation without contacting GitHub. A complete GameSub directory can be selected directly.
+
+Setup downloads missing parts over up to six concurrent HTTPS connections. Each request covers at most 4 MiB. If a connection breaks, the downloader requests the remaining bytes through the [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) and retries the release link if needed. Both routes can depend on the same GitHub file server.
+
+The progress bar counts compressed bytes. The dialog reports local reuse separately from average network speed. If setup fails, rerun it to reuse verified parts from `%LOCALAPPDATA%\LeonidaSub\downloads`. Setup checks each part against the embedded SHA-256 list, then checks each decoded ZIP entry's length and CRC-32. It removes the cached parts after the four channels pass verification. If you abandon an installation, you can delete the downloads directory.
 
 The offline EXE includes original dialogue, translations and lyrics. Keep it local until the distribution rights for those materials are clear. [NOTICE.md](../NOTICE.md#english) credits the contributors and describes the conversion. The installer includes the [CC BY](https://creativecommons.org/licenses/by/4.0/legalcode.txt) and [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt) legal texts in `THIRD-PARTY-LICENSES.txt`.
 
@@ -33,6 +41,8 @@ python scripts/package_release.py
 python scripts/test_setup.py target/dist/LeonidaSub-Setup-windows-x64.exe --fetch
 ```
 
+Run `cargo test --locked -p leonida-pack compare_limited_connections -- --ignored --nocapture` to compare one and six connections on a local server. Each connection has its own bandwidth limit. A shared link with a fixed total throughput will not scale the same way.
+
 For a private offline build, start from a prepared GameSub directory. An existing GSO directory can contain `npc/fingerprints.sqlite` in place of `npc/tracks.sqlite`.
 
 ```bash
@@ -43,6 +53,10 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll build/installer-librar
 ```
 
 The public workflow uploads only the online EXE, the ZIP and their individual checksum files. The ZIP retains its original name and `SHA256SUMS.txt` format for older updaters. Keep `target/local-only`, `target/setup-cache` and `build/installer-library` outside release assets.
+
+### Refresh the upstream version
+
+Run `python scripts/pin_subtitles.py 2026.12.7` with the new upstream version. The [generator](../scripts/pin_subtitles.py) reads the release asset IDs, ZIP directories and local headers, downloads the selected byte ranges and checks the ZIP sizes and CRCs before writing [subtitles.json](../crates/leonida-pack/subtitles.json). Review the asset names, offsets, sizes and hashes. Keep the targets in sync with [the installer file list](../crates/leonida-setup/library.txt). Update the player-facing size and version, run `cargo test --locked -p leonida-pack` and exercise a clean online installation with `--fetch`.
 
 ## Discovery and recovery
 

@@ -95,7 +95,9 @@ LeonidaSub 是在 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyr
 
 `music`、`radio`、`npc` 和 `police` 都有各自的 `display` 选项。可填 `target_only`（译文）、`source_only`（原文）、`bilingual`（双语）或 `off`（关闭）。缺少其中一种文本时会尝试使用另一种。
 
-已有配置也会保留本轮追捕的情报。喜欢旧版自动收起的方式，可在 `[police]` 中设置 `keep_intel_until_clear = false`。
+游戏有时会推进听不到的背景警频。自 v0.1.6 起，无星时开始的通报默认不显示字幕。如果你在无星时也能听到警频，可在 `[police]` 中设置 `show_ambient_captions = true`。
+
+战术板默认保留本轮追捕的情报直到消星。喜欢旧版自动收起的方式，可在 `[police]` 中设置 `keep_intel_until_clear = false`。
 
 只想看警频字幕时，修改现有的 `[police]` 段。
 

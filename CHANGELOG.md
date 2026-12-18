@@ -1,5 +1,17 @@
 # Changelog · 更新记录
 
+## v0.1.6 (2026-12-19)
+
+**修复无通缉时出现听不到的警频字幕。** 游戏有时会推进背景警频的播放时间，即使玩家听不到通话。现在默认忽略无星时开始的通报。消星时战术板立即清空，正在播放的追捕通话可以说完。
+
+退出游戏，运行 **`LeonidaSub-Setup-windows-x64.exe`** 或插件目录中的 `update-leonidasub.bat`。已有配置和字幕库可继续使用。若无星时也能听到警频，可在 `[police]` 中设置 `show_ambient_captions = true`。
+
+**Fixed police captions appearing on quiet streets.** The game can advance a background dispatch clock without playing the call to you. Calls that start at zero stars are now hidden by default. When a pursuit ends, the board clears immediately and the active call can finish.
+
+Close the game and run **`LeonidaSub-Setup-windows-x64.exe`** or `update-leonidasub.bat` in your plugin folder. Keep your current settings and subtitle library. If you hear dispatch at zero stars, set `show_ambient_captions = true` under `[police]`.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.1.5 (2026-12-18)
 
 **首次安装请下载 `LeonidaSub-Setup-windows-x64.exe`。** 装好 ViceHook 后退出游戏，运行 EXE，确认插件目录，点“一键安装”。安装器优先复用完整的四路字幕库，缺库时自动下载约 165 MiB。已有配置和旧库会保留。ZIP 供更新器和手动安装使用。

@@ -116,12 +116,12 @@ pub unsafe extern "C" fn on_keyboard(
     if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) || is_up != 0 || was_down != 0 {
         return;
     }
-    if matches!(vk, 0x1B | 0xCF | 0x5B | 0x5C) || (vk == 0x09 && with_alt != 0) {
+    if Chord::interrupts(vk, with_alt != 0) {
         HIDE_ON_INTERRUPT.store(true, Ordering::Release);
         emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
         return;
     }
-    if matches!(vk, 0..=6 | 0x10..=0x12 | 0xa0..=0xa5 | 0xe5 | 0xe7 | 0x100..) {
+    if !Chord::accepts_key(vk) {
         return;
     }
     let down = |key| GetKeyState(key) < 0;

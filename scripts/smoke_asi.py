@@ -508,6 +508,34 @@ def host(with_view: bool, quiet_seconds: int):
         yield "duplicate configuration rejected", lambda d: "PageUp already bound" in d
         hook.hotkey(117)
         yield "repeated warning suppressed", lambda d: "reload failed" not in d
+        for invalid in (187, 189, 27, 16):
+            cfg.write_text(
+                original_config.replace(
+                    "[hotkeys]", f"[hotkeys]\npanel_vk = {invalid}"
+                ),
+                encoding="utf-8",
+            )
+            hook.hotkey(117)
+            yield (
+                f"reject reserved panel key {invalid}",
+                lambda d, key=invalid: f"(VK {key})" in d,
+            )
+        hook.key_event(220, 0, 0)
+        yield (
+            "last good key opens settings",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
+        hook.key_event(220, 1, 0)
+        hook.key_event(220, 1, 1)
+        yield (
+            "held and released key ignored",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
+        hook.hotkey(220)
+        yield (
+            "next press closes settings",
+            lambda _: not overlay_visible(ui, target, 1920, 1080),
+        )
         cfg.write_text(original_config, encoding="utf-8")
         yield "external settings restored", lambda d: "Config: hot-reloaded" in d
         hook.hotkey(19)

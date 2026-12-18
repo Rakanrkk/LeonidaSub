@@ -87,7 +87,7 @@ major_event_duration_sec = 6.5
 deployment_duration_sec = 20.0
 
 [hotkeys]
-# Windows virtual-key codes. Use 0 to disable a shortcut.
+# Windows virtual-key codes. Use 0 to disable a shortcut except the panel.
 # Modifiers must match exactly. Add 1 for Ctrl, 2 for Shift, 4 for Alt.
 # require_alt adds Alt to all bindings.
 require_alt = false

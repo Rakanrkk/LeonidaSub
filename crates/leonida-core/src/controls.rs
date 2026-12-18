@@ -64,7 +64,18 @@ impl Chord {
         name
     }
 
-    pub fn reserved(self) -> bool {
+    pub fn interrupts(vk: u32, alt: bool) -> bool {
+        matches!(vk, 0x1b | 0xcf | 0x5b | 0x5c) || (vk == 0x09 && alt)
+    }
+
+    pub fn accepts_key(vk: u32) -> bool {
+        !matches!(vk, 0..=6 | 0x10..=0x12 | 0xa0..=0xa5 | 0xe5 | 0xe7 | 0x100..)
+    }
+
+    fn reserved(self, action: Action) -> bool {
+        if action == Action::Panel && self.mods == 0 && matches!(self.vk, 0x21..=0x23) {
+            return true;
+        }
         match self.vk {
             0x13 | 0x21..=0x23 | 0x7c..=0x87 | 0xba | 0xbc | 0xbe | 0xbf | 0xdc | 0xde => false,
             0x30..=0x39 | 0x41..=0x5a => self.mods & CTRL == 0 || self.mods & ALT != 0,
@@ -106,8 +117,7 @@ impl HotkeysConfig {
             if action == Action::Panel {
                 return false;
             }
-        } else if key.reserved()
-            || (action == Action::Panel && key.mods == 0 && matches!(key.vk, 0x21..=0x23))
+        } else if key.reserved(action)
             || (self.require_alt && key.mods & ALT == 0)
             || self.action(key).is_some_and(|other| other != action)
         {
@@ -130,6 +140,22 @@ impl HotkeysConfig {
                 key.vk == 0 || self.action(key) == Some(action),
                 "hotkeys.{action:?}: {} already bound",
                 key.label()
+            );
+        }
+        for action in ACTIONS {
+            let key = self.chord(action);
+            if key.vk == 0 {
+                continue;
+            }
+            // Existing profiles may deliberately use function keys outside the capture list.
+            let legacy = !matches!(action, Action::Panel | Action::Language);
+            ensure!(
+                Chord::accepts_key(key.vk)
+                    && !Chord::interrupts(key.vk, key.mods & ALT != 0)
+                    && (legacy || !key.reserved(action)),
+                "hotkeys.{action:?}: reserved key {} (VK {})",
+                key.label(),
+                key.vk
             );
         }
         Ok(())

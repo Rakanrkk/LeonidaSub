@@ -295,6 +295,10 @@ impl LeonidaConfig {
         // Old profiles may already use a chord introduced in a newer release.
         if let Some(keys) = input.get("hotkeys").and_then(toml::Value::as_table) {
             use crate::controls::{Action, ACTIONS};
+            ensure!(
+                !keys.contains_key("panel_vk") || cfg.hotkeys.panel_vk != 0,
+                "hotkeys.panel_vk cannot be disabled"
+            );
             for (action, name) in [
                 (Action::Panel, "panel_vk"),
                 (Action::Language, "language_vk"),
@@ -625,7 +629,49 @@ mod tests {
     }
 
     #[test]
+    fn manual_panel_shortcuts_match_capture_and_keep_the_panel_reachable() -> Result<()> {
+        use crate::controls::{Action, Chord};
+        use crate::panel::Settings;
+        let path = TestFile::new();
+        let mut watcher = ConfigWatcher::new(path.0.clone());
+        for vk in [
+            187, 189, 27, 16, 0, 17, 18, 91, 92, 207, 160, 165, 229, 231, 45, 115, 33, 34, 35, 220,
+            190,
+        ] {
+            let key = Chord { vk, mods: 0 };
+            let mut keys = HotkeysConfig::default();
+            let allowed = keys.bind(Action::Panel, key);
+            fs::write(&path.0, format!("[hotkeys]\npanel_vk = {vk}"))?;
+            let loaded = watcher.reload();
+            assert_eq!(loaded.is_ok(), allowed, "panel_vk = {vk}");
+            if let Ok(mut cfg) = loaded {
+                let mut panel = Settings::default();
+                panel.input(key, &mut cfg, &[]);
+                assert!(panel.open);
+                panel.input(key, &mut cfg, &[]);
+                assert!(!panel.open && cfg.general.enabled);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_and_legacy_bindings_are_distinguished() {
+        for name in [
+            "language_vk",
+            "preview_vk",
+            "reload_config_vk",
+            "toggle_overlay_vk",
+            "cycle_bilingual_vk",
+            "probe_dump_vk",
+        ] {
+            for vk in [16, 17, 18, 27, 91, 207, 231] {
+                assert!(LeonidaConfig::parse(&format!("[hotkeys]\n{name} = {vk}")).is_err());
+            }
+            assert!(LeonidaConfig::parse(&format!("[hotkeys]\n{name} = 0")).is_ok());
+        }
+        assert!(LeonidaConfig::parse("[hotkeys]\nreload_config_vk = 117").is_ok());
+        assert!(LeonidaConfig::parse("[hotkeys]\npreview_vk = 9\nrequire_alt = true").is_err());
         for (name, key) in [("panel_vk", 256), ("panel_mods", 8), ("preview_vk", 33)] {
             assert!(LeonidaConfig::parse(&format!("[hotkeys]\n{name} = {key}")).is_err());
         }

@@ -83,6 +83,12 @@ pub unsafe extern "C" fn set_wanted(n: u64) {
 
 #[no_mangle]
 pub extern "C" fn hotkey(key: u32) {
+    key_event(key, 0, 0);
+    key_event(key, 1, 1);
+}
+
+#[no_mangle]
+pub extern "C" fn key_event(key: u32, was_down: i32, is_up: i32) {
     let handlers: Vec<_> = PLUGINS
         .lock()
         .unwrap()
@@ -90,7 +96,7 @@ pub extern "C" fn hotkey(key: u32) {
         .filter_map(|p| p.handler)
         .collect();
     for h in handlers {
-        h(key, 1, 0, 0, i32::from(key == 9), 0, 0);
+        h(key, 1, 0, 0, i32::from(key == 9), was_down, is_up);
     }
 }
 

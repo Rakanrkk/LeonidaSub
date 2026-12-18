@@ -49,6 +49,7 @@ pub enum TextAlign {
 }
 
 pub struct TextEngine {
+    pub(crate) outline: bool,
     pub dwrite: IDWriteFactory,
     custom_collection: Option<IDWriteFontCollection>,
     native_family: String,
@@ -92,6 +93,7 @@ impl TextEngine {
         );
 
         Ok(Self {
+            outline: true,
             dwrite,
             custom_collection,
             native_family,
@@ -240,7 +242,6 @@ impl TextEngine {
         shadow_offset_y: f32,
     ) -> Result<()> {
         let fg_brush = solid_brush(ctx, fg_color)?;
-        let outline_brush = solid_brush(ctx, outline_color)?;
 
         if shadow_offset_y > 0.0 {
             let mut shadow_col = outline_color;
@@ -259,7 +260,8 @@ impl TextEngine {
             }
         }
 
-        if outline_radius > 0.0 {
+        if self.outline && outline_radius > 0.0 {
+            let outline_brush = solid_brush(ctx, outline_color)?;
             let r = outline_radius;
             let d = r * std::f32::consts::FRAC_1_SQRT_2;
             let offsets = [

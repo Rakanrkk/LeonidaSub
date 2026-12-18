@@ -119,6 +119,7 @@ impl LyricsHashes {
         size.hash(&mut hash);
         white_scale.to_bits().hash(&mut hash);
         cfg.render.ui_scale.to_bits().hash(&mut hash);
+        cfg.render.outline.hash(&mut hash);
         cfg.music.width_px.to_bits().hash(&mut hash);
         cfg.music.right_margin_px.to_bits().hash(&mut hash);
         cfg.music.show_header_card.hash(&mut hash);
@@ -219,6 +220,7 @@ impl LyricsViewport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LyricsLineCacheKey {
+    outline: bool,
     track_hash: u64,
     line_index: usize,
     text_hash: u64,
@@ -402,6 +404,7 @@ fn overhead_surface_size(w: f32, h: f32, pad: f32) -> (u32, u32) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverheadCacheKey {
+    outline: bool,
     entity_id: u32,
     text_hash: u64,
     font_px: u32,
@@ -526,7 +529,8 @@ pub struct DCompRenderer {
     dcomp_device: IDCompositionDevice,
     dcomp_target: IDCompositionTarget,
     root_visual: IDCompositionVisual,
-    _hud_visual: IDCompositionVisual,
+    hud_visual: IDCompositionVisual,
+    hud_in_front: bool,
     lyrics_tree: LyricsVisualTree,
     overhead_slots: [OverheadVisualSlot; MAX_OVERHEAD_SLOTS],
     visual_attached: bool,
@@ -666,7 +670,8 @@ impl DCompRenderer {
             dcomp_device,
             dcomp_target,
             root_visual,
-            _hud_visual: hud_visual,
+            hud_visual,
+            hud_in_front: false,
             lyrics_tree,
             overhead_slots,
             visual_attached: true,
@@ -764,6 +769,7 @@ impl DCompRenderer {
 
     /// Refresh white level from updated config without recreating the swap chain.
     pub fn sync_config(&mut self, cfg: &LeonidaConfig) {
+        self.text_engine.outline = cfg.render.outline;
         self.display_info = self
             .display_info
             .with_white_mode(cfg.render.hdr_white_level, self.os_sdr_white_nits);
@@ -865,7 +871,7 @@ impl DCompRenderer {
     /// Returns true if any overhead NPC caption is active or currently fading out.
     pub fn has_active_overhead(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
         if !snapshot.visible {
-            return false;
+            return self.overhead_slots.iter().any(|s| s.visible);
         }
         if cfg.npc.display == ChannelDisplayMode::Off || cfg.render.opacity <= 0.01 {
             return self.overhead_slots.iter().any(|s| s.visible);
@@ -955,6 +961,7 @@ impl DCompRenderer {
             primary_str.hash(&mut hasher);
             secondary_str.hash(&mut hasher);
             let cache_key = OverheadCacheKey {
+                outline: cfg.render.outline,
                 entity_id: cap.entity_id,
                 text_hash: hasher.finish(),
                 font_px: base_font_px.round().max(12.0) as u32,
@@ -1612,6 +1619,7 @@ impl DCompRenderer {
             primary_str.hash(&mut th);
             secondary_str.hash(&mut th);
             let cache_key = LyricsLineCacheKey {
+                outline: cfg.render.outline,
                 track_hash,
                 line_index: line.index,
                 text_hash: th.finish(),
@@ -1958,6 +1966,13 @@ impl DCompRenderer {
         let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
 
         unsafe {
+            let in_front = snapshot.settings.is_some();
+            if self.hud_in_front != in_front {
+                self.root_visual.RemoveVisual(&self.hud_visual)?;
+                self.root_visual
+                    .AddVisual(&self.hud_visual, in_front, None)?;
+                self.hud_in_front = in_front;
+            }
             self.d2d_ctx.SetTransform(&Matrix3x2::identity());
             if let Some(ref main_bmp) = self.target_bitmap {
                 self.d2d_ctx.SetTarget(main_bmp);
@@ -1973,18 +1988,17 @@ impl DCompRenderer {
         }
 
         // Finish the draw and present healthy channels even if one text layout fails.
-        let mut draw_result = Ok(());
+        let mut draw_result = draw_hud_layers(
+            &self.d2d_ctx,
+            &self.text_engine,
+            &self.display_info,
+            snapshot,
+            cfg,
+            w,
+            h,
+            elapsed_sec,
+        );
         if snapshot.visible && global_opacity > 0.01 {
-            draw_result = draw_hud_layers(
-                &self.d2d_ctx,
-                &self.text_engine,
-                &self.display_info,
-                snapshot,
-                cfg,
-                w,
-                h,
-                elapsed_sec,
-            );
             if let Some(probe) = snapshot.probe_status.as_deref().filter(|s| !s.is_empty()) {
                 let status = self.draw_probe_status(probe, w, h, ui_scale, global_opacity);
                 draw_result = draw_result.and(status.context("draw_probe_status failed"));
@@ -2066,8 +2080,17 @@ pub fn draw_hud_layers(
     elapsed: f32,
 ) -> Result<()> {
     let opacity = cfg.render.opacity.clamp(0.0, 1.0);
-    if !snap.visible || opacity <= 0.01 || width <= 0.0 || height <= 0.0 {
+    if width <= 0.0 || height <= 0.0 {
         return Ok(());
+    }
+    let settings = || {
+        if let Some(panel) = &snap.settings {
+            crate::settings::draw(ctx, text, display, panel, width, height).context("settings")?;
+        }
+        Ok(())
+    };
+    if !snap.visible || opacity <= 0.01 {
+        return settings();
     }
     let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
     let painter = Broadcasts {
@@ -2088,6 +2111,7 @@ pub fn draw_hud_layers(
         .context("car radio")
         .and(dispatch.context("dispatch speech"))
         .and(board.context("tactical board"))
+        .and(settings())
 }
 
 #[cfg(test)]

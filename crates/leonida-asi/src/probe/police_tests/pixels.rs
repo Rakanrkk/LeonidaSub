@@ -230,6 +230,25 @@ fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
             if let Some(dir) = export {
                 let dir = Path::new(&dir);
                 std::fs::create_dir_all(dir)?;
+                if snap.settings.is_some() {
+                    let crop = rgba.as_chunks::<4>().0;
+                    let start = crop.iter().position(|p| p[3] > 0).context("empty panel")? / w;
+                    let end = crop.iter().rposition(|p| p[3] > 0).unwrap() / w + 1;
+                    let row = &crop[(start + end) / 2 * w..][..w];
+                    let left = row
+                        .iter()
+                        .position(|p| p[3] > 0)
+                        .context("empty panel row")?;
+                    let right = row.iter().rposition(|p| p[3] > 0).unwrap() + 1;
+                    save_crop(
+                        &dir.join(format!("{sample}-{h}p.png")),
+                        &rgba,
+                        w,
+                        left..right,
+                        start..end,
+                    )?;
+                    return Ok(ink);
+                }
                 if sample == "dispatch-dual"
                     && ink.board_right > 0
                     && ink.board_bottom - ink.board_top < ref_y(296)
@@ -288,6 +307,50 @@ fn frame(state: &PoliceHudState) -> HudSnapshot {
         police: state.clone(),
         ..Default::default()
     }
+}
+
+#[test]
+fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
+    use leonida_core::{controls::Chord, panel::Settings};
+    use std::collections::BTreeMap;
+    let languages = BTreeMap::from([
+        ("music", "zh-Hant".into()),
+        ("radio", "zh-Hant".into()),
+        ("npc", "zh-Hans".into()),
+        ("police", "zh-Hans".into()),
+    ]);
+    for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+        let render = offscreen_hud(w, h)?;
+        for locale in ["en", "zh-Hans"] {
+            let mut cfg = settings();
+            cfg.general.language = "zh-Hant".into();
+            cfg.general.ui_language = locale.into();
+            cfg.general.enabled = false;
+            let mut panel = Settings::default();
+            for (name, keys) in [
+                ("subtitles", &[0xdc, 0xbb, 0x22, 0x22][..]),
+                ("appearance", &[0x23, 0x22, 0xbb]),
+                ("shortcuts", &[0x23, 0x22, 0x22, 0x22]),
+                ("conflict", &[0xbb, 0x21]),
+            ] {
+                for &vk in keys {
+                    panel.input(Chord { vk, mods: 0 }, &mut cfg, &[]);
+                }
+                let snap = HudSnapshot {
+                    settings: Some(panel.view(&cfg, "en", &languages)),
+                    ..Default::default()
+                };
+                let ink = render(&snap, &cfg, &format!("settings-{locale}-{name}"))?;
+                assert!(
+                    ink.nontransparent > (w * h / 8) as usize && ink.radio > 300,
+                    "{ink:?}"
+                );
+                assert_eq!(ink.dialogue, 0, "{ink:?}");
+            }
+            assert_eq!(render(&HudSnapshot::default(), &cfg, "")?.nontransparent, 0);
+        }
+    }
+    Ok(())
 }
 
 #[test]

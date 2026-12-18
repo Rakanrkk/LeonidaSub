@@ -1,0 +1,218 @@
+use crate::text::{solid_brush, TextAlign, TextEngine};
+use crate::DisplayColorInfo;
+use anyhow::Result;
+use leonida_core::panel::PanelView;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1DeviceContext, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE;
+
+const WIDTH: f32 = 620.0;
+const ROW: f32 = 56.0;
+const WHITE: u32 = 0xF4F8FB;
+const MUTED: u32 = 0xB0BDCB;
+const MINT: u32 = 0x70E6CE;
+const RULE: u32 = 0x344452;
+const ACTIVE: u32 = 0x20443F;
+const WARNING: u32 = 0xFFB389;
+
+struct Canvas<'a> {
+    ctx: &'a ID2D1DeviceContext,
+    text: &'a TextEngine,
+    display: &'a DisplayColorInfo,
+    scale: f32,
+    x: f32,
+    y: f32,
+}
+
+impl Canvas<'_> {
+    fn fill(&self, [x, y, w, h]: [f32; 4], corner: f32, color: u32, opacity: f32) -> Result<()> {
+        let s = self.scale;
+        let rect = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: self.x + x * s,
+                top: self.y + y * s,
+                right: self.x + (x + w) * s,
+                bottom: self.y + (y + h) * s,
+            },
+            radiusX: corner * s,
+            radiusY: corner * s,
+        };
+        let brush = solid_brush(self.ctx, self.display.hex(color, opacity))?;
+        unsafe {
+            self.ctx.FillRoundedRectangle(&rect, &brush);
+        }
+        Ok(())
+    }
+
+    fn line(
+        &self,
+        value: &str,
+        [x, y, w]: [f32; 3],
+        size: f32,
+        align: TextAlign,
+        color: u32,
+    ) -> Result<()> {
+        let s = self.scale;
+        let fmt = self.text.create_format(
+            self.text.ui_family(),
+            size * s,
+            if color == MUTED {
+                TextEngine::weight_normal()
+            } else {
+                TextEngine::weight_semibold()
+            },
+            false,
+            TextAlign::Left,
+            false,
+            false,
+        )?;
+        let layout = self
+            .text
+            .create_layout(value, &fmt, w * s, 2.0 * size * s)?;
+        let (mut width, mut height) = TextEngine::measure_layout(&layout);
+        if width > w * s {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: value.encode_utf16().count() as u32,
+            };
+            unsafe {
+                layout.SetFontSize(size * s * (w * s / width) * 0.99, range)?;
+            }
+            (width, height) = TextEngine::measure_layout(&layout);
+        }
+        let offset = match align {
+            TextAlign::Left => 0.0,
+            TextAlign::Right => w * s - width,
+            TextAlign::Center => (w * s - width) * 0.5,
+        };
+        let origin = D2D_POINT_2F {
+            x: (self.x + x * s + offset).round(),
+            y: (self.y + y * s - height * 0.5).round(),
+        };
+        let brush = solid_brush(self.ctx, self.display.hex(color, 1.0))?;
+        unsafe {
+            self.ctx
+                .DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        Ok(())
+    }
+
+    fn paint(&self, view: &PanelView, height: f32) -> Result<()> {
+        use TextAlign::*;
+        self.fill([0., 0., WIDTH, height], 16., 0x101922, 0.97)?;
+        self.fill([30., 26., 42., 30.], 6., MINT, 1.)?;
+        for [x, y, w] in [[36., 36., 30.], [36., 43., 9.], [48., 43., 18.]] {
+            self.fill([x, y, w, 3.], 1., 0x122627, 1.)?;
+        }
+        self.line("LeonidaSub", [86., 40., 264.], 29., Left, WHITE)?;
+        if let Some((notice, error)) = view.notice {
+            self.line(
+                notice,
+                [300., 41., 290.],
+                18.,
+                Right,
+                if error { WARNING } else { MINT },
+            )?;
+        } else if !view.capturing {
+            let key = &view.close_key;
+            let width = (key.chars().count() as f32 * 11. + 26.).clamp(36., 245.);
+            self.fill([590. - width, 24., width, 34.], 6., RULE, 0.86)?;
+            self.line(key, [597. - width, 41., width - 14.], 17., Center, WHITE)?;
+        }
+
+        self.fill([28., 130., 564., 1.5], 0., RULE, 1.)?;
+        for (i, label) in view.tabs.iter().enumerate() {
+            let x = 28. + 188. * i as f32;
+            let selected = i == view.page;
+            self.line(
+                label,
+                [x + 3., 102., 182.],
+                21.,
+                Center,
+                if selected { MINT } else { MUTED },
+            )?;
+            if selected {
+                self.fill([x, 128., 188., 3.5], 1.5, MINT, 1.)?;
+            }
+        }
+        for (i, row) in view.rows.iter().enumerate() {
+            let y = 171. + ROW * i as f32;
+            let selected = i == view.selected;
+            if selected {
+                self.fill([16., y - 26., 588., 52.], 7., ACTIVE, 1.)?;
+                self.fill([16., y - 16., 4., 32.], 2., MINT, 1.)?;
+            }
+            let text_color = if selected { WHITE } else { 0xDAE4EA };
+            let value_color = if selected || row.switch == Some(true) {
+                MINT
+            } else {
+                WHITE
+            };
+            self.line(row.label, [34., y, 267.], 21., Left, text_color)?;
+            let channel = !row.language.is_empty();
+            if channel {
+                self.line(&row.language, [298., y, 114.], 16., Center, MUTED)?;
+            }
+            if let Some(on) = row.switch {
+                self.fill(
+                    [538., y - 13., 50., 26.],
+                    13.,
+                    if on { MINT } else { 0x607080 },
+                    1.,
+                )?;
+                self.fill(
+                    [if on { 565. } else { 541. }, y - 10., 20., 20.],
+                    10.,
+                    if on { 0x123632 } else { WHITE },
+                    1.,
+                )?;
+                self.line(&row.value, [344., y, 180.], 20., Right, value_color)?;
+            } else {
+                let x = if channel { 418. } else { 312. };
+                self.line(&row.value, [x, y, 586. - x], 21., Right, value_color)?;
+            }
+        }
+
+        let y = height - 35.;
+        self.fill([28., y - 33., 564., 1.5], 0., RULE, 1.)?;
+        let hints = &view.hints;
+        for (i, &(key, label)) in hints.iter().enumerate() {
+            let x = if hints.len() == 3 {
+                [32., 177., 440.][i]
+            } else {
+                32. + i as f32 * 175.
+            };
+            let w = if key.len() > 8 { 126. } else { 62. };
+            self.fill([x, y - 16., w, 32.], 5., RULE, 0.87)?;
+            self.line(key, [x + 4., y, w - 8.], 16., Center, WHITE)?;
+            self.line(label, [x + w + 10., y, 80.], 17., Left, MUTED)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn draw(
+    ctx: &ID2D1DeviceContext,
+    text: &TextEngine,
+    display: &DisplayColorInfo,
+    view: &PanelView,
+    w: f32,
+    h: f32,
+) -> Result<()> {
+    let height = 222. + ROW * view.rows.len() as f32;
+    let scale = (h / 1080.)
+        .max(0.80)
+        .min(w / (WIDTH + 48.))
+        .min(h / (height + 64.));
+    let canvas = Canvas {
+        ctx,
+        text,
+        display,
+        scale,
+        x: ((w - WIDTH * scale) * 0.5).round(),
+        y: ((h - height * scale) * 0.45).round(),
+    };
+    canvas.paint(view, height)
+}

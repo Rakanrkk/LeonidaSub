@@ -8,6 +8,7 @@ pub mod lyrics;
 pub mod overhead;
 pub mod police;
 pub mod radio;
+mod settings;
 pub mod text;
 
 pub use hdr::{compute_white_scale, resolve_paper_white_nits, srgb_to_linear, DisplayColorInfo};

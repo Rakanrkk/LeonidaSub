@@ -615,9 +615,10 @@ impl InlineOverlay {
         let hud_animating = renderer.has_active_hud_animations(snap, cfg);
 
         let want_visible = self.target_eligible
-            && snap.visible
-            && cfg.render.opacity > 0.01
-            && (has_hud_content || has_lyrics || has_overhead || hud_animating);
+            && (snap.settings.is_some()
+                || (snap.visible
+                    && cfg.render.opacity > 0.01
+                    && (has_hud_content || has_lyrics || has_overhead || hud_animating)));
         if want_visible != self.is_shown {
             let _dpi = ScopedPerMonitorDpi::enter();
             if !is_inline_window(self.hwnd) {
@@ -857,8 +858,10 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let opacity = cfg.render.opacity.clamp(0.0, 1.0);
+    let mut h = DefaultHasher::new();
+    snap.settings.hash(&mut h);
     if !snap.visible || opacity <= 0.01 {
-        return None;
+        return snap.settings.as_ref().map(|_| h.finish());
     }
     let police = PoliceView::from_hud(snap, cfg);
     let radio = &snap.radio_caption;
@@ -867,10 +870,10 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
         && radio.alpha * opacity > 0.01
         && (!radio.translated.trim().is_empty() || !radio.source.trim().is_empty());
     let probe = snap.probe_status.as_deref().filter(|s| !s.is_empty());
-    if !show_radio && !police.visible() && probe.is_none() {
+    if !show_radio && !police.visible() && probe.is_none() && snap.settings.is_none() {
         return None;
     }
-    let mut h = DefaultHasher::new();
+    cfg.render.outline.hash(&mut h);
     opacity.to_bits().hash(&mut h);
     cfg.render.ui_scale.clamp(0.5, 2.5).to_bits().hash(&mut h);
     std::mem::discriminant(&cfg.render.hdr_white_level).hash(&mut h);

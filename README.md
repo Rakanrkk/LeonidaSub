@@ -95,7 +95,9 @@ Hotkey changes last for the session. Edit [LeonidaSub.toml](LeonidaSub.example.t
 
 Each of `music`, `radio`, `npc` and `police` has a `display` option. Choose `target_only`, `source_only`, `bilingual` or `off`. Missing text falls back to the other available line.
 
-Existing configurations also keep the latest reports. For the previous timeout behavior, set `keep_intel_until_clear = false` in `[police]`.
+From v0.1.6, calls that start at zero stars are hidden by default. If you hear dispatch outside a pursuit, set `show_ambient_captions = true` under `[police]`. The game can advance a call's timer even when you cannot hear it.
+
+The board keeps the latest reports until the pursuit ends. For the previous timeout behavior, set `keep_intel_until_clear = false` in `[police]`.
 
 To keep police speech alone, edit the existing section.
 

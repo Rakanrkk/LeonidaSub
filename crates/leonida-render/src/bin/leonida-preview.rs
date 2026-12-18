@@ -238,6 +238,7 @@ fn build_demo_snapshot(t: f32, native_size: NativeSubtitleSize, revision: u64) -
     };
 
     HudSnapshot {
+        settings: None,
         revision,
         visible: true,
         native_subtitle_size: native_size,

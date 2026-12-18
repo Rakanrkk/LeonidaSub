@@ -1,5 +1,5 @@
 use crate::snapshot::NativeSubtitleSize;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -39,6 +39,8 @@ pub enum HdrWhiteLevelMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
+    pub enabled: bool,
+    pub ui_language: String,
     /// Preferred target language code (matches `subtitles.<lang>.sqlite`, e.g. "zh-Hans", "zh-Hant", "en").
     pub language: String,
     /// Optional explicit directory containing `music/`, `radio/`, `npc/`, `police/`.
@@ -53,6 +55,8 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
+            ui_language: "auto".into(),
             language: "zh-Hans".to_string(),
             db_dir: None,
             probe_mode: false,
@@ -64,6 +68,7 @@ impl Default for GeneralConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
+    pub outline: bool,
     /// Paper white on HDR displays. SDR output keeps its normal white level.
     pub hdr_white_level: HdrWhiteLevelMode,
     /// UI scale relative to a 1920 × 1080 reference. The renderer uses 0.5–2.5.
@@ -83,6 +88,7 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
+            outline: true,
             hdr_white_level: HdrWhiteLevelMode::Auto,
             ui_scale: 1.0,
             opacity: 1.0,
@@ -217,6 +223,15 @@ impl Default for PoliceLayoutConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeysConfig {
+    pub panel_vk: u32,
+    pub language_vk: u32,
+    pub panel_mods: u8,
+    pub language_mods: u8,
+    pub toggle_overlay_mods: u8,
+    pub cycle_bilingual_mods: u8,
+    pub preview_mods: u8,
+    pub probe_dump_mods: u8,
+    pub reload_config_mods: u8,
     /// Require Alt modifier for hotkeys (default: false; Alt is bound to RightStickMouse in VODKA).
     pub require_alt: bool,
     /// Virtual-Key code to toggle entire overlay (default: PageUp = 0x21).
@@ -234,6 +249,15 @@ pub struct HotkeysConfig {
 impl Default for HotkeysConfig {
     fn default() -> Self {
         Self {
+            panel_vk: 0xdc,
+            language_vk: 0xba,
+            panel_mods: 0,
+            language_mods: 0,
+            toggle_overlay_mods: 0,
+            cycle_bilingual_mods: 0,
+            preview_mods: 0,
+            probe_dump_mods: 0,
+            reload_config_mods: 0,
             require_alt: false,
             toggle_overlay_vk: 0x21,
             cycle_bilingual_vk: 0x22,
@@ -267,7 +291,27 @@ impl LeonidaConfig {
 
     fn parse(text: &str) -> Result<Self> {
         let input = text.parse::<toml::Table>()?;
-        let cfg: Self = input.clone().try_into()?;
+        let mut cfg: Self = input.clone().try_into()?;
+        // Old profiles may already use a chord introduced in a newer release.
+        if let Some(keys) = input.get("hotkeys").and_then(toml::Value::as_table) {
+            use crate::controls::{Action, ACTIONS};
+            for (action, name) in [
+                (Action::Panel, "panel_vk"),
+                (Action::Language, "language_vk"),
+            ] {
+                if !keys.contains_key(name)
+                    && ACTIONS
+                        .into_iter()
+                        .any(|a| a != action && cfg.hotkeys.chord(a) == cfg.hotkeys.chord(action))
+                {
+                    if action == Action::Panel {
+                        cfg.hotkeys.panel_vk = 0;
+                    } else {
+                        cfg.hotkeys.language_vk = 0;
+                    }
+                }
+            }
+        }
         let fields = toml::Table::try_from(&cfg)?;
         ensure!(
             input.iter().any(|(section, options)| {
@@ -348,18 +392,7 @@ impl LeonidaConfig {
                 "{name} must be finite and nonnegative"
             );
         }
-        for (name, key) in [
-            ("toggle_overlay_vk", self.hotkeys.toggle_overlay_vk),
-            ("cycle_bilingual_vk", self.hotkeys.cycle_bilingual_vk),
-            ("preview_vk", self.hotkeys.preview_vk),
-            ("probe_dump_vk", self.hotkeys.probe_dump_vk),
-            ("reload_config_vk", self.hotkeys.reload_config_vk),
-        ] {
-            ensure!(
-                key <= 0xff,
-                "hotkeys.{name} must be a Windows virtual-key code or 0"
-            );
-        }
+        self.hotkeys.validate()?;
         Ok(())
     }
 
@@ -457,14 +490,71 @@ impl ConfigWatcher {
     }
 
     pub fn poll_reload(&mut self) -> Option<LeonidaConfig> {
+        self.try_poll_reload().ok().flatten()
+    }
+
+    pub fn try_poll_reload(&mut self) -> Result<Option<LeonidaConfig>> {
         let Ok(stamp) = file_stamp(&self.path) else {
             self.last_read = None;
-            return None;
+            return Ok(None);
         };
         if self.last_read == Some(stamp) {
-            return None;
+            return Ok(None);
         }
-        self.reload().ok()
+        self.reload().map(Some)
+    }
+
+    pub fn persist(&mut self, previous: &LeonidaConfig, next: &LeonidaConfig) -> Result<()> {
+        next.validate()?;
+        let (stamp, source) = read_snapshot(&self.path)?;
+        let before = toml::Table::try_from(previous)?;
+        let after = toml::Table::try_from(next)?;
+        ensure!(
+            Some(stamp) == self.last_read
+                && toml::Table::try_from(LeonidaConfig::parse(&source)?)? == before,
+            "configuration changed on disk"
+        );
+        if before == after {
+            return Ok(());
+        }
+        let mut doc = source.parse::<toml_edit::DocumentMut>()?;
+        for (section, table) in &after {
+            for (name, value) in table.as_table().context("expected settings table")? {
+                if before[section].get(name) == Some(value) {
+                    continue;
+                }
+                let mut new = match value {
+                    toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
+                    toml::Value::Boolean(b) => toml_edit::Value::from(*b),
+                    toml::Value::Integer(n) => toml_edit::Value::from(*n),
+                    toml::Value::Float(n) => toml_edit::Value::from(*n),
+                    _ => anyhow::bail!("cannot edit {section}.{name}"),
+                };
+                let target = &mut doc[section][name];
+                if let Some(old) = target.as_value() {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *target = toml_edit::Item::Value(new);
+            }
+        }
+        let text = doc.to_string();
+        ensure!(
+            toml::Table::try_from(LeonidaConfig::parse(&text)?)? == after,
+            "settings did not round-trip"
+        );
+        let mut temp = tempfile::NamedTempFile::new_in(
+            self.path.parent().context("configuration directory")?,
+        )?;
+        temp.write_all(text.as_bytes())?;
+        temp.flush()?;
+        ensure!(
+            read_snapshot(&self.path)? == (stamp, source),
+            "configuration changed while editing"
+        );
+        let file = temp.persist(&self.path)?;
+        let meta = file.metadata()?;
+        self.last_read = Some((meta.modified()?, meta.len()));
+        Ok(())
     }
 }
 
@@ -492,6 +582,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn panel_writes_are_atomic_and_preserve_other_settings_and_comments() -> Result<()> {
+        let tmp = TestFile::new();
+        let source =
+            "[general]\nlanguage = 'en' # keep this\nprobe_mode = true\n[custom]\nfoo = 5\n";
+        fs::write(&tmp.0, source)?;
+        let mut watcher = ConfigWatcher::new(tmp.0.clone());
+        let original = watcher.reload()?;
+        let mut next = original.clone();
+        next.general.language = "zh-Hant".into();
+        next.render.outline = false;
+        next.hotkeys.language_mods = 3;
+        watcher.persist(&original, &next)?;
+        let disk = fs::read_to_string(&tmp.0)?;
+        assert!(disk.contains("# keep this"));
+        assert!(disk.contains("[custom]\nfoo = 5"));
+        assert!(watcher.poll_reload().is_none());
+        assert!(!watcher.reload()?.render.outline);
+        fs::write(&tmp.0, source)?;
+        assert!(watcher.persist(&next, &original).is_err());
+        assert_eq!(fs::read_to_string(&tmp.0)?, source);
+        assert_eq!(watcher.try_poll_reload()?.unwrap().general.language, "en");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_and_legacy_bindings_are_distinguished() {
+        for (name, key) in [("panel_vk", 256), ("panel_mods", 8), ("preview_vk", 33)] {
+            assert!(LeonidaConfig::parse(&format!("[hotkeys]\n{name} = {key}")).is_err());
+        }
+        let old = LeonidaConfig::parse("[hotkeys]\npreview_vk = 220").unwrap();
+        assert_eq!(old.hotkeys.preview_vk, 220);
+        assert_eq!(old.hotkeys.panel_vk, 0);
     }
 
     #[test]

@@ -193,6 +193,8 @@ impl PoliceHudState {
 /// Frame shared by the live script loop and the standalone preview.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HudSnapshot {
+    #[serde(skip)]
+    pub settings: Option<crate::panel::PanelView>,
     /// Monotonic frame/tick counter.
     pub revision: u64,
     /// Master visibility toggle (user hotkey / pause / unfocused).

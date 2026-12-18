@@ -1,4 +1,7 @@
 pub mod config;
+pub mod controls;
+pub mod i18n;
+pub mod panel;
 pub mod snapshot;
 
 pub use config::{

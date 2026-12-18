@@ -22,7 +22,9 @@ LeonidaSub grew out of the subtitle work in [GameSub / LocalizationPlus][loc] an
 | Dispatch | The [police panel][police] and [dispatch metadata][metadata] inform the location roles, unit states and clothing colors. LeonidaSub times police speech independently, shows it below the game’s dialogue and keeps additional reports on a separate board. |
 | Installation | The pack utility downloads selected entries from [LocalizationPlus 2026.12.7][data] or imports a local GameSub library. It extracts the NPC track table from a temporary fingerprint database and decompresses the police subtitles and metadata. |
 
-The release ZIP contains the plugin, installer, updater and documentation. Players install ViceHook and the subtitle libraries separately. The plugin does not need the GSO executable or audio capture.
+The ZIP and online installer contain the plugin and tools. The online installer reuses a prepared library or fetches data from the upstream release. Players install ViceHook separately.
+
+The local offline build repacks the four [LocalizationPlus 2026.12.7 databases][data] into SQLite. It keeps the original and translated lines, speakers and timestamps. It omits fingerprints, selects pedestrian track fields and stores repeated police metadata once. [The conversion script][conversion] checks those fields against the input.
 
 ### ViceHook and GTA VI NativeDB
 
@@ -32,9 +34,9 @@ The [ScriptHook VI contributors][native-credits] published the [GTA VI NativeDB 
 
 ### Licenses and distribution
 
-- The [MIT license](LICENSE) applies to LeonidaSub’s own code. The release includes `THIRD-PARTY-LICENSES.txt` for the dependencies of `LeonidaSub.asi` and `leonidasub-pack.exe`.
+- The [MIT license](LICENSE) applies to LeonidaSub’s own code. `THIRD-PARTY-LICENSES.txt` contains the plugin, setup and pack utility dependency licenses and the two Creative Commons licenses referenced here.
 - [Veyra][veyra-terms] (© 2026 Likely7 and Veyra contributors) and [LocalizationPlus][loc-terms] publish their software under GPL-3.0-only. [GSO][gso-terms] publishes its software under [GPL-3.0][gso-license]. Their authors retain their rights.
-- The [translation project’s terms][tr-terms] cover original community translations and glossary entries under [CC BY-SA 4.0][cc-sa] to the extent contributors hold the rights. Credit the contributors, link the license and identify changes when sharing licensed material. Share adaptations under the same terms.
+- The [translation project’s terms][tr-terms] cover original community translations and glossary entries under [CC BY-SA 4.0][cc-sa] to the extent contributors hold the rights. Where LeonidaSub adapts such licensed contributions, those adaptations remain under CC BY-SA 4.0. Preserve the credits and license link and identify changes when sharing them.
 - Game dialogue, transcripts, lyrics, names and trademarks remain with their respective rights holders, including Rockstar Games and Take-Two Interactive. The database licenses only cover the rights held by their contributors.
 
 ## 简体中文
@@ -57,7 +59,9 @@ LeonidaSub 建立在 [GameSub / LocalizationPlus][loc] 的字幕工作和 [GameS
 | 警频 | 地点角色、增援状态和衣着颜色分类沿用上游的[警情面板][police]与[调度数据定义][metadata]。LeonidaSub 将警频字幕独立计时，放在原生对白下方，战术板只展示补充情报。 |
 | 安装 | 安装工具从 [LocalizationPlus 2026.12.7 四库发行版][data] 按需下载，也能从本地 GameSub 库导入。路人库从临时指纹数据库提取音轨表，警频库解压字幕和警情元数据。 |
 
-发行压缩包提供插件、安装与更新工具和文档。ViceHook 和字幕库单独安装。游玩时无需启动 GSO，也无需采集系统声音。
+ZIP 和在线安装器提供插件和配套工具。在线安装器复用现有字幕库，缺库时从上游发行页下载。ViceHook 需单独安装。
+
+本地离线版将 [LocalizationPlus 2026.12.7 四库][data]重新整理为 SQLite 文件，保留原文、译文、说话人和时间轴。它移除音频指纹，筛选路人音轨字段，并将重复的警情数据合并存储。[转换脚本][conversion]会对照输入库核验这些字段。
 
 ### 游戏接口与原生函数数据
 
@@ -67,9 +71,9 @@ LeonidaSub 建立在 [GameSub / LocalizationPlus][loc] 的字幕工作和 [GameS
 
 ### 许可与分发
 
-- LeonidaSub 的原创代码采用 [MIT 许可](LICENSE)。发行包中的 `THIRD-PARTY-LICENSES.txt` 列出 `LeonidaSub.asi` 和 `leonidasub-pack.exe` 所用依赖的许可文本。
+- LeonidaSub 的原创代码采用 [MIT 许可](LICENSE)。`THIRD-PARTY-LICENSES.txt` 收录插件、安装器和打包工具的依赖许可，以及本文提及的两份知识共享许可全文。
 - [Veyra][veyra-terms]（© 2026 Likely7 和 Veyra 贡献者）与 [LocalizationPlus][loc-terms] 的软件采用 GPL-3.0-only，[GSO][gso-terms] 的软件采用 [GPL-3.0][gso-license]。各作者保留其权利。
-- [翻译项目许可][tr-terms]中的 [CC BY-SA 4.0][cc-sa] 适用于贡献者有权许可的原创译文和社区术语。分享这些内容时请保留署名、许可链接和修改说明，改编作品按相同条款共享。
+- [翻译项目许可][tr-terms]中的 [CC BY-SA 4.0][cc-sa] 适用于贡献者有权许可的原创译文和社区术语。LeonidaSub 对这部分已获许可内容的改编沿用 CC BY-SA 4.0。分享时请保留署名和许可链接，并标明改动。
 - 游戏对白、听写原文、歌词、名称和商标等权利归 Rockstar Games、Take-Two Interactive 及其他相应权利人。数据库许可只涵盖贡献者享有的权利。
 
 ## NativeDB
@@ -103,7 +107,8 @@ The table covers the Rust constants for build `1794606036`. Unlisted constants a
 [police]: https://github.com/liusihang/Veyra-LocalizationPlus/blob/feab65c4dd46d5e2e627f53afda60c850f6b4051/qml/Veyra/overlay/PoliceChannelOverlay.qml
 [metadata]: https://github.com/liusihang/Veyra-LocalizationPlus/blob/feab65c4dd46d5e2e627f53afda60c850f6b4051/scripts/gamesub/python/gamesub/police_ui_metadata.py
 [tr]: https://github.com/liusihang/GTAVI-LocalizationPlus-Translations
-[tr-terms]: https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md
+[tr-terms]: https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/bebcf58453487e3a0ba07fa413c70fbf26a8996c/LICENSE-TRANSLATIONS.md
+[conversion]: https://github.com/Rakanrkk/LeonidaSub/blob/main/scripts/installer_library.py
 [text-fixes]: https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues
 [bugs]: https://github.com/Rakanrkk/LeonidaSub/issues/new/choose
 [vh]: https://github.com/0x000NULL/vicehook

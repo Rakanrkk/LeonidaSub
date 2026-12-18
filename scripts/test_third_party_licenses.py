@@ -84,6 +84,24 @@ class LicenseTests(unittest.TestCase):
             for file in notices.EXTRA_FILES.get(name, {}):
                 self.assertIn(f"] {file}\n", text)
 
+    def test_release_includes_unmodified_creative_commons_texts(self):
+        import hashlib
+
+        data = notices.licenses()
+        for name, digest in (
+            (
+                "CC-BY-4.0",
+                "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+            ),
+            (
+                "CC-BY-SA-4.0",
+                "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5",
+            ),
+        ):
+            text = (notices.ROOT / "licenses" / f"{name}.txt").read_bytes()
+            self.assertEqual(hashlib.sha256(text).hexdigest(), digest)
+            self.assertIn(text, data)
+
 
 if __name__ == "__main__":
     unittest.main()

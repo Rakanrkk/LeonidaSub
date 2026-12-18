@@ -160,7 +160,16 @@ def _render(packages: list[dict]) -> bytes:
 
 
 def licenses() -> bytes:
-    return _render(_dependencies())
+    parts = [_render(_dependencies())]
+    for name, scope in (
+        ("CC-BY-4.0", "GTA VI NativeDB"),
+        ("CC-BY-SA-4.0", "Licensed community translation contributions only"),
+    ):
+        parts.append(
+            f"\n{name} | {scope} | See NOTICE.md for scope and credits\n\n".encode()
+        )
+        parts.append((ROOT / "licenses" / f"{name}.txt").read_bytes())
+    return b"".join(parts)
 
 
 if __name__ == "__main__":

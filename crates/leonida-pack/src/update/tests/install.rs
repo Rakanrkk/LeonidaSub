@@ -79,7 +79,7 @@ fn check_upgrade(zip: &[u8]) {
     }
     fs::write(root.join("LeonidaSub.asi"), b"old plugin").unwrap();
     fs::write(root.join("leonidasub-pack.exe"), b"old updater").unwrap();
-    assert!(install_archive(root, zip, "v0.1.6").is_err());
+    assert!(install_archive(root, zip, CURRENT_VERSION).is_err());
     assert_eq!(
         fs::read(root.join("LeonidaSub.asi")).unwrap(),
         b"old plugin"
@@ -91,10 +91,10 @@ fn check_upgrade(zip: &[u8]) {
     )
     .unwrap();
     assert_eq!(installed_version(root).unwrap(), "0.1.5");
-    install_archive(root, zip, "v0.1.6").unwrap();
+    install_archive(root, zip, CURRENT_VERSION).unwrap();
     let installed = Snapshot::read(root).unwrap();
     assert_eq!(installed.recorded, installed.files);
-    assert_eq!(installed.version.as_deref(), Some("0.1.6"));
+    assert_eq!(installed.version.as_deref(), Some(CURRENT_VERSION));
     assert!(install_archive(root, zip, "0.1.5").is_err());
     for name in preserved {
         assert_eq!(fs::read(root.join(name)).unwrap(), b"custom", "{name}");
@@ -104,7 +104,7 @@ fn check_upgrade(zip: &[u8]) {
         assert!(!data.is_empty() && !data.starts_with(b"old "), "{name}");
     }
     fs::remove_file(root.join("LeonidaSub.toml")).unwrap();
-    install_archive(root, zip, "v0.1.6").unwrap();
+    install_archive(root, zip, CURRENT_VERSION).unwrap();
     assert!(root.join("LeonidaSub.toml").is_file());
 }
 
@@ -121,7 +121,7 @@ fn rejects_incomplete_or_corrupt_archive_before_replacement() {
     let mut damaged = fixture(ASSETS);
     damaged[30 + ASSETS[0].len()] ^= 0x01;
     for zip in [fixture(&ASSETS[1..]), damaged] {
-        assert!(install_archive(&temp.0, &zip, "v0.1.6").is_err());
+        assert!(install_archive(&temp.0, &zip, CURRENT_VERSION).is_err());
         assert_eq!(fs::read(&plugin).unwrap(), b"installed");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
     }
@@ -134,7 +134,7 @@ fn never_extracts_nested_names_or_unrelated_files() {
     fs::create_dir(&root).unwrap();
     let mut names = ASSETS.to_vec();
     names.extend(["extras/other.txt", "..\\outside.txt", "unrelated.dll"]);
-    let _ = install_archive(&root, &fixture(&names), "v0.1.6");
+    let _ = install_archive(&root, &fixture(&names), CURRENT_VERSION);
     for path in ["other.txt", "../outside.txt", "unrelated.dll"] {
         assert!(!root.join(path).exists(), "{path}");
     }
@@ -146,7 +146,7 @@ fn blocked_update_keeps_original_plugin_and_utility() {
     let root = &temp.0;
     fs::write(root.join("LeonidaSub.asi"), b"original").unwrap();
     fs::create_dir(root.join("leonidasub-pack.exe")).unwrap();
-    assert!(install_archive(root, &fixture(ASSETS), "v0.1.6").is_err());
+    assert!(install_archive(root, &fixture(ASSETS), CURRENT_VERSION).is_err());
     assert_eq!(fs::read(root.join("LeonidaSub.asi")).unwrap(), b"original");
     assert!(root.join("leonidasub-pack.exe").is_dir());
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
@@ -171,11 +171,7 @@ fn failed_final_rename_rolls_back_prior_replacements() {
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
 }
 
-#[test]
-fn installs_packaged_release() {
-    let Some(dir) = std::env::var_os("LEONIDASUB_TEST_RELEASE_DIR") else {
-        return;
-    };
+fn release_zip(dir: &Path) -> Vec<u8> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(dir);
@@ -183,5 +179,47 @@ fn installs_packaged_release() {
     let sums = fs::read_to_string(root.join("SHA256SUMS.txt")).unwrap();
     let bytes = fs::read(root.join(zip)).unwrap();
     assert_eq!(parse_sha256_for(&sums, zip).unwrap(), sha256_hex(&bytes));
+    bytes
+}
+
+#[test]
+fn installs_packaged_release() {
+    let Some(dir) = std::env::var_os("LEONIDASUB_TEST_RELEASE_DIR") else {
+        return;
+    };
+    let bytes = release_zip(Path::new(&dir));
     check_upgrade(&bytes);
+
+    let Some(legacy) = std::env::var_os("LEONIDASUB_TEST_LEGACY_DIR") else {
+        return;
+    };
+    let temp = TestDir::new("legacy");
+    let root = &temp.0;
+    install_archive(root, &release_zip(Path::new(&legacy)), "v0.1.6").unwrap();
+    fs::remove_file(root.join(RECEIPT)).unwrap();
+    let before = Snapshot::read(root).unwrap();
+    assert_eq!(before.files.len(), 5);
+    assert_eq!(before.files, before.legacy);
+    assert_eq!(installed_version(root).unwrap(), "0.1.6");
+
+    fs::create_dir_all(root.join("LeonidaSub/db")).unwrap();
+    let keep = [
+        "LeonidaSub.toml",
+        "LeonidaSub/db/custom.sqlite",
+        "other.asi",
+    ];
+    for name in keep {
+        fs::write(root.join(name), name).unwrap();
+    }
+    install_archive(root, &bytes, CURRENT_VERSION).unwrap();
+    let after = Snapshot::read(root).unwrap();
+    assert_eq!(after.version.as_deref(), Some(CURRENT_VERSION));
+    assert_eq!(after.recorded, after.files);
+    assert_ne!(
+        after.files["LeonidaSub.asi"],
+        before.files["LeonidaSub.asi"]
+    );
+    for name in keep {
+        assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
+    }
 }

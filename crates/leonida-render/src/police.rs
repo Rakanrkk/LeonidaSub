@@ -310,13 +310,15 @@ impl<'a> Fonts<'a> {
             return Ok(natural);
         }
         let mut best = natural;
+        let mut available = width;
         for (split, separator) in value.match_indices(FIELD_SEPARATOR) {
             let pair = format!("{}\n{}", &value[..split], &value[split + separator.len()..]);
             let candidate = self.label(&pair, &self.body, width)?;
             if candidate.lines == 2
                 && candidate.height <= best.height
-                && (best.lines > 2 || candidate.width <= best.width)
+                && candidate.width <= available
             {
+                available = candidate.width;
                 best = candidate;
             }
         }
@@ -772,8 +774,15 @@ mod tests {
 
     #[test]
     fn dispatch_rows_break_between_fields_without_adding_lines() -> Result<()> {
+        for family in [None, Some("Segoe UI"), Some("Microsoft YaHei UI")] {
+            check_report_wrapping(family)?;
+        }
+        Ok(())
+    }
+
+    fn check_report_wrapping(family: Option<&str>) -> Result<()> {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
-        let text = TextEngine::new(None, None, None)?;
+        let text = TextEngine::new(None, None, family)?;
         let fonts = Fonts::new(&text)?;
         let line_lengths = |layout: IDWriteTextLayout| -> Result<Vec<(u32, u32)>> {
             let mut metrics = Default::default();
@@ -812,7 +821,7 @@ mod tests {
                     (left.encode_utf16().count() as u32 + 1, 1),
                     (right.encode_utf16().count() as u32, 0)
                 ],
-                "{value}"
+                "{family:?}: {value}"
             );
         }
         for (text, width) in [

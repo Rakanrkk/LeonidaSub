@@ -17,7 +17,7 @@ leonida-render = { path = "../leonida-render" }
 leonida-vicehook = { path = "../leonida-vicehook" }
 parking_lot.workspace = true
 rustc-hash.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Globalization", "Win32_UI_Input_Ime"] }
 
 [dev-dependencies]
 png = "0.18"

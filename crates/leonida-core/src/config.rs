@@ -494,9 +494,13 @@ impl ConfigWatcher {
     }
 
     pub fn try_poll_reload(&mut self) -> Result<Option<LeonidaConfig>> {
-        let Ok(stamp) = file_stamp(&self.path) else {
-            self.last_read = None;
-            return Ok(None);
+        let stamp = match file_stamp(&self.path) {
+            Ok(stamp) => stamp,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                self.last_read = None;
+                return Ok(None);
+            }
+            Err(err) => return Err(err.into()),
         };
         if self.last_read == Some(stamp) {
             return Ok(None);
@@ -527,9 +531,14 @@ impl ConfigWatcher {
                     toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
                     toml::Value::Boolean(b) => toml_edit::Value::from(*b),
                     toml::Value::Integer(n) => toml_edit::Value::from(*n),
-                    toml::Value::Float(n) => toml_edit::Value::from(*n),
+                    toml::Value::Float(n) => {
+                        toml_edit::Value::from((*n as f32).to_string().parse::<f64>()?)
+                    }
                     _ => anyhow::bail!("cannot edit {section}.{name}"),
                 };
+                if !doc.contains_key(section) {
+                    doc[section] = toml_edit::Item::Table(toml_edit::Table::new());
+                }
                 let target = &mut doc[section][name];
                 if let Some(old) = target.as_value() {
                     *new.decor_mut() = old.decor().clone();
@@ -595,10 +604,16 @@ mod tests {
         let mut next = original.clone();
         next.general.language = "zh-Hant".into();
         next.render.outline = false;
+        next.render.ui_scale = 1.1;
         next.hotkeys.language_mods = 3;
         watcher.persist(&original, &next)?;
         let disk = fs::read_to_string(&tmp.0)?;
         assert!(disk.contains("# keep this"));
+        assert_eq!(
+            disk.parse::<toml::Table>()?["render"]["ui_scale"].as_float(),
+            Some(1.1),
+            "{disk}"
+        );
         assert!(disk.contains("[custom]\nfoo = 5"));
         assert!(watcher.poll_reload().is_none());
         assert!(!watcher.reload()?.render.outline);

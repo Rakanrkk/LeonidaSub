@@ -150,6 +150,8 @@ def create_test_window(user32):
     if not window:
         raise c.WinError(c.get_last_error())
     user32.ShowWindow(w.HWND(window), 4)
+    user32.SetActiveWindow(w.HWND(window))
+    user32.SetFocus(w.HWND(window))
     return window
 
 
@@ -373,6 +375,141 @@ def host(with_view: bool, quiet_seconds: int):
         intel = "card=true banner=false caption=true preview=false"
         board = "card=true banner=false caption=false preview=false"
         yield "fresh loader after early unload", lambda d: "DB Ready:" in d
+
+        def settings():
+            return tomllib.loads(cfg.read_text(encoding="utf-8"))
+
+        def modified(key, *modifiers):
+            state = (c.c_ubyte * 256)()
+            if not ui.GetKeyboardState(state):
+                raise c.WinError(c.get_last_error())
+            updated = type(state).from_buffer_copy(state)
+            for modifier in modifiers:
+                updated[modifier] = 0x80
+            if not ui.SetKeyboardState(updated):
+                raise c.WinError(c.get_last_error())
+            try:
+                hook.hotkey(key)
+            finally:
+                if not ui.SetKeyboardState(state):
+                    raise c.WinError(c.get_last_error())
+
+        ui.SetFocus(None)
+        hook.hotkey(33)
+        ui.SetFocus(w.HWND(target))
+        yield (
+            "unfocused shortcut ignored",
+            lambda _: "enabled" not in settings()["general"],
+        )
+        edit = ui.CreateWindowExW(
+            0, "EDIT", "", 0x50000000, 0, 0, 110, 30, w.HWND(target), None, None, None
+        )
+        if not edit:
+            raise c.WinError(c.get_last_error())
+        ui.SetFocus(w.HWND(edit))
+        hook.hotkey(33)
+        ui.SetFocus(w.HWND(target))
+        ui.DestroyWindow(w.HWND(edit))
+        yield (
+            "text input shortcut ignored",
+            lambda _: "enabled" not in settings()["general"],
+        )
+        for modifier in (16, 17, 18):
+            modified(33, modifier)
+            yield (
+                "modified shortcut ignored",
+                lambda _: "enabled" not in settings()["general"],
+            )
+        if with_view:
+            hook.set_in_view(0)
+            hook.hotkey(33)
+            yield (
+                "game input suspended",
+                lambda _: "enabled" not in settings()["general"],
+            )
+            hook.set_in_view(1)
+        hook.hotkey(220)
+        yield (
+            "settings without active captions",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
+        hook.hotkey(34)
+        hook.hotkey(187)
+        yield (
+            "switch interface language",
+            lambda _: settings()["general"].get("ui_language") == "en",
+        )
+        hook.hotkey(35)
+        hook.hotkey(34)
+        hook.hotkey(187)
+        yield (
+            "persist scale",
+            lambda _: settings().get("render", {}).get("ui_scale") == 1.1,
+        )
+        hook.hotkey(35)
+        hook.hotkey(187)
+        hook.hotkey(33)
+        yield (
+            "shortcut collision rejected",
+            lambda _: "panel_vk" not in settings()["hotkeys"],
+        )
+        modified(190, 17)
+        yield (
+            "change settings shortcut",
+            lambda _: (
+                settings()["hotkeys"].get("panel_vk") == 190
+                and settings()["hotkeys"].get("panel_mods") == 1
+            ),
+        )
+        hook.hotkey(190)
+        yield (
+            "unmodified key leaves settings open",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
+        modified(190, 17)
+        yield (
+            "close with new shortcut",
+            lambda _: not overlay_visible(ui, target, 1920, 1080),
+        )
+        modified(190, 17)
+        yield (
+            "reopen with new shortcut",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
+        hook.hotkey(35)
+        hook.hotkey(35)
+        hook.hotkey(33)
+        hook.hotkey(187)
+        yield (
+            "restore player defaults",
+            lambda _: (
+                settings()["hotkeys"].get("panel_vk") == 220
+                and settings()["render"].get("ui_scale") == 1.0
+                and settings()["general"].get("ui_language") == "auto"
+            ),
+        )
+        if settings()["general"].get("db_dir") != tomllib.loads(original_config)[
+            "general"
+        ].get("db_dir"):
+            raise RuntimeError(
+                "Restoring controls replaced the player's database directory"
+            )
+        ui.SetFocus(None)
+        yield (
+            "focus loss dismisses settings",
+            lambda _: not overlay_visible(ui, target, 1920, 1080),
+        )
+        ui.SetFocus(w.HWND(target))
+        cfg.write_text(
+            original_config.replace("[hotkeys]", "[hotkeys]\npanel_vk = 33"),
+            encoding="utf-8",
+        )
+        hook.hotkey(117)
+        yield "duplicate configuration rejected", lambda d: "PageUp already bound" in d
+        hook.hotkey(117)
+        yield "repeated warning suppressed", lambda d: "reload failed" not in d
+        cfg.write_text(original_config, encoding="utf-8")
+        yield "external settings restored", lambda d: "Config: hot-reloaded" in d
         hook.hotkey(19)
         yield (
             "no duplicate wanted HUD",
@@ -490,6 +627,8 @@ def host(with_view: bool, quiet_seconds: int):
         if not ui.GetWindowLongW(w.HWND(target), -20) & 8:  # WS_EX_TOPMOST
             raise RuntimeError("Hiding the overlay demoted the owner")
         ui.ShowWindow(w.HWND(target), 4)
+        ui.SetActiveWindow(w.HWND(target))
+        ui.SetFocus(w.HWND(target))
         yield (
             "restored owner",
             lambda d: (
@@ -536,6 +675,7 @@ def host(with_view: bool, quiet_seconds: int):
                 "paused script hides without a key callback",
                 lambda: not overlay_visible(ui, replacement, 1920, 1080),
             )
+            hook.hotkey(33)
             if cycle:
                 until = time.monotonic() + 2.5
                 while time.monotonic() < until:
@@ -581,7 +721,12 @@ def host(with_view: bool, quiet_seconds: int):
         hook.hotkey(33)
         yield presented(hidden)
         play(2169261, VEHICLE)
-        cfg.write_text(alternate, encoding="utf-8")
+        if settings()["general"].get("enabled") is not False:
+            raise RuntimeError("Hidden subtitles did not persist")
+        cfg.write_text(
+            alternate.replace("[general]", "[general]\nenabled = false"),
+            encoding="utf-8",
+        )
         hook.hotkey(117)
         new_lang = tomllib.loads(alternate)["general"]["language"]
         yield "reload while hidden", lambda d: f"DB Ready: lang={new_lang} " in d
@@ -624,6 +769,22 @@ def host(with_view: bool, quiet_seconds: int):
             play(2169266, WITHDRAW)
             yield checkpoint(
                 "withdrawal clears deployment", caption, match=WITHDRAW.hit(2)
+            )
+            hook.hotkey(186)
+            yield (
+                "cycle installed subtitle languages",
+                lambda d: (
+                    "DB Ready: lang=zh-Hans " in d
+                    and settings()["general"].get("language") == "zh-Hans"
+                ),
+            )
+            hook.hotkey(186)
+            yield (
+                "return to previous subtitle language",
+                lambda d: (
+                    "DB Ready: lang=zh-Hant " in d
+                    and settings()["general"].get("language") == "zh-Hant"
+                ),
             )
 
     for name, ready in scenario():

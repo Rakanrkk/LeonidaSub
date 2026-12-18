@@ -2,24 +2,26 @@
 //! LeonidaSub ASI entry point. The ViceHook script thread owns the inline overlay.
 
 mod anchors;
+mod input;
 mod lifetime;
 mod loader;
 mod probe;
 mod window;
 
 use crate::anchors::ResolvedAnchors;
+use crate::input::on_keyboard;
 use crate::lifetime::{retain_module, PauseWatch};
 use crate::loader::Loader;
 use crate::probe::LiveProbeEngine;
 use crate::window::{find_game_window, resolve_module_dir};
-use leonida_core::config::{ChannelDisplayMode, ConfigWatcher, LeonidaConfig};
+use leonida_core::config::{ConfigWatcher, LeonidaConfig};
+use leonida_core::panel::{Event, Settings};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_render::{
     cancel_pending_game_thread_hook, emergency_hide_overlay_hwnd, GameThreadHwndSpawner,
     InlineOverlay, OverlayHostOptions, SpawnerPoll,
 };
 use leonida_vicehook::abi::ViceHook;
-use leonida_vicehook::types::Bool;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -37,67 +39,8 @@ static ASI_MODULE_RAW: AtomicUsize = AtomicUsize::new(0);
 static SINGLETON_SEM_RAW: AtomicUsize = AtomicUsize::new(0);
 static IS_PRIMARY_INSTANCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
-static MASTER_VISIBLE: AtomicBool = AtomicBool::new(true);
-static REQ_CYCLE_BILINGUAL: AtomicBool = AtomicBool::new(false);
-static REQ_RELOAD_CONFIG: AtomicBool = AtomicBool::new(false);
-static REQ_FORCE_PROBE_DUMP: AtomicBool = AtomicBool::new(false);
-static SMOKE_PREVIEW_ON: AtomicBool = AtomicBool::new(false);
-
 static HIDE_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
-static CONFIG_HOTKEY_REQUIRE_ALT: AtomicBool = AtomicBool::new(false);
-static CONFIG_HOTKEY_TOGGLE: AtomicUsize = AtomicUsize::new(0x21); // PageUp
-static CONFIG_HOTKEY_BILINGUAL: AtomicUsize = AtomicUsize::new(0x22); // PageDown
-static CONFIG_HOTKEY_RELOAD_CFG: AtomicUsize = AtomicUsize::new(0);
-static CONFIG_HOTKEY_PREVIEW: AtomicUsize = AtomicUsize::new(0x23); // End
-static CONFIG_HOTKEY_PROBE_DUMP: AtomicUsize = AtomicUsize::new(0x13); // Pause
-
-unsafe extern "C" fn on_keyboard(
-    key: u32,
-    _repeats: u16,
-    _scan_code: u8,
-    _is_extended: Bool,
-    is_with_alt: Bool,
-    was_down_before: Bool,
-    is_up_now: Bool,
-) {
-    // Only the active primary instance handles hotkeys (prevents double-toggle if loader loaded twice)
-    if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) {
-        return;
-    }
-
-    // Trigger on key-down edge only
-    if is_up_now != 0 || was_down_before != 0 {
-        return;
-    }
-
-    // Escape, controller Menu and system focus switches may suspend the script.
-    if matches!(key, 0x1B | 0xCF | 0x5B | 0x5C) || (key == 0x09 && is_with_alt != 0) {
-        HIDE_ON_INTERRUPT.store(true, Ordering::Release);
-        emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
-    }
-
-    if CONFIG_HOTKEY_REQUIRE_ALT.load(Ordering::Relaxed) && is_with_alt == 0 {
-        return;
-    }
-    let toggle_vk = CONFIG_HOTKEY_TOGGLE.load(Ordering::Relaxed) as u32;
-    let bilingual_vk = CONFIG_HOTKEY_BILINGUAL.load(Ordering::Relaxed) as u32;
-    let reload_cfg_vk = CONFIG_HOTKEY_RELOAD_CFG.load(Ordering::Relaxed) as u32;
-    let preview_vk = CONFIG_HOTKEY_PREVIEW.load(Ordering::Relaxed) as u32;
-    let dump_vk = CONFIG_HOTKEY_PROBE_DUMP.load(Ordering::Relaxed) as u32;
-
-    if toggle_vk != 0 && key == toggle_vk {
-        MASTER_VISIBLE.fetch_xor(true, Ordering::SeqCst);
-    } else if bilingual_vk != 0 && key == bilingual_vk {
-        REQ_CYCLE_BILINGUAL.store(true, Ordering::SeqCst);
-    } else if reload_cfg_vk != 0 && key == reload_cfg_vk {
-        REQ_RELOAD_CONFIG.store(true, Ordering::SeqCst);
-    } else if dump_vk != 0 && key == dump_vk {
-        REQ_FORCE_PROBE_DUMP.store(true, Ordering::SeqCst);
-    } else if preview_vk != 0 && key == preview_vk {
-        SMOKE_PREVIEW_ON.fetch_xor(true, Ordering::SeqCst);
-    }
-}
 
 /// Acquire a process-wide named Win32 semaphore (`Local\LeonidaSub_Singleton_<pid>`) so that
 /// if ViceHook or dual ASI loaders load two copies of `LeonidaSub.asi` into the same game process,
@@ -147,32 +90,16 @@ fn startup_line(hook: u32, game: u32, layer: &str, (resolved, total): (usize, us
     )
 }
 
-fn update_hotkeys(current_cfg: &LeonidaConfig) {
-    CONFIG_HOTKEY_REQUIRE_ALT.store(current_cfg.hotkeys.require_alt, Ordering::Relaxed);
-    CONFIG_HOTKEY_TOGGLE.store(
-        current_cfg.hotkeys.toggle_overlay_vk as usize,
-        Ordering::Relaxed,
-    );
-    CONFIG_HOTKEY_BILINGUAL.store(
-        current_cfg.hotkeys.cycle_bilingual_vk as usize,
-        Ordering::Relaxed,
-    );
-    CONFIG_HOTKEY_RELOAD_CFG.store(
-        current_cfg.hotkeys.reload_config_vk as usize,
-        Ordering::Relaxed,
-    );
-    CONFIG_HOTKEY_PREVIEW.store(current_cfg.hotkeys.preview_vk as usize, Ordering::Relaxed);
-    CONFIG_HOTKEY_PROBE_DUMP.store(
-        current_cfg.hotkeys.probe_dump_vk as usize,
-        Ordering::Relaxed,
-    );
-}
-
 struct Session {
     asi_dir: PathBuf,
     cfg_watcher: ConfigWatcher,
     last_cfg_poll: Instant,
     cfg: LeonidaConfig,
+    settings: Settings,
+    preview: bool,
+    last_config_error: Option<String>,
+    last_overlay_error: Option<String>,
+    last_slow_frame: Option<Instant>,
     current_snap: HudSnapshot,
     engine: LiveProbeEngine,
     loader: Loader,
@@ -199,7 +126,6 @@ impl Session {
                 LeonidaConfig::default()
             });
 
-        update_hotkeys(&current_cfg);
         let layer_info = vh
             .layer_name()
             .unwrap_or_else(|| "unknown/0.3.x".to_string());
@@ -237,6 +163,11 @@ impl Session {
             cfg_watcher,
             last_cfg_poll: Instant::now(),
             cfg: current_cfg,
+            settings: Settings::default(),
+            preview: false,
+            last_config_error: None,
+            last_overlay_error: None,
+            last_slow_frame: None,
             current_snap: HudSnapshot::default(),
             engine,
             loader,
@@ -247,6 +178,91 @@ impl Session {
             hwnd_spawner: None,
             next_spawn_retry_at: Instant::now(),
         }
+    }
+
+    fn apply_config(&mut self, next: LeonidaConfig, force_reload: bool) {
+        if force_reload
+            || next.general.language != self.cfg.general.language
+            || next.general.db_dir != self.cfg.general.db_dir
+        {
+            self.loader.request(&next, &self.asi_dir);
+        }
+        self.cfg = next;
+        if self.preview {
+            self.current_snap.probe_status = None;
+        }
+        self.last_config_error = None;
+        self.current_snap.settings = None;
+        input::update(&self.cfg.hotkeys, self.settings.open);
+    }
+
+    fn config_error(&mut self, action: &str, err: anyhow::Error) {
+        let message = format!("Config: {action} failed for LeonidaSub.toml: {err:#}");
+        if self.last_config_error.as_ref() != Some(&message) {
+            self.engine.logger.line(&message);
+            self.last_config_error = Some(message);
+        }
+    }
+
+    fn process_input(&mut self, in_view: bool) -> bool {
+        let mut force_reload = false;
+        let mut dump = false;
+        match input::take(in_view) {
+            None if self.settings.open => {
+                self.settings.dismiss();
+                self.current_snap.settings = None;
+                input::update(&self.cfg.hotkeys, false);
+            }
+            Some(keys) if !keys.is_empty() => {
+                let installed = self
+                    .loader
+                    .active
+                    .as_ref()
+                    .map_or(&[][..], |db| db.stats.available_languages.as_slice());
+                let mut next = self.cfg.clone();
+                let mut changed = false;
+                for key in keys {
+                    match self.settings.input(key, &mut next, installed) {
+                        Event::None => (),
+                        Event::Preview => self.preview = !self.preview,
+                        Event::Reload => force_reload = true,
+                        Event::Dump => dump = true,
+                        Event::Changed => changed = true,
+                    }
+                }
+                if changed {
+                    match self.cfg_watcher.persist(&self.cfg, &next) {
+                        Ok(()) => self.apply_config(next, false),
+                        Err(e) => {
+                            self.settings.save_failed();
+                            self.config_error("save", e);
+                        }
+                    }
+                }
+                self.current_snap.settings = None;
+                input::update(&self.cfg.hotkeys, self.settings.open);
+            }
+            _ => (),
+        }
+        if force_reload || self.last_cfg_poll.elapsed().as_secs() >= 1 {
+            self.last_cfg_poll = Instant::now();
+            let result = if force_reload {
+                self.cfg_watcher.reload().map(Some)
+            } else {
+                self.cfg_watcher.try_poll_reload()
+            };
+            match result {
+                Ok(Some(next)) => {
+                    self.apply_config(next, force_reload);
+                    self.engine
+                        .logger
+                        .line("Config: hot-reloaded LeonidaSub.toml");
+                }
+                Ok(None) => (),
+                Err(e) => self.config_error("reload", e),
+            }
+        }
+        dump
     }
 
     fn tick(&mut self, vh: &ViceHook) {
@@ -260,6 +276,7 @@ impl Session {
         if self.overlay.is_none() {
             if self.hwnd_spawner.is_none() && Instant::now() >= self.next_spawn_retry_at {
                 if let Some(hwnd) = find_game_window() {
+                    input::attach(hwnd, &self.cfg.hotkeys);
                     self.hwnd_spawner = Some((hwnd, GameThreadHwndSpawner::arm(hwnd)));
                 } else {
                     self.next_spawn_retry_at = Instant::now() + Duration::from_millis(500);
@@ -307,12 +324,15 @@ impl Session {
                                     overlay.is_hwnd_on_game_thread(),
                                     rep.display_info.is_hdr
                                 ));
+                                self.last_overlay_error = None;
                                 self.overlay = Some(overlay);
                             }
                             Err(err) => {
-                                engine
-                                    .logger
-                                    .line(&format!("Overlay: init failed: {err:#}, retrying"));
+                                let message = format!("Overlay: init failed: {err:#}, retrying");
+                                if self.last_overlay_error.as_ref() != Some(&message) {
+                                    engine.logger.line(&message);
+                                    self.last_overlay_error = Some(message);
+                                }
                                 self.next_spawn_retry_at = Instant::now() + Duration::from_secs(3);
                             }
                         }
@@ -321,48 +341,22 @@ impl Session {
             }
         }
 
-        let force_reload = REQ_RELOAD_CONFIG.swap(false, Ordering::SeqCst);
-        if force_reload || self.last_cfg_poll.elapsed().as_secs() >= 1 {
-            self.last_cfg_poll = Instant::now();
-            let reloaded = if force_reload {
-                self.cfg_watcher
-                    .reload()
-                    .map_err(|e| engine.logger.line(&format!("Config: reload failed: {e}")))
-                    .ok()
-            } else {
-                self.cfg_watcher.poll_reload()
-            };
-            if let Some(cfg) = reloaded {
-                if force_reload
-                    || cfg.general.language != self.cfg.general.language
-                    || cfg.general.db_dir != self.cfg.general.db_dir
-                {
-                    self.loader.request(&cfg, &self.asi_dir);
-                }
-                update_hotkeys(&cfg);
-                self.cfg = cfg;
-                engine.logger.line("Config: hot-reloaded LeonidaSub.toml");
-            }
-        }
-        if REQ_CYCLE_BILINGUAL.swap(false, Ordering::SeqCst) {
-            cycle_bilingual(&mut self.cfg);
-            engine.logger.line(&format!(
-                "Hotkey: radio={:?} npc={:?} police={:?}",
-                self.cfg.radio.display, self.cfg.npc.display, self.cfg.police.display
-            ));
-        }
-        let force_dump = REQ_FORCE_PROBE_DUMP.swap(false, Ordering::SeqCst);
-        let smoke_on = SMOKE_PREVIEW_ON.load(Ordering::Relaxed);
-        let visible = MASTER_VISIBLE.load(Ordering::Relaxed)
-            && vh.is_game_in_view()
+        let in_view = vh.is_game_in_view()
             && self
                 .hidden_until
                 .is_none_or(|until| Instant::now() >= until);
+        let force_dump = self.process_input(in_view);
+        let smoke_on = self.preview;
+        let visible = self.cfg.general.enabled && in_view;
+        let engine = &mut self.engine;
 
         let replacing = self.loader.active.is_some();
-        if self.loader.poll(&mut engine.logger) && replacing {
-            engine.reset_for_database();
-            self.current_snap = HudSnapshot::default();
+        if self.loader.poll(&mut engine.logger) {
+            self.current_snap.settings = None;
+            if replacing {
+                engine.reset_for_database();
+                self.current_snap = HudSnapshot::default();
+            }
         }
         self.current_snap.visible = visible;
         if visible || force_dump {
@@ -375,6 +369,24 @@ impl Session {
             );
         }
 
+        if smoke_on && self.current_snap.probe_status.is_none() {
+            use leonida_core::i18n::{Locale, Message};
+            let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+            self.current_snap.probe_status =
+                Some(format!("LeonidaSub  ·  {}", locale.text(Message::Preview)));
+        }
+        if self.settings.open && self.current_snap.settings.is_none() {
+            let channels = self
+                .loader
+                .active
+                .as_ref()
+                .map(|db| &db.stats.channel_languages);
+            self.current_snap.settings = Some(self.settings.view(
+                &self.cfg,
+                input::system_locale(),
+                channels.unwrap_or(&Default::default()),
+            ));
+        }
         if let Some(overlay) = self.overlay.as_mut() {
             if let Some(watch) = &self.pause_watch {
                 watch.pulse();
@@ -392,7 +404,12 @@ impl Session {
                 self.presented_police = layers;
             }
             let ov_us = t_ov.elapsed().as_micros() as u64;
-            if ov_us >= 2000 {
+            if ov_us >= 2000
+                && self
+                    .last_slow_frame
+                    .is_none_or(|last| last.elapsed().as_secs() >= 3)
+            {
+                self.last_slow_frame = Some(Instant::now());
                 engine
                     .logger
                     .line(&format!("[PERF_OVERLAY] tick={}us", ov_us));
@@ -435,20 +452,6 @@ unsafe extern "C" fn script_main() {
     lifetime::detach();
 }
 
-fn cycle_bilingual(config: &mut LeonidaConfig) {
-    for mode in [
-        &mut config.npc.display,
-        &mut config.radio.display,
-        &mut config.police.display,
-    ] {
-        *mode = match *mode {
-            ChannelDisplayMode::TargetOnly => ChannelDisplayMode::Bilingual,
-            ChannelDisplayMode::Bilingual => ChannelDisplayMode::TargetOnly,
-            other => other,
-        };
-    }
-}
-
 #[test]
 fn startup_identifies_the_build_with_full_and_partial_coverage() {
     for resolved in [6, 19] {
@@ -458,23 +461,6 @@ fn startup_identifies_the_build_with_full_and_partial_coverage() {
             env!("CARGO_PKG_VERSION")
         )));
     }
-}
-
-#[test]
-fn bilingual_hotkey_preserves_channel_overrides() {
-    use ChannelDisplayMode::*;
-    let mut cfg = LeonidaConfig::default();
-    cfg.npc.display = Off;
-    cfg.radio.display = SourceOnly;
-    cycle_bilingual(&mut cfg);
-    assert_eq!(cfg.npc.display, Off);
-    assert_eq!(cfg.radio.display, SourceOnly);
-    assert_eq!(cfg.police.display, Bilingual);
-    cfg.police.display = Off;
-    cfg.npc.display = Bilingual;
-    cycle_bilingual(&mut cfg);
-    assert_eq!(cfg.npc.display, TargetOnly);
-    assert_eq!(cfg.police.display, Off);
 }
 
 #[no_mangle]
@@ -490,7 +476,6 @@ pub extern "system" fn DllMain(
             }
             ASI_MODULE_RAW.store(module.0 as usize, Ordering::SeqCst);
             SHUTDOWN_FLAG.store(false, Ordering::SeqCst);
-            SMOKE_PREVIEW_ON.store(false, Ordering::SeqCst);
             if let Ok(vh) = ViceHook::init() {
                 vh.keyboard_handler_register(on_keyboard);
                 vh.script_register(module, script_main);

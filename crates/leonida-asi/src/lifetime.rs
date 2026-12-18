@@ -45,6 +45,7 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
         std::mem::forget(session);
     } else {
         PURGED.store(true, Ordering::Release);
+        crate::input::detach();
         drop(session);
     }
     release_process_singleton();
@@ -91,6 +92,7 @@ unsafe extern "system" fn on_timeout(_: PTP_CALLBACK_INSTANCE, _: *mut c_void, _
         .lock()
         .is_some_and(|t| t.elapsed() >= STALL - REFRESH)
     {
+        crate::HIDE_ON_INTERRUPT.store(true, Ordering::Release);
         emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
     }
 }

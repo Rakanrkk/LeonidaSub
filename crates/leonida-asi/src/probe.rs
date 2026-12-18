@@ -977,7 +977,7 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         card_alpha: 1.0,
         caption_alpha: 1.0,
     };
-    snapshot.probe_status = Some("LeonidaSub  ·  布局预览".to_string());
+    snapshot.probe_status = None;
 }
 
 #[cfg(test)]

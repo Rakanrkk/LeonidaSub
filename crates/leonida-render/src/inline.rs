@@ -927,6 +927,22 @@ mod tests {
     }
 
     #[test]
+    fn settings_stay_editable_while_subtitles_are_invisible() {
+        use leonida_core::panel::Settings;
+        let mut snap = HudSnapshot::default();
+        let mut cfg = LeonidaConfig::default();
+        cfg.render.opacity = 0.0;
+        let panel = Settings::default();
+        snap.settings = Some(panel.view(&cfg, "en", &Default::default()));
+        let initial = compute_hud_content_hash(&snap, &cfg).unwrap();
+        snap.settings = Some(panel.view(&cfg, "zh", &Default::default()));
+        let switched = compute_hud_content_hash(&snap, &cfg).unwrap();
+        assert_ne!(initial, switched);
+        snap.settings = None;
+        assert_eq!(compute_hud_content_hash(&snap, &cfg), None);
+    }
+
+    #[test]
     fn invalid_game_window_never_falls_back_to_the_primary_monitor() {
         assert!(resolve_target_rect(usize::MAX).is_none());
         let mut spawner = GameThreadHwndSpawner::arm(usize::MAX);

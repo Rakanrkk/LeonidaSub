@@ -434,7 +434,11 @@ def host(with_view: bool, quiet_seconds: int):
         hook.set_wanted(0)
         yield presented(hidden)
         play(2169257, PHASE)
-        yield presented(caption)
+        yield checkpoint("zero-star background calls stay hidden", hidden)
+        hook.set_wanted(2)
+        yield checkpoint("old background calls stay out of the pursuit", hidden)
+        play(2169267, PHASE)
+        yield checkpoint("new pursuit call", caption, match=PHASE.hit(2))
         hook.hotkey(35)
         yield presented("card=true banner=true caption=true preview=true")
         hook.hotkey(35)
@@ -446,9 +450,10 @@ def host(with_view: bool, quiet_seconds: int):
 
         log_data = log.read_text(encoding="utf-8")
         verify_startup(log_data, 6, require_dispatch=True)
-        if any(
-            log_data.count(hit) != 1
-            for hit in (PHASE.hit(2), PHASE.hit(0), VEHICLE.hit(2))
+        if (
+            log_data.count(PHASE.hit(2)) != 2
+            or PHASE.hit(0) in log_data
+            or log_data.count(VEHICLE.hit(2)) != 1
         ):
             raise RuntimeError("Unexpected number of phrase matches")
         queued = f"W=2 via=Phrase wave={PHASE.wave:08X}"
@@ -461,7 +466,6 @@ def host(with_view: bool, quiet_seconds: int):
         if not 0 <= positions[0] < positions[1] < positions[2]:
             raise RuntimeError("Expected a waiting phrase to start on its audio clock")
 
-        hook.set_wanted(2)
         hook.hotkey(19)
         yield (
             "new pursuit starts without stale intel",
@@ -504,7 +508,9 @@ def host(with_view: bool, quiet_seconds: int):
             ),
         )
         hook.set_wanted(0)
-        yield presented(hidden)
+        yield checkpoint("pursuit ends while the current line finishes", caption)
+        play(2169258, VEHICLE, VEHICLE.duration_ms)
+        yield checkpoint("finished call leaves no pursuit intel", hidden)
         hook.set_wanted(2)
         hook.hotkey(19)
         play(2169259, VEHICLE)

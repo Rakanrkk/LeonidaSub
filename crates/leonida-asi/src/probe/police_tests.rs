@@ -179,6 +179,7 @@ fn preloading_finished_and_unreadable_entries_are_not_subtitles() {
 #[test]
 fn clearing_stars_suppresses_the_old_clip_but_not_a_new_scanner_call() {
     let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
     let db = database();
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
     assert!(!s.tick(0, Some(&db), 0.08).visible);
@@ -214,6 +215,7 @@ fn a_new_pursuit_does_not_restore_a_suppressed_clip() {
 #[test]
 fn gaining_stars_promotes_the_report_without_restarting_its_caption() {
     let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
     let db = database();
     assert!(s.tick(0, Some(&db), 0.08).caption_visible);
     let live = s.tick(1, Some(&db), 1.6);
@@ -234,6 +236,7 @@ fn a_wave_flag_change_is_not_a_new_line() {
 #[test]
 fn late_loaded_database_does_not_resurrect_pre_clear_audio() {
     let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
     let db = database();
     assert!(!s.tick(2, None, 0.08).visible);
     assert!(!s.tick(0, None, 0.08).visible);
@@ -245,6 +248,7 @@ fn late_loaded_database_does_not_resurrect_pre_clear_audio() {
 #[test]
 fn a_new_dispatch_in_the_clear_frame_waits_for_the_next_poll() {
     let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
     let db = database();
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
     put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
@@ -447,6 +451,7 @@ fn real_scanner_wave_lookup_and_hud() {
         "audio_2912f000_0a571a11"
     );
     let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
     put(&mut s.player, 0xa38, 0x8646_9336u32.to_le_bytes());
     assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
     assert!(s.tick(0, Some(&db), 0.55).caption_visible);

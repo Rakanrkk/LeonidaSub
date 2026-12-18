@@ -264,6 +264,9 @@ impl PoliceDispatchFsm {
     }
 
     pub fn set_config(&mut self, cfg: PoliceLayoutConfig) {
+        if self.wanted_level == 0 && self.cfg.show_ambient_captions && !cfg.show_ambient_captions {
+            self.clear_caption();
+        }
         self.cfg = cfg;
     }
 
@@ -454,6 +457,9 @@ impl PoliceDispatchFsm {
         caption_translated: Option<&str>,
         caption_duration_sec: f32,
     ) {
+        if self.wanted_level == 0 && !self.cfg.show_ambient_captions {
+            return;
+        }
         self.set_caption(
             caption_source.unwrap_or_default(),
             caption_translated.unwrap_or_default(),
@@ -2125,7 +2131,10 @@ mod tests {
 
     #[test]
     fn zero_stars_clear_pursuit_once_and_allow_new_captions_only() {
-        let mut fsm = PoliceDispatchFsm::default();
+        let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
+            show_ambient_captions: true,
+            ..Default::default()
+        });
         let report = r#"{"location":"Pier","major_event":{"title":"Report"}}"#;
         fsm.set_wanted_level(2);
         fsm.apply_annotation(report, Some("Old report"), None, 4.0);

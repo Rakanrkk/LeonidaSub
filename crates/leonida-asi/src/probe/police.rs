@@ -98,6 +98,7 @@ impl Playback {
 #[derive(Default)]
 struct Playing {
     handle: Option<u64>,
+    finishing_pursuit: bool,
     elapsed_sec: Option<f32>,
     waiting_sec: Option<f32>,
     remaining_sec: f32,
@@ -469,7 +470,17 @@ impl LiveProbeEngine {
         active.retain(|id, playing| {
             playing.remaining_sec = (playing.remaining_sec - dt_sec).max(0.0);
             if clearing && playing.elapsed_sec.is_some() {
+                playing.finishing_pursuit = *selected == Some(*id)
+                    && clips
+                        .iter()
+                        .any(|c| c.id == *id && matches!(c.clock, Clock::Audio(_)));
+                if !playing.finishing_pursuit {
+                    playing.lookup = Lookup::Suppressed;
+                }
+            } else if wanted > 0 && playing.finishing_pursuit {
+                playing.finishing_pursuit = false;
                 playing.lookup = Lookup::Suppressed;
+                self.police_fsm.clear_caption();
             }
             if !polling {
                 return true;
@@ -499,7 +510,25 @@ impl LiveProbeEngine {
                 }
                 playing.handle = Some(handle);
             }
-            if clearing || matches!(playing.lookup, Lookup::Suppressed) {
+            if matches!(playing.lookup, Lookup::Suppressed) {
+                continue;
+            }
+            // Scanner time can advance without reaching the player's audio mix.
+            if wanted == 0
+                && !cfg.police.show_ambient_captions
+                && !playing.finishing_pursuit
+                && clip.clock.audible()
+            {
+                playing.lookup = Lookup::Suppressed;
+                if force_dump || cfg.general.probe_mode {
+                    self.logger.line(&format!(
+                        "[M3_AMBIENT] W=0 via={:?} wave={:08X}",
+                        clip.source, clip.wave
+                    ));
+                }
+                continue;
+            }
+            if clearing && !playing.finishing_pursuit {
                 continue;
             }
 

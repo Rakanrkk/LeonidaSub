@@ -270,9 +270,7 @@ impl Session {
         if HIDE_ON_INTERRUPT.swap(false, Ordering::AcqRel) {
             self.hidden_until = Some(Instant::now() + Duration::from_millis(300));
         }
-        // Lazily initialize thread-free InlineOverlay: arm non-blocking WH_GETMESSAGE on the game
-        // UI thread and yield across script_wait(0) frames so PeekMessage runs without stalling.
-        // Never fall back to creating a visible top-level HWND on the script thread (prevents AppHangB1).
+        // Lazily initialize the child overlay without creating a visible top-level HWND.
         if self.overlay.is_none() {
             if self.hwnd_spawner.is_none() && Instant::now() >= self.next_spawn_retry_at {
                 if let Some(hwnd) = find_game_window() {
@@ -285,7 +283,7 @@ impl Session {
             if let Some((target_hwnd, ref mut spawner)) = self.hwnd_spawner {
                 match spawner.poll() {
                     SpawnerPoll::Pending => {}
-                    SpawnerPoll::Retry => {
+                    SpawnerPoll::Retry { .. } => {
                         self.hwnd_spawner = None;
                         self.next_spawn_retry_at = Instant::now() + Duration::from_millis(500);
                     }

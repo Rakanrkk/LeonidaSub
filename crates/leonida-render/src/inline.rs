@@ -4,10 +4,10 @@
 //! alive inside the DLL during `FreeLibrary` (`Insert` plugin reload), completely eliminating
 //! both Windows OS Loader Lock deadlocks and unmapped-code crashes on unload.
 //!
-//! When `target_hwnd != 0`, the overlay HWND is created asynchronously across game frames directly
-//! on the game's 120 Hz UI thread via a one-shot `WH_GETMESSAGE` hook (immediately unhooked once
-//! fired) bound strictly to `user32.dll!DefWindowProcW`, eliminating pause-menu `Application Hang`
-//! while leaving zero DLL code pointers on the game's UI thread.
+//! When `target_hwnd != 0`, the overlay HWND is created as a child of the game window. A one-shot
+//! thread hook is attempted first, with a script-thread child fallback for hosts that do not pump
+//! the hooked message class. The child relationship keeps frame-generation layers from selecting
+//! the overlay as a presentation target.
 
 use crate::dcomp::DCompRenderer;
 use crate::host::{OverlayHostOptions, OverlayInitReport};
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, COLORREF, FARPROC, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    BOOL, COLORREF, FARPROC, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -30,19 +30,20 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetParent, GetSystemMetrics,
-    GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    PeekMessageW, PostMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PeekMessageW, PostMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx,
-    UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK,
-    HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER,
-    SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL, WNDCLASSEXW, WNDPROC, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG,
+    PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_CALLWNDPROC, WM_CLOSE,
+    WM_NULL, WNDPROC, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const INLINE_CLASS_NAME: PCWSTR = w!("LeonidaSubInlineOverlay");
-const INLINE_CLASS_STR: &str = "LeonidaSubInlineOverlay";
+const INLINE_CLASS_NAME: PCWSTR = w!("STATIC");
+const INLINE_CLASS_STR: &str = "Static";
+const INLINE_WINDOW_TITLE: PCWSTR = w!("LeonidaSub Overlay");
+const INLINE_WINDOW_TITLE_STR: &str = "LeonidaSub Overlay";
 
 /// Inset overlay height by 2 px so the game window (e.g. 3840x2160) is strictly larger than
 /// the overlay (3840x2158), preventing ViceHook's window finder from ever picking the overlay.
@@ -86,7 +87,7 @@ impl Drop for ScopedPerMonitorDpi {
     }
 }
 
-// One-shot state for creating the overlay HWND on the game's UI thread via WH_GETMESSAGE.
+// One-shot state for creating the overlay HWND on the game's UI thread via a thread hook.
 static HOOK_PENDING: AtomicBool = AtomicBool::new(false);
 static HOOK_DONE: AtomicBool = AtomicBool::new(false);
 static HOOK_RESULT_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -103,7 +104,6 @@ unsafe extern "system" fn one_shot_create_hook(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 && HOOK_PENDING.swap(false, Ordering::AcqRel) {
-        let _dpi = ScopedPerMonitorDpi::enter();
         let rect = RECT {
             left: HOOK_RECT_LEFT.load(Ordering::Acquire) as i32,
             top: HOOK_RECT_TOP.load(Ordering::Acquire) as i32,
@@ -138,10 +138,12 @@ fn is_inline_window(hwnd: HWND) -> bool {
             return false;
         }
         let len = GetClassNameW(hwnd, &mut class) as usize;
-        class[..len]
-            .iter()
-            .copied()
-            .eq(INLINE_CLASS_STR.encode_utf16())
+        if !String::from_utf16_lossy(&class[..len]).eq_ignore_ascii_case(INLINE_CLASS_STR) {
+            return false;
+        }
+        let mut title = [0u16; 64];
+        let title_len = GetWindowTextW(hwnd, &mut title) as usize;
+        String::from_utf16_lossy(&title[..title_len]) == INLINE_WINDOW_TITLE_STR
     }
 }
 
@@ -193,7 +195,7 @@ fn position_overlay(hwnd: HWND, target: HWND, rect: RECT) -> Result<()> {
     .context("SetWindowPos failed")
 }
 
-/// Immediately unhooks any in-flight `WH_GETMESSAGE` window-creation hook. Safe to call from
+/// Immediately unhooks any in-flight window-creation hook. Safe to call from
 /// `DllMain(DLL_PROCESS_DETACH)` if reload happens during the first few frames.
 pub fn cancel_pending_game_thread_hook() {
     HOOK_PENDING.store(false, Ordering::SeqCst);
@@ -219,8 +221,8 @@ pub fn emergency_hide_overlay_hwnd(raw_hwnd: usize) {
 }
 
 /// Non-blocking multi-frame spawner that yields back to the game loop (`script_wait(0)`) so the
-/// game's main UI thread can run its once-per-frame `PeekMessage` pump and execute our one-shot
-/// `WH_GETMESSAGE` hook without blocking or stalling.
+/// game's main UI thread can run its message pump and execute our one-shot thread hook without
+/// blocking or stalling.
 pub struct GameThreadHwndSpawner {
     target_hwnd: usize,
     rect: RECT,
@@ -231,10 +233,11 @@ pub struct GameThreadHwndSpawner {
 
 pub enum SpawnerPoll {
     Pending,
-    /// Hook timed out or failed while `target_hwnd != 0`: caller must re-arm after a short delay
-    /// instead of falling back to creating a top-level HWND on the script thread (which causes
-    /// Event 1002 Application Hang when the game pauses script threads).
-    Retry,
+    /// Hook timed out or failed while `target_hwnd != 0`. The caller re-arms after a short delay
+    /// and keeps the overlay as a child window.
+    Retry {
+        detail: Option<String>,
+    },
     Ready {
         hwnd: Option<HWND>,
         rect: RECT,
@@ -268,7 +271,7 @@ impl GameThreadHwndSpawner {
                 // current process; passing a DLL HMODULE causes user32 to LoadLibrary a duplicate
                 // copy of the `.asi` (with a separate static data segment where HOOK_PENDING is false).
                 let hook_res = unsafe {
-                    SetWindowsHookExW(WH_GETMESSAGE, Some(one_shot_create_hook), None, target_tid)
+                    SetWindowsHookExW(WH_CALLWNDPROC, Some(one_shot_create_hook), None, target_tid)
                 };
 
                 if let Ok(hook) = hook_res {
@@ -294,9 +297,22 @@ impl GameThreadHwndSpawner {
 
     pub fn poll(&mut self) -> SpawnerPoll {
         if !self.armed {
-            // Only offline preview (target_hwnd == 0) is allowed to create an HWND on the caller thread.
+            // If the game thread cannot accept the hook, create a child
+            // window on the script thread.  It remains parented to the game window,
+            // so frame-generation layers still cannot select it as a presentation
+            // target.
             if self.target_hwnd != 0 {
-                return SpawnerPoll::Retry;
+                let target = HWND(self.target_hwnd as *mut _);
+                return match create_inline_window(self.rect, Some(target)) {
+                    Ok(hwnd) => SpawnerPoll::Ready {
+                        hwnd: Some(hwnd),
+                        rect: self.rect,
+                        on_game_thread: false,
+                    },
+                    Err(err) => SpawnerPoll::Retry {
+                        detail: Some(format!("child fallback failed: {err:#}")),
+                    },
+                };
             }
             return SpawnerPoll::Ready {
                 hwnd: None,
@@ -316,9 +332,20 @@ impl GameThreadHwndSpawner {
                     on_game_thread: true,
                 };
             }
-            return if self.target_hwnd != 0 {
-                SpawnerPoll::Retry
-            } else {
+            if self.target_hwnd != 0 {
+                let target = HWND(self.target_hwnd as *mut _);
+                return match create_inline_window(self.rect, Some(target)) {
+                    Ok(hwnd) => SpawnerPoll::Ready {
+                        hwnd: Some(hwnd),
+                        rect: self.rect,
+                        on_game_thread: false,
+                    },
+                    Err(err) => SpawnerPoll::Retry {
+                        detail: Some(format!("child fallback failed: {err:#}")),
+                    },
+                };
+            }
+            return {
                 SpawnerPoll::Ready {
                     hwnd: None,
                     rect: self.rect,
@@ -331,8 +358,29 @@ impl GameThreadHwndSpawner {
         if self.frames_waited >= self.max_frames {
             cancel_pending_game_thread_hook();
             self.armed = false;
+            // Some games use a render loop that never lets the thread hook observe the
+            // thread's queue.  A child HWND is safe to create from the script thread
+            // because it is parented to the game window and therefore never appears in
+            // the top-level window enumeration used by frame-generation layers.
+            if self.target_hwnd != 0 {
+                let target = HWND(self.target_hwnd as *mut _);
+                match create_inline_window(self.rect, Some(target)) {
+                    Ok(hwnd) => {
+                        return SpawnerPoll::Ready {
+                            hwnd: Some(hwnd),
+                            rect: self.rect,
+                            on_game_thread: false,
+                        };
+                    }
+                    Err(err) => {
+                        return SpawnerPoll::Retry {
+                            detail: Some(format!("child fallback failed: {err:#}")),
+                        };
+                    }
+                }
+            }
             return if self.target_hwnd != 0 {
-                SpawnerPoll::Retry
+                SpawnerPoll::Retry { detail: None }
             } else {
                 SpawnerPoll::Ready {
                     hwnd: None,
@@ -383,9 +431,7 @@ fn cleanup_orphaned_overlay_windows(keep_hwnd: HWND, target: Option<HWND>) {
         if pid != ctx.pid {
             return BOOL(1);
         }
-        let mut buf = [0u16; 64];
-        let len = GetClassNameW(hwnd, &mut buf) as usize;
-        if len > 0 && String::from_utf16_lossy(&buf[..len]) == INLINE_CLASS_STR {
+        if is_inline_window(hwnd) {
             let _ = ShowWindowAsync(hwnd, SW_HIDE);
             if tid == windows::Win32::System::Threading::GetCurrentThreadId() {
                 if let Some(def_proc) = os_def_window_proc() {
@@ -764,9 +810,6 @@ impl InlineOverlay {
                 if DestroyWindow(hwnd).is_err() {
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
-                if let Ok(hinst) = GetModuleHandleW(None) {
-                    let _ = UnregisterClassW(INLINE_CLASS_NAME, hinst);
-                }
             }
         }
     }
@@ -844,27 +887,16 @@ fn os_def_window_proc() -> WNDPROC {
 }
 
 fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
-    let _dpi = ScopedPerMonitorDpi::enter();
-    let hinstance = unsafe { GetModuleHandleW(None) }?;
-    let wnd_proc = os_def_window_proc().context("user32!DefWindowProcW unavailable")?;
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(wnd_proc),
-        hInstance: hinstance.into(),
-        lpszClassName: INLINE_CLASS_NAME,
-        ..Default::default()
-    };
-    unsafe {
-        RegisterClassExW(&wc);
-    }
-
     let child = owner.is_some();
-    let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    let _dpi = (!child).then(ScopedPerMonitorDpi::enter);
     let ex_style = if child {
-        ex_style
+        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
     } else {
-        ex_style | WS_EX_NOREDIRECTIONBITMAP
+        WS_EX_LAYERED
+            | WS_EX_TRANSPARENT
+            | WS_EX_NOACTIVATE
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOREDIRECTIONBITMAP
     };
     let style = if child {
         WS_CHILD | WS_CLIPSIBLINGS
@@ -877,7 +909,7 @@ fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
         CreateWindowExW(
             ex_style,
             INLINE_CLASS_NAME,
-            w!("LeonidaSub Overlay"),
+            INLINE_WINDOW_TITLE,
             style,
             x,
             y,
@@ -885,17 +917,19 @@ fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             (rect.bottom - rect.top).max(1),
             owner.unwrap_or_default(),
             None,
-            hinstance,
+            HINSTANCE::default(),
             None,
         )
     }
     .context("CreateWindowExW for InlineOverlay failed")?;
 
-    if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
+    if !child {
+        if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err(err).context("SetLayeredWindowAttributes failed");
         }
-        return Err(err).context("SetLayeredWindowAttributes failed");
     }
 
     Ok(hwnd)
@@ -996,7 +1030,7 @@ mod tests {
     fn invalid_game_window_never_falls_back_to_the_primary_monitor() {
         assert!(resolve_target_rect(usize::MAX).is_none());
         let mut spawner = GameThreadHwndSpawner::arm(usize::MAX);
-        assert!(matches!(spawner.poll(), SpawnerPoll::Retry));
+        assert!(matches!(spawner.poll(), SpawnerPoll::Retry { .. }));
         let rect = inset_overlay_rect(RECT {
             left: -1920,
             top: 50,

@@ -28,17 +28,17 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW,
-    GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW,
-    RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW,
-    CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST,
-    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, EnumChildWindows,
+    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetParent, GetSystemMetrics,
+    GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    PeekMessageW, PostMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx,
+    UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK,
+    HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL, WNDCLASSEXW, WNDPROC, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const INLINE_CLASS_NAME: PCWSTR = w!("LeonidaSubInlineOverlay");
@@ -54,6 +54,15 @@ fn inset_overlay_rect(rect: RECT) -> RECT {
         top: rect.top,
         right: rect.right,
         bottom: rect.top + h,
+    }
+}
+
+#[inline]
+fn overlay_rect_for_target(target_hwnd: usize, rect: RECT) -> RECT {
+    if target_hwnd == 0 {
+        inset_overlay_rect(rect)
+    } else {
+        rect
     }
 }
 
@@ -136,7 +145,31 @@ fn is_inline_window(hwnd: HWND) -> bool {
     }
 }
 
+fn belongs_to_target(hwnd: HWND, target: HWND) -> bool {
+    !target.0.is_null()
+        && unsafe { GetParent(hwnd) == Ok(target) || GetWindow(hwnd, GW_OWNER) == Ok(target) }
+}
+
 fn position_overlay(hwnd: HWND, target: HWND, rect: RECT) -> Result<()> {
+    if !target.0.is_null() && unsafe { GetParent(hwnd) } == Ok(target) {
+        let flags = SWP_NOACTIVATE
+            | SWP_NOOWNERZORDER
+            | SWP_NOSENDCHANGING
+            | SWP_ASYNCWINDOWPOS
+            | SWP_NOZORDER;
+        return unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                (rect.right - rect.left).max(1),
+                (rect.bottom - rect.top).max(1),
+                flags,
+            )
+        }
+        .context("SetWindowPos child overlay failed");
+    }
     let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
     let topmost = !target.0.is_null() && is_window_topmost(target);
     if topmost == is_window_topmost(hwnd) {
@@ -212,7 +245,8 @@ pub enum SpawnerPoll {
 impl GameThreadHwndSpawner {
     pub fn arm(target_hwnd: usize) -> Self {
         let _dpi = ScopedPerMonitorDpi::enter();
-        let rect = resolve_target_rect(target_hwnd).map(inset_overlay_rect);
+        let rect =
+            resolve_target_rect(target_hwnd).map(|rect| overlay_rect_for_target(target_hwnd, rect));
         let mut armed = false;
 
         if let Some(rect) = rect.filter(|_| target_hwnd != 0) {
@@ -334,7 +368,7 @@ impl Drop for GameThreadHwndSpawner {
 
 /// Close any orphaned `LeonidaSubInlineOverlay` windows belonging to the current process left
 /// behind by earlier hot-reloads (safe across threads via async `WM_CLOSE` to `DefWindowProcW`).
-fn cleanup_orphaned_overlay_windows(keep_hwnd: HWND) {
+fn cleanup_orphaned_overlay_windows(keep_hwnd: HWND, target: Option<HWND>) {
     struct Ctx {
         pid: u32,
         keep: isize,
@@ -371,6 +405,9 @@ fn cleanup_orphaned_overlay_windows(keep_hwnd: HWND) {
     };
     unsafe {
         let _ = EnumWindows(Some(enum_cb), LPARAM(&ctx as *const Ctx as isize));
+        if let Some(target) = target {
+            let _ = EnumChildWindows(target, Some(enum_cb), LPARAM(&ctx as *const Ctx as isize));
+        }
     }
 }
 
@@ -412,13 +449,13 @@ impl InlineOverlay {
         hwnd_on_game_thread: bool,
     ) -> Result<Self> {
         let _dpi = ScopedPerMonitorDpi::enter();
-        let rect = resolve_target_rect(options.target_hwnd).map(inset_overlay_rect);
+        let rect = resolve_target_rect(options.target_hwnd)
+            .map(|rect| overlay_rect_for_target(options.target_hwnd, rect));
         if let Some(hwnd) = precreated_hwnd {
             anyhow::ensure!(is_inline_window(hwnd), "Overlay window no longer exists");
             if rect.is_none()
                 || (hwnd_on_game_thread
-                    && unsafe { GetWindow(hwnd, GW_OWNER) }
-                        != Ok(HWND(options.target_hwnd as *mut _)))
+                    && !belongs_to_target(hwnd, HWND(options.target_hwnd as *mut _)))
             {
                 unsafe {
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -429,11 +466,16 @@ impl InlineOverlay {
         let rect = rect.context("Game window has no drawable client area")?;
         let (hwnd, hwnd_on_game_thread) = if let Some(h) = precreated_hwnd {
             (h, hwnd_on_game_thread)
-        } else {
+        } else if options.target_hwnd == 0 {
             (create_inline_window(rect, None)?, false)
+        } else {
+            anyhow::bail!("Game overlay window was not created on the game UI thread")
         };
 
-        cleanup_orphaned_overlay_windows(hwnd);
+        cleanup_orphaned_overlay_windows(
+            hwnd,
+            (options.target_hwnd != 0).then_some(HWND(options.target_hwnd as *mut _)),
+        );
 
         let renderer =
             match DCompRenderer::new(hwnd, rect, cfg, options.force_sdr).and_then(|mut renderer| {
@@ -562,14 +604,15 @@ impl InlineOverlay {
                 self.last_rect_check = Instant::now();
                 let _dpi = ScopedPerMonitorDpi::enter();
                 if !is_inline_window(self.hwnd)
-                    || (self.hwnd_on_game_thread
-                        && unsafe { GetWindow(self.hwnd, GW_OWNER) } != Ok(target))
+                    || (self.hwnd_on_game_thread && !belongs_to_target(self.hwnd, target))
                 {
                     self.recreate_reason = Some("overlay window lost");
                     return Ok(());
                 }
 
-                if let Some(rect) = resolve_target_rect(self.target_hwnd).map(inset_overlay_rect) {
+                if let Some(rect) = resolve_target_rect(self.target_hwnd)
+                    .map(|rect| overlay_rect_for_target(self.target_hwnd, rect))
+                {
                     let changed = rect != self.last_rect;
                     if changed || self.last_display_check.elapsed() >= Duration::from_secs(3) {
                         if !renderer.refresh_display_info(rect, cfg) {
@@ -816,21 +859,28 @@ fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
         RegisterClassExW(&wc);
     }
 
-    // An owned popup follows the game window even when the script thread is paused.
-    let ex_style = WS_EX_NOREDIRECTIONBITMAP
-        | WS_EX_LAYERED
-        | WS_EX_TRANSPARENT
-        | WS_EX_NOACTIVATE
-        | WS_EX_TOOLWINDOW;
+    let child = owner.is_some();
+    let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    let ex_style = if child {
+        ex_style
+    } else {
+        ex_style | WS_EX_NOREDIRECTIONBITMAP
+    };
+    let style = if child {
+        WS_CHILD | WS_CLIPSIBLINGS
+    } else {
+        WS_POPUP
+    };
+    let (x, y) = if child { (0, 0) } else { (rect.left, rect.top) };
 
     let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
             INLINE_CLASS_NAME,
             w!("LeonidaSub Overlay"),
-            WS_POPUP,
-            rect.left,
-            rect.top,
+            style,
+            x,
+            y,
             (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1),
             owner.unwrap_or_default(),
@@ -957,6 +1007,18 @@ mod tests {
             (rect.left, rect.top, rect.right, rect.bottom),
             (-1920, 50, 0, 1128)
         );
+    }
+
+    #[test]
+    fn game_overlay_keeps_the_full_client_rect_but_preview_is_inset() {
+        let rect = RECT {
+            left: 120,
+            top: 80,
+            right: 2040,
+            bottom: 1160,
+        };
+        assert_eq!(overlay_rect_for_target(0, rect), inset_overlay_rect(rect));
+        assert_eq!(overlay_rect_for_target(42, rect), rect);
     }
 
     #[test]

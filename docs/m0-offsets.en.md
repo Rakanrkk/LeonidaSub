@@ -147,7 +147,7 @@ Early analysis showed that some `AUDIO` handlers acquired and released `g_AudioS
 
 The plugin reads the field at `CPed + 0x9C` as `u32 audioId` and passes it to `GetSpeechAudioEntity`. In the returned object, `+0x10` points to the array of active speech instances and `+0x18` holds the `u16` count. The bitfield at `+0x58` must satisfy `(flags & 0x6) == 0x2`, which means ambient speech is active and scripted speech is inactive. Scripts can query the value at `+0x94` after `0x5E8FF40` applies the JOAAT finalization step. The plugin uses this value only for diagnostics.
 
-`GET_PED_NEARBY_PEDS` (handler `0x4BCB640` → inner function `0x4BEAD50`) uses a script array. Early traces showed an allocation at `0xAEB590` and a write barrier. Tracing the spatial query in `GET_CLOSEST_PED` (`0x4BCA8C0` → `0x4BEB910`) led to `FindPedsInSphere`. The current implementation uses a buffer of 1,024 entries, each 16 bytes long. It reads a pointer from `node - 0x20` and clears the low 4 bits to obtain a candidate `CPed*`. If the grid query is unavailable, the plugin checks only the nearest NPC.
+`GET_PED_NEARBY_PEDS` (handler `0x4BCB640` → inner function `0x4BEAD50`) uses a managed script array. The native writes the array object pointer into the first output cell. The object stores the count at qword 2 and 16-byte entity references inline from qword 5. The released implementation validates those ranges before reading each candidate. It does not fall back to the unstable `GET_CLOSEST_PED` or `FindPedsInSphere` path.
 
 ## M3 Police radio and wanted levels
 

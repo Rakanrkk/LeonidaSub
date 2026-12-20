@@ -54,12 +54,24 @@ fn index() -> NpcIndex {
 fn nearby_ped_result_reads_game_array_and_excludes_player() {
     let player = Ped { a: 1, b: 2 };
     let nearby = Ped { a: 3, b: 4 };
-    let array = Box::new([player, nearby, Ped::NONE]);
-    let result = [0, 0, 3, 0, 0, array.as_ptr() as u64];
-    assert_eq!(decode_nearby_peds(&result, player), vec![nearby]);
+    let mut array = Box::new([0_u8; 0x28 + 3 * std::mem::size_of::<Ped>()]);
+    array[0x10..0x18].copy_from_slice(&3_u64.to_le_bytes());
+    for (i, ped) in [player, nearby, Ped::NONE].into_iter().enumerate() {
+        let start = 0x28 + i * std::mem::size_of::<Ped>();
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                std::ptr::addr_of!(ped).cast::<u8>(),
+                std::mem::size_of::<Ped>(),
+            )
+        };
+        array[start..start + bytes.len()].copy_from_slice(bytes);
+    }
+    assert_eq!(
+        decode_nearby_peds(array.as_ptr() as usize, player),
+        vec![nearby]
+    );
 
-    let invalid = [0, 0, 1, 0, 0, 1];
-    assert!(decode_nearby_peds(&invalid, player).is_empty());
+    assert!(decode_nearby_peds(1, player).is_empty());
 }
 
 fn speaker() -> Speaker {

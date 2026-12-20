@@ -147,7 +147,7 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 
 `CPed + 0x9C` 的 `u32 audioId` 传给 `GetSpeechAudioEntity`。返回对象的 `+0x10` 指向活动语音数组，`+0x18` 是 `u16` 数量。当前实现要求 `+0x58` 的位图满足 `(flags & 0x6) == 0x2`，即环境语音开启且脚本语音关闭。`+0x94` 的值经过 `0x5E8FF40` 的 JOAAT 终结步骤后供脚本查询，插件仅用于诊断。
 
-`GET_PED_NEARBY_PEDS`（处理函数 `0x4BCB640` → 内层函数 `0x4BEAD50`）使用脚本数组，早期记录中可见 `0xAEB590` 分配和写屏障。`GET_CLOSEST_PED`（`0x4BCA8C0` → `0x4BEB910`）的空间查询路径给出了 `FindPedsInSphere`。当前实现使用 1,024 项缓冲区，每项 16 字节。从 `node - 0x20` 读取指针并清除低 4 位后得到候选 `CPed*`。网格路径不可用时尝试最近的单个路人。
+`GET_PED_NEARBY_PEDS`（处理函数 `0x4BCB640` → 内层函数 `0x4BEAD50`）使用托管脚本数组。Native 会把数组对象指针写入第一个输出单元，数组对象的 qword 2 是数量，qword 5 起是 16 字节实体引用。当前实现先验证这些地址范围，再读取每个候选，不再回退到不稳定的 `GET_CLOSEST_PED` 或 `FindPedsInSphere` 路径。
 
 ## M3 警频与通缉调度
 

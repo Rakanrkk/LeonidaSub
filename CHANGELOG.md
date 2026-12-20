@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.2 (2026-12-20)
+
+**路人字幕与覆盖层稳定性修复。** 修正 VODKA 0.8.x 路人托管数组解析，恢复路人头顶字幕。游戏窗口被兼容层或分辨率切换重建后，覆盖层会自动重新创建。后台设置面板和预览状态同步也已修正。
+
+**Pedestrian captions and overlay stability fixes.** VODKA 0.8.x managed nearby-ped arrays are decoded correctly, restoring pedestrian captions. The overlay recreates itself after the game window is replaced by a compatibility layer or resolution switch. Background settings and preview state synchronization is also corrected.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.1 (2026-12-20)
 
 **修复 VODKA 0.7.7 下的覆盖层崩溃。** DirectComposition 改由独立宿主线程维护，避免游戏 UI 线程子窗口触发兼容层空指针。路人扫描改用受 ViceHook 保护的 `GET_PED_NEARBY_PEDS`，警务通话和 4K 内置 4x 保持可用。

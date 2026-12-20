@@ -50,6 +50,18 @@ fn index() -> NpcIndex {
     idx
 }
 
+#[test]
+fn nearby_ped_result_reads_game_array_and_excludes_player() {
+    let player = Ped { a: 1, b: 2 };
+    let nearby = Ped { a: 3, b: 4 };
+    let array = Box::new([player, nearby, Ped::NONE]);
+    let result = [0, 0, 3, 0, 0, array.as_ptr() as u64];
+    assert_eq!(decode_nearby_peds(&result, player), vec![nearby]);
+
+    let invalid = [0, 0, 1, 0, 0, 1];
+    assert!(decode_nearby_peds(&invalid, player).is_empty());
+}
+
 fn speaker() -> Speaker {
     Speaker {
         source: Source {

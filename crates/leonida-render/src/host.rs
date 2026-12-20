@@ -96,6 +96,10 @@ impl OverlayHost {
         &self.init_report
     }
 
+    pub fn raw_hwnd(&self) -> usize {
+        self.overlay_hwnd.load(Ordering::Acquire)
+    }
+
     pub fn snapshot(&self) -> &Arc<RwLock<HudSnapshot>> {
         &self.snapshot
     }

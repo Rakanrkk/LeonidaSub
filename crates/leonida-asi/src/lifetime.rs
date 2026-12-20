@@ -40,7 +40,7 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
     if SHUTDOWN_FLAG.load(Ordering::Acquire) {
         // Fallback for hosts that detach without first deleting the script fiber.
         if let Some(mut overlay) = session.overlay.take() {
-            overlay.teardown_from_dll_main();
+            overlay.detach_for_dll_unload();
         }
         std::mem::forget(session);
     } else {

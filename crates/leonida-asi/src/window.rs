@@ -99,15 +99,20 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 /// Find the largest visible top-level window belonging to the current game process.
 pub fn find_game_window() -> Option<usize> {
+    let pid = unsafe { GetCurrentProcessId() };
     if let Ok(hwnd) = unsafe { FindWindowW(windows::core::w!("sgaWindowClass"), PCWSTR::null()) } {
-        if unsafe { IsWindowVisible(hwnd).as_bool() }
+        let mut window_pid = 0;
+        let same_process = unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut window_pid)) != 0 && window_pid == pid
+        };
+        if same_process
+            && unsafe { IsWindowVisible(hwnd).as_bool() }
             && !unsafe { IsIconic(hwnd).as_bool() }
             && drawable(hwnd)
         {
             return Some(hwnd.0 as usize);
         }
     }
-    let pid = unsafe { GetCurrentProcessId() };
     let mut state = EnumState {
         pid,
         best_hwnd: 0,

@@ -8,41 +8,23 @@ use super::{
 use leonida_core::{config::NpcOverheadConfig, ChannelDisplayMode, SubtitleCue};
 use leonida_db::NpcIndex;
 use leonida_vicehook::types::ScrVector3;
+use std::mem::size_of;
 use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
 
 const DEFAULT_HEAD_Z_FALLBACK: f32 = 0.72;
-const GRID_CAPACITY: usize = 1024;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 struct AlignedVec4([f32; 4]);
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct PedSphereHit {
-    node: usize,
-    dist_sq: f32,
-    _pad: u32,
-}
-
-type FindPedsInSphereFn = unsafe extern "C" fn(
-    grid: *mut core::ffi::c_void,
-    center: *const AlignedVec4,
-    radius: f32,
-    out_buf: *mut PedSphereHit,
-    max_count: i32,
-    flag: u8,
-) -> i32;
 
 type GetBoneWorldPosFn =
     unsafe extern "C" fn(skel: *mut core::ffi::c_void, out_pos: *mut AlignedVec4, bone_idx: u32);
 
 #[derive(Default)]
 pub(super) struct NpcState {
-    hits: Vec<PedSphereHit>,
     speakers: FxHashMap<usize, Speaker>,
     last_player_pos: Option<ScrVector3>,
     last_speech_q_count: u32,
@@ -294,73 +276,49 @@ impl LiveProbeEngine {
         best
     }
 
-    fn discover_grid(&mut self, player: Ped, pos: ScrVector3, radius: f32) -> Option<()> {
-        self.anchors.fn_get_speech_audio_entity?;
-        self.anchors.fn_get_bone_world_pos?;
-        let player_ptr = self.resolve_ped(player)?;
-        let grid = read_ptr(self.anchors.g_ped_spatial_grid_slot?)?;
-        if !is_readable(grid, 8) {
-            return None;
-        }
-        let find: FindPedsInSphereFn =
-            unsafe { core::mem::transmute(self.anchors.fn_find_peds_in_sphere?) };
-        let center = AlignedVec4([pos.x, pos.y, pos.z, 0.0]);
-        self.npc.hits.resize(GRID_CAPACITY, PedSphereHit::default());
-        let count = unsafe {
-            find(
-                grid as *mut core::ffi::c_void,
-                &center,
-                radius,
-                self.npc.hits.as_mut_ptr(),
-                self.npc.hits.len() as i32,
-                0,
-            )
-        };
-        let n = usize::try_from(count).ok()?.min(self.npc.hits.len());
-        self.perf_last_ped_hits = n;
-        for i in 0..n {
-            let node = self.npc.hits[i].node;
-            let Some(cped) = node
-                .checked_sub(0x20)
-                .and_then(read_ptr)
-                .map(|raw| raw & !0xf)
-            else {
-                continue;
-            };
-            if cped == player_ptr || cped == 0 {
+    fn nearby_peds(&self, player: Ped) -> Vec<Ped> {
+        let mut result = [0_u64; 6];
+        unsafe { natives::get_ped_nearby_peds(player, result.as_mut_ptr(), -1) };
+        decode_nearby_peds(&result, player)
+    }
+
+    fn discover_nearby(&mut self, player: Ped, cfg: &NpcOverheadConfig) {
+        let peds = self.nearby_peds(player);
+        self.perf_last_ped_hits = peds.len();
+        for ped in peds {
+            if !natives::is_ambient_speech_playing(ped)
+                || natives::is_scripted_speech_playing(ped)
+                || (cfg.require_line_of_sight
+                    && !natives::has_entity_clear_los_to_entity(player, ped, 1))
+            {
                 continue;
             }
-            if let Some(source) = self.speech_source(cped, None) {
+            let Some(cped) = self.resolve_ped(ped) else {
+                continue;
+            };
+            if let Some(source) = self.speech_source(cped, Some(ped)) {
                 self.npc.remember(cped, source);
             }
         }
-        Some(())
     }
+}
 
-    fn closest(&self, player: Ped, pos: ScrVector3, radius: f32) -> Option<Ped> {
-        natives::get_closest_ped(pos.x, pos.y, pos.z, radius, true, true, false, false, -1)
-            .filter(|&p| p != player)
+fn decode_nearby_peds(result: &[u64; 6], player: Ped) -> Vec<Ped> {
+    let count = usize::try_from(result[2]).ok().unwrap_or(0);
+    let array = result[5] as usize;
+    let Some(bytes) = count.checked_mul(size_of::<Ped>()) else {
+        return Vec::new();
+    };
+    if count == 0 || !is_readable(array, bytes) {
+        return Vec::new();
     }
+    (0..count)
+        .filter_map(|i| read_copy::<Ped>(array + i * size_of::<Ped>()))
+        .filter(|&ped| ped != player && ped.is_valid())
+        .collect()
+}
 
-    fn discover_closest(&mut self, player: Ped, pos: ScrVector3, cfg: &NpcOverheadConfig) {
-        let Some(ped) = self.closest(player, pos, cfg.max_distance_m) else {
-            return;
-        };
-        if !natives::is_ambient_speech_playing(ped)
-            || natives::is_scripted_speech_playing(ped)
-            || (cfg.require_line_of_sight
-                && !natives::has_entity_clear_los_to_entity(player, ped, 1))
-        {
-            return;
-        }
-        let Some(cped) = self.resolve_ped(ped) else {
-            return;
-        };
-        if let Some(source) = self.speech_source(cped, Some(ped)) {
-            self.npc.remember(cped, source);
-        }
-    }
-
+impl LiveProbeEngine {
     fn head_position(&self, cped: usize, ped: Option<Ped>) -> Option<ScrVector3> {
         let bone = self
             .head_bone_idx
@@ -473,15 +431,10 @@ impl LiveProbeEngine {
             for speaker in self.npc.speakers.values_mut() {
                 speaker.seen = false;
             }
-            if self
-                .discover_grid(player, pos, settings.max_distance_m)
-                .is_none()
-            {
-                self.discover_closest(player, pos, settings);
-            }
+            self.discover_nearby(player, settings);
             if force_dump {
                 self.inspect_ped_speech(player, "player", &db.npc);
-                if let Some(ped) = self.closest(player, pos, settings.max_distance_m) {
+                if let Some(ped) = self.nearby_peds(player).into_iter().next() {
                     self.inspect_ped_speech(ped, "nearby", &db.npc);
                 }
             }

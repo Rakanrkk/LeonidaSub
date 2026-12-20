@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-//! LeonidaSub ASI entry point. The ViceHook script thread owns the inline overlay.
+//! LeonidaSub ASI entry point. ViceHook owns the subtitle state and a dedicated DComp host draws it.
 
 mod anchors;
 mod input;
@@ -17,13 +17,12 @@ use crate::window::{find_game_window, resolve_module_dir};
 use leonida_core::config::{ConfigWatcher, LeonidaConfig};
 use leonida_core::panel::{Event, Settings};
 use leonida_core::snapshot::HudSnapshot;
-use leonida_render::{
-    cancel_pending_game_thread_hook, emergency_hide_overlay_hwnd, GameThreadHwndSpawner,
-    InlineOverlay, OverlayHostOptions, SpawnerPoll,
-};
+use leonida_render::{emergency_hide_overlay_hwnd, OverlayHost, OverlayHostOptions};
 use leonida_vicehook::abi::ViceHook;
+use parking_lot::RwLock;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HMODULE, WAIT_OBJECT_0};
@@ -99,16 +98,16 @@ struct Session {
     preview: bool,
     last_config_error: Option<String>,
     last_overlay_error: Option<String>,
-    last_slow_frame: Option<Instant>,
     current_snap: HudSnapshot,
     engine: LiveProbeEngine,
     loader: Loader,
     pause_watch: Option<PauseWatch>,
     hidden_until: Option<Instant>,
-    overlay: Option<InlineOverlay>,
-    presented_police: Option<(bool, bool, bool)>,
-    hwnd_spawner: Option<(usize, GameThreadHwndSpawner)>,
-    next_spawn_retry_at: Instant,
+    overlay: Option<OverlayHost>,
+    overlay_snapshot: Arc<RwLock<HudSnapshot>>,
+    overlay_config: Arc<RwLock<LeonidaConfig>>,
+    input_hwnd: Option<usize>,
+    next_overlay_retry_at: Instant,
 }
 
 impl Session {
@@ -162,21 +161,21 @@ impl Session {
             asi_dir,
             cfg_watcher,
             last_cfg_poll: Instant::now(),
-            cfg: current_cfg,
+            cfg: current_cfg.clone(),
             settings: Settings::default(),
             preview: false,
             last_config_error: None,
             last_overlay_error: None,
-            last_slow_frame: None,
             current_snap: HudSnapshot::default(),
             engine,
             loader,
             pause_watch,
             hidden_until: None,
             overlay: None,
-            presented_police: None,
-            hwnd_spawner: None,
-            next_spawn_retry_at: Instant::now(),
+            overlay_snapshot: Arc::new(RwLock::new(HudSnapshot::default())),
+            overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
+            input_hwnd: None,
+            next_overlay_retry_at: Instant::now(),
         }
     }
 
@@ -188,6 +187,7 @@ impl Session {
             self.loader.request(&next, &self.asi_dir);
         }
         self.cfg = next;
+        *self.overlay_config.write() = self.cfg.clone();
         if self.preview {
             self.current_snap.probe_status = None;
         }
@@ -270,72 +270,56 @@ impl Session {
         if HIDE_ON_INTERRUPT.swap(false, Ordering::AcqRel) {
             self.hidden_until = Some(Instant::now() + Duration::from_millis(300));
         }
-        // Lazily initialize the child overlay without creating a visible top-level HWND.
-        if self.overlay.is_none() {
-            if self.hwnd_spawner.is_none() && Instant::now() >= self.next_spawn_retry_at {
-                if let Some(hwnd) = find_game_window() {
-                    input::attach(hwnd, &self.cfg.hotkeys);
-                    self.hwnd_spawner = Some((hwnd, GameThreadHwndSpawner::arm(hwnd)));
-                } else {
-                    self.next_spawn_retry_at = Instant::now() + Duration::from_millis(500);
-                }
+        if self.input_hwnd.is_none() {
+            if let Some(hwnd) = find_game_window() {
+                input::attach(hwnd, &self.cfg.hotkeys);
+                self.input_hwnd = Some(hwnd);
             }
-            if let Some((target_hwnd, ref mut spawner)) = self.hwnd_spawner {
-                match spawner.poll() {
-                    SpawnerPoll::Pending => {}
-                    SpawnerPoll::Retry { .. } => {
-                        self.hwnd_spawner = None;
-                        self.next_spawn_retry_at = Instant::now() + Duration::from_millis(500);
+        }
+        if self.overlay.is_none()
+            && (self.cfg.general.enabled || self.settings.open || self.preview)
+            && Instant::now() >= self.next_overlay_retry_at
+        {
+            if let Some(target_hwnd) = find_game_window() {
+                match OverlayHost::start(
+                    Arc::clone(&self.overlay_snapshot),
+                    Arc::clone(&self.overlay_config),
+                    OverlayHostOptions {
+                        target_hwnd,
+                        force_sdr: false,
+                    },
+                ) {
+                    Ok(overlay) => {
+                        let rep = overlay.init_report().clone();
+                        OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+                        engine.logger.line(&format!(
+                            "Overlay: DComp host OK hwnd=0x{:X} {}x{} hdr={} os_white={:.1}nits fonts=({}/{})",
+                            overlay.raw_hwnd(),
+                            rep.width,
+                            rep.height,
+                            rep.display_info.is_hdr,
+                            rep.os_sdr_white_nits,
+                            rep.native_font_family,
+                            rep.ui_font_family
+                        ));
+                        vh.log(&format!(
+                            "[LeonidaSub] DirectComposition host ready ({}x{}, hdr={})",
+                            rep.width, rep.height, rep.display_info.is_hdr
+                        ));
+                        self.last_overlay_error = None;
+                        self.overlay = Some(overlay);
                     }
-                    SpawnerPoll::Ready {
-                        hwnd: pre_hwnd,
-                        on_game_thread,
-                        ..
-                    } => {
-                        self.hwnd_spawner = None;
-                        match InlineOverlay::from_spawner(
-                            &self.cfg,
-                            OverlayHostOptions {
-                                target_hwnd,
-                                force_sdr: false,
-                            },
-                            pre_hwnd,
-                            on_game_thread,
-                        ) {
-                            Ok(overlay) => {
-                                let rep = overlay.init_report().clone();
-                                OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
-                                engine.logger.line(&format!(
-                                    "Overlay: InlineDComp OK hwnd=0x{target_hwnd:X} {}x{} game_ui_thread={} hdr={} os_white={:.1}nits fonts=({}/{})",
-                                    rep.width,
-                                    rep.height,
-                                    overlay.is_hwnd_on_game_thread(),
-                                    rep.display_info.is_hdr,
-                                    rep.os_sdr_white_nits,
-                                    rep.native_font_family,
-                                    rep.ui_font_family
-                                ));
-                                vh.log(&format!(
-                                    "[LeonidaSub] Inline DirectComposition ready ({}x{}, ui_thread={}, hdr={})",
-                                    rep.width,
-                                    rep.height,
-                                    overlay.is_hwnd_on_game_thread(),
-                                    rep.display_info.is_hdr
-                                ));
-                                self.last_overlay_error = None;
-                                self.overlay = Some(overlay);
-                            }
-                            Err(err) => {
-                                let message = format!("Overlay: init failed: {err:#}, retrying");
-                                if self.last_overlay_error.as_ref() != Some(&message) {
-                                    engine.logger.line(&message);
-                                    self.last_overlay_error = Some(message);
-                                }
-                                self.next_spawn_retry_at = Instant::now() + Duration::from_secs(3);
-                            }
+                    Err(err) => {
+                        let message = format!("Overlay: init failed: {err:#}, retrying");
+                        if self.last_overlay_error.as_ref() != Some(&message) {
+                            engine.logger.line(&message);
+                            self.last_overlay_error = Some(message);
                         }
+                        self.next_overlay_retry_at = Instant::now() + Duration::from_secs(3);
                     }
                 }
+            } else {
+                self.next_overlay_retry_at = Instant::now() + Duration::from_millis(500);
             }
         }
 
@@ -357,6 +341,7 @@ impl Session {
             }
         }
         self.current_snap.visible = visible;
+        *self.overlay_config.write() = self.cfg.clone();
         if visible || force_dump {
             engine.tick(
                 self.loader.active.as_ref(),
@@ -366,6 +351,8 @@ impl Session {
                 smoke_on,
             );
         }
+
+        *self.overlay_snapshot.write() = self.current_snap.clone();
 
         if smoke_on && self.current_snap.probe_status.is_none() {
             use leonida_core::i18n::{Locale, Message};
@@ -385,41 +372,9 @@ impl Session {
                 channels.unwrap_or(&Default::default()),
             ));
         }
-        if let Some(overlay) = self.overlay.as_mut() {
+        if self.overlay.is_some() {
             if let Some(watch) = &self.pause_watch {
                 watch.pulse();
-            }
-            let t_ov = Instant::now();
-            if let Some(err_msg) = overlay.tick(&self.current_snap, &self.cfg) {
-                engine.logger.line(&format!("[OVERLAY_ERR] {err_msg}"));
-            }
-            let layers = overlay.presented_police();
-            if layers != self.presented_police || force_dump {
-                let (card, banner, caption) = layers.unwrap_or_default();
-                engine.logger.line(&format!(
-                    "[M3_DRAW] card={card} banner={banner} caption={caption} preview={smoke_on}"
-                ));
-                self.presented_police = layers;
-            }
-            let ov_us = t_ov.elapsed().as_micros() as u64;
-            if ov_us >= 2000
-                && self
-                    .last_slow_frame
-                    .is_none_or(|last| last.elapsed().as_secs() >= 3)
-            {
-                self.last_slow_frame = Some(Instant::now());
-                engine
-                    .logger
-                    .line(&format!("[PERF_OVERLAY] tick={}us", ov_us));
-            }
-            if let Some(reason) = overlay.recreate_reason() {
-                engine
-                    .logger
-                    .line(&format!("Overlay: {reason}, restarting"));
-                OVERLAY_HWND_RAW.store(0, Ordering::Release);
-                self.overlay = None;
-                self.presented_police = None;
-                self.next_spawn_retry_at = Instant::now() + Duration::from_millis(500);
             }
         }
     }
@@ -482,7 +437,6 @@ pub extern "system" fn DllMain(
         DLL_PROCESS_DETACH => {
             SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
-            cancel_pending_game_thread_hook();
             if !reserved.is_null() {
                 release_process_singleton();
                 return BOOL(1);

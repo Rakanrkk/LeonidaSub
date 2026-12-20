@@ -6,11 +6,15 @@
 
 路人数组解析已兼容 VODKA 0.8.x 的托管数组布局，恢复路人头顶字幕。
 
+游戏窗口重建后自动重新创建覆盖层，避免切换兼容层或分辨率后字幕永久消失。
+
 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english)
 
 **Fixed overlay crashes on VODKA 0.7.7.** DirectComposition now runs in a dedicated host thread instead of a game UI child window. Pedestrian discovery uses the ViceHook-protected `GET_PED_NEARBY_PEDS` wrapper. Police captions and 4K internal 4x remain enabled.
 
 Pedestrian captions now parse the managed nearby-ped array used by VODKA 0.8.x.
+
+The overlay recreates itself after the game window is replaced, so subtitles recover after a compatibility-layer or resolution switch.
 
 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [项目来源与致谢](NOTICE.md#简体中文)
 

@@ -323,6 +323,18 @@ impl Session {
             }
         }
 
+        if self
+            .overlay
+            .as_ref()
+            .is_some_and(|overlay| !overlay.is_alive())
+        {
+            OVERLAY_HWND_RAW.store(0, Ordering::Release);
+            self.overlay.take();
+            self.input_hwnd = None;
+            input::detach();
+            self.next_overlay_retry_at = Instant::now() + Duration::from_millis(500);
+        }
+
         let in_view = vh.is_game_in_view()
             && self
                 .hidden_until
@@ -352,8 +364,6 @@ impl Session {
             );
         }
 
-        *self.overlay_snapshot.write() = self.current_snap.clone();
-
         if smoke_on && self.current_snap.probe_status.is_none() {
             use leonida_core::i18n::{Locale, Message};
             let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
@@ -372,6 +382,7 @@ impl Session {
                 channels.unwrap_or(&Default::default()),
             ));
         }
+        *self.overlay_snapshot.write() = self.current_snap.clone();
         if self.overlay.is_some() {
             if let Some(watch) = &self.pause_watch {
                 watch.pulse();

@@ -52,6 +52,7 @@ pub struct OverlayHost {
     config: Arc<RwLock<LeonidaConfig>>,
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd: Arc<AtomicUsize>,
+    alive: Arc<AtomicBool>,
     init_report: OverlayInitReport,
     thread: Option<JoinHandle<()>>,
 }
@@ -64,17 +65,27 @@ impl OverlayHost {
     ) -> Result<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let overlay_hwnd = Arc::new(AtomicUsize::new(0));
+        let alive = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<Result<OverlayInitReport>>();
 
         let snap_clone = Arc::clone(&snapshot);
         let cfg_clone = Arc::clone(&config);
         let stop_clone = Arc::clone(&stop_flag);
         let hwnd_clone = Arc::clone(&overlay_hwnd);
+        let alive_clone = Arc::clone(&alive);
 
         let thread = thread::Builder::new()
             .name("leonida-dcomp-overlay".to_string())
             .spawn(move || {
-                run_overlay_thread(snap_clone, cfg_clone, stop_clone, hwnd_clone, options, tx);
+                run_overlay_thread(
+                    snap_clone,
+                    cfg_clone,
+                    stop_clone,
+                    hwnd_clone,
+                    alive_clone,
+                    options,
+                    tx,
+                );
             })
             .context("Failed to spawn DirectComposition overlay thread")?;
 
@@ -87,6 +98,7 @@ impl OverlayHost {
             config,
             stop_flag,
             overlay_hwnd,
+            alive,
             init_report,
             thread: Some(thread),
         })
@@ -98,6 +110,10 @@ impl OverlayHost {
 
     pub fn raw_hwnd(&self) -> usize {
         self.overlay_hwnd.load(Ordering::Acquire)
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
     }
 
     pub fn snapshot(&self) -> &Arc<RwLock<HudSnapshot>> {
@@ -145,9 +161,18 @@ fn run_overlay_thread(
     config: Arc<RwLock<LeonidaConfig>>,
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd_slot: Arc<AtomicUsize>,
+    alive: Arc<AtomicBool>,
     options: OverlayHostOptions,
     init_tx: mpsc::Sender<Result<OverlayInitReport>>,
 ) {
+    struct AliveGuard(Arc<AtomicBool>);
+    impl Drop for AliveGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let _alive_guard = AliveGuard(alive);
+
     unsafe {
         // Never mutate process-wide DPI awareness inside an injected game `.asi`;
         // scope Per-Monitor V2 strictly to our dedicated overlay thread.
@@ -169,6 +194,7 @@ fn run_overlay_thread(
     let (hwnd, renderer, mut last_rect) = match result {
         Ok(ok) => {
             overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
+            _alive_guard.0.store(true, Ordering::Release);
             let report = OverlayInitReport {
                 display_info: ok.1.display_info(),
                 os_sdr_white_nits: ok.1.os_sdr_white_nits(),
@@ -211,6 +237,11 @@ fn run_overlay_thread(
         }
 
         if !unsafe { IsWindow(hwnd).as_bool() } {
+            break;
+        }
+        if options.target_hwnd != 0
+            && !unsafe { IsWindow(HWND(options.target_hwnd as *mut _)).as_bool() }
+        {
             break;
         }
         let cfg = config.read().clone();

@@ -279,8 +279,7 @@ impl LiveProbeEngine {
     fn nearby_peds(&self, player: Ped) -> Vec<Ped> {
         let mut result = [0_u64; 6];
         unsafe { natives::get_ped_nearby_peds(player, result.as_mut_ptr(), -1) };
-        let array = read_copy::<usize>(result.as_ptr() as usize).unwrap_or_default();
-        decode_nearby_peds(array, player)
+        decode_nearby_peds(result[0] as usize, player)
     }
 
     fn discover_nearby(&mut self, player: Ped, cfg: &NpcOverheadConfig) {

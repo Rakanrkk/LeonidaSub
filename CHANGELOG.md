@@ -4,7 +4,11 @@
 
 **修复 VODKA 0.7.7 下的覆盖层崩溃。** DirectComposition 改由独立宿主线程维护，避免游戏 UI 线程子窗口触发兼容层空指针。路人扫描改用受 ViceHook 保护的 `GET_PED_NEARBY_PEDS`，警务通话和 4K 内置 4x 保持可用。
 
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english)
+
 **Fixed overlay crashes on VODKA 0.7.7.** DirectComposition now runs in a dedicated host thread instead of a game UI child window. Pedestrian discovery uses the ViceHook-protected `GET_PED_NEARBY_PEDS` wrapper. Police captions and 4K internal 4x remain enabled.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [项目来源与致谢](NOTICE.md#简体中文)
 
 ## v0.2.0 (2026-12-19)
 

@@ -35,9 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx,
     GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG,
     PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_CALLWNDPROC, WM_CLOSE,
-    WM_NULL, WNDPROC, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL,
+    WNDPROC, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const INLINE_CLASS_NAME: PCWSTR = w!("STATIC");
@@ -271,7 +271,7 @@ impl GameThreadHwndSpawner {
                 // current process; passing a DLL HMODULE causes user32 to LoadLibrary a duplicate
                 // copy of the `.asi` (with a separate static data segment where HOOK_PENDING is false).
                 let hook_res = unsafe {
-                    SetWindowsHookExW(WH_CALLWNDPROC, Some(one_shot_create_hook), None, target_tid)
+                    SetWindowsHookExW(WH_GETMESSAGE, Some(one_shot_create_hook), None, target_tid)
                 };
 
                 if let Ok(hook) = hook_res {
@@ -297,22 +297,8 @@ impl GameThreadHwndSpawner {
 
     pub fn poll(&mut self) -> SpawnerPoll {
         if !self.armed {
-            // If the game thread cannot accept the hook, create a child
-            // window on the script thread.  It remains parented to the game window,
-            // so frame-generation layers still cannot select it as a presentation
-            // target.
             if self.target_hwnd != 0 {
-                let target = HWND(self.target_hwnd as *mut _);
-                return match create_inline_window(self.rect, Some(target)) {
-                    Ok(hwnd) => SpawnerPoll::Ready {
-                        hwnd: Some(hwnd),
-                        rect: self.rect,
-                        on_game_thread: false,
-                    },
-                    Err(err) => SpawnerPoll::Retry {
-                        detail: Some(format!("child fallback failed: {err:#}")),
-                    },
-                };
+                return SpawnerPoll::Retry { detail: None };
             }
             return SpawnerPoll::Ready {
                 hwnd: None,
@@ -333,17 +319,7 @@ impl GameThreadHwndSpawner {
                 };
             }
             if self.target_hwnd != 0 {
-                let target = HWND(self.target_hwnd as *mut _);
-                return match create_inline_window(self.rect, Some(target)) {
-                    Ok(hwnd) => SpawnerPoll::Ready {
-                        hwnd: Some(hwnd),
-                        rect: self.rect,
-                        on_game_thread: false,
-                    },
-                    Err(err) => SpawnerPoll::Retry {
-                        detail: Some(format!("child fallback failed: {err:#}")),
-                    },
-                };
+                return SpawnerPoll::Retry { detail: None };
             }
             return {
                 SpawnerPoll::Ready {
@@ -358,27 +334,6 @@ impl GameThreadHwndSpawner {
         if self.frames_waited >= self.max_frames {
             cancel_pending_game_thread_hook();
             self.armed = false;
-            // Some games use a render loop that never lets the thread hook observe the
-            // thread's queue.  A child HWND is safe to create from the script thread
-            // because it is parented to the game window and therefore never appears in
-            // the top-level window enumeration used by frame-generation layers.
-            if self.target_hwnd != 0 {
-                let target = HWND(self.target_hwnd as *mut _);
-                match create_inline_window(self.rect, Some(target)) {
-                    Ok(hwnd) => {
-                        return SpawnerPoll::Ready {
-                            hwnd: Some(hwnd),
-                            rect: self.rect,
-                            on_game_thread: false,
-                        };
-                    }
-                    Err(err) => {
-                        return SpawnerPoll::Retry {
-                            detail: Some(format!("child fallback failed: {err:#}")),
-                        };
-                    }
-                }
-            }
             return if self.target_hwnd != 0 {
                 SpawnerPoll::Retry { detail: None }
             } else {

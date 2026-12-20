@@ -1,5 +1,11 @@
 # Changelog · 更新记录
 
+## v0.2.1 (2026-12-20)
+
+**修复 VODKA 0.7.7 下的覆盖层崩溃。** DirectComposition 改由独立宿主线程维护，避免游戏 UI 线程子窗口触发兼容层空指针。路人扫描改用受 ViceHook 保护的 `GET_PED_NEARBY_PEDS`，警务通话和 4K 内置 4x 保持可用。
+
+**Fixed overlay crashes on VODKA 0.7.7.** DirectComposition now runs in a dedicated host thread instead of a game UI child window. Pedestrian discovery uses the ViceHook-protected `GET_PED_NEARBY_PEDS` wrapper. Police captions and 4K internal 4x remain enabled.
+
 ## v0.2.0 (2026-12-19)
 
 **游戏内设置与安装维护。** 退出游戏，运行新版 [Windows 安装器](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.2.0/LeonidaSub-Setup-windows-x64.exe)，选择「安装或升级」。已有的配置与字幕库会保留。改过插件程序文件时，请使用新版安装器，旧版批处理可能覆盖本地修改。

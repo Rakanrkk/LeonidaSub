@@ -310,14 +310,15 @@ fn run_overlay_thread(
 
         let snap = snapshot.read().clone();
         let hud_content = compute_hud_content_hash(&snap, &cfg);
-        let animating = renderer.has_active_animations(&snap, &cfg);
+        let has_overhead = renderer.has_active_overhead(&snap, &cfg);
+        let hud_animating = renderer.has_active_hud_animations(&snap, &cfg);
         let want_window_visible = target_eligible
             && snap.visible
             && cfg.render.opacity > 0.01
             && (hud_content.is_some()
                 || renderer.has_active_lyrics(&snap, &cfg)
-                || renderer.has_active_overhead(&snap, &cfg)
-                || animating);
+                || has_overhead
+                || hud_animating);
         if want_window_visible != is_shown {
             unsafe {
                 let _ = ShowWindow(
@@ -334,12 +335,18 @@ fn run_overlay_thread(
         }
 
         if is_shown {
-            let needs_draw =
-                snap.revision != last_rendered_rev || hud_content != last_hud_content || animating;
+            let needs_draw = snap.revision != last_rendered_rev
+                || hud_content != last_hud_content
+                || hud_animating;
 
-            if needs_draw {
+            if let Some(update) = frame_update(needs_draw, has_overhead) {
                 last_frame = now;
-                match renderer.render_frame(&snap, &cfg, dt_sec, elapsed_sec) {
+                let result = match update {
+                    FrameUpdate::Full => renderer.render_frame(&snap, &cfg, dt_sec, elapsed_sec),
+                    FrameUpdate::Overhead => renderer.update_overhead_only(&snap, &cfg, dt_sec),
+                };
+                match result {
+                    Ok(_) if update == FrameUpdate::Overhead => {}
                     Ok(true) => {
                         last_rendered_rev = snap.revision;
                         last_hud_content = hud_content;
@@ -438,4 +445,75 @@ unsafe extern "system" fn overlay_wnd_proc(
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FrameUpdate {
+    Full,
+    Overhead,
+}
+
+fn frame_update(hud_changed: bool, has_overhead: bool) -> Option<FrameUpdate> {
+    // Full frames already step overhead. Otherwise keep tracking speakers even
+    // after fade-in: neither their positions nor their lines affect the HUD hash.
+    if hud_changed {
+        Some(FrameUpdate::Full)
+    } else if has_overhead {
+        Some(FrameUpdate::Overhead)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overhead::OverheadAnimator;
+    use leonida_core::snapshot::OverheadCaption;
+
+    #[test]
+    fn static_hud_keeps_tracking_speech_until_fade_out_finishes() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.npc.fade_in_ms = 50;
+        cfg.npc.fade_out_ms = 100;
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        let initial = compute_hud_content_hash(&snap, &cfg);
+        let mut anim = OverheadAnimator::default();
+        snap.overhead_captions.push(OverheadCaption {
+            entity_id: 7,
+            screen_x: 0.4,
+            screen_y: 0.3,
+            distance_m: 6.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "First".into(),
+            translated: "One".into(),
+        });
+        assert_eq!(frame_update(true, true), Some(FrameUpdate::Full));
+        anim.step(&snap.overhead_captions, &cfg.npc, 0.06);
+        assert!(!anim.is_animating());
+
+        snap.overhead_captions[0].screen_x = 0.6;
+        snap.overhead_captions[0].translated = "Two".into();
+        let tick = |snap: &HudSnapshot, anim: &mut OverheadAnimator| {
+            let changed = compute_hud_content_hash(snap, &cfg) != initial;
+            let active = !snap.overhead_captions.is_empty() || anim.has_any();
+            assert_eq!(frame_update(changed, active), Some(FrameUpdate::Overhead));
+            anim.step(&snap.overhead_captions, &cfg.npc, 0.06);
+        };
+        tick(&snap, &mut anim);
+        let captions = anim.resolved_captions();
+        assert_eq!(captions[0].translated, "Two");
+        assert!((captions[0].screen_x - 0.6).abs() < 1e-5);
+
+        snap.overhead_captions.clear();
+        tick(&snap, &mut anim);
+        assert!(anim.is_animating());
+        tick(&snap, &mut anim);
+        assert!(!anim.has_any());
+        assert_eq!(frame_update(false, anim.has_any()), None);
+    }
 }

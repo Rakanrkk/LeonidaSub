@@ -257,6 +257,57 @@ fn commit(
     Ok(recovered)
 }
 
+fn find_audio_rpf(target: &Installation) -> Option<PathBuf> {
+    if let Some(game) = &target.game {
+        let candidate = game.join("audio.rpf");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for root in target.mods.ancestors().take(3) {
+        let candidate = root.join("audio.rpf");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
+            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
+            let candidate = root.join(path).join("audio.rpf");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn index_radio_best_effort(
+    pack_exe: &Path,
+    target: &Installation,
+    db: &Path,
+    progress: &impl Fn(&str),
+) -> bool {
+    let radio_dir = db.join("radio");
+    if radio_dir.join("recordings.v1.json").is_file()
+        || !radio_dir.join("tracks.sqlite").is_file()
+        || !pack_exe.is_file()
+    {
+        return false;
+    }
+    let Some(archive) = find_audio_rpf(target) else {
+        return false;
+    };
+    progress("正在索引本地电台节目...");
+    Command::new(pack_exe)
+        .args(["index-radio"])
+        .arg(&archive)
+        .arg(db)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> Result<[usize; 4]> {
     let mods = &target.mods;
     preflight(target)?;
@@ -280,10 +331,11 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
     } else {
         let db = root.join("db");
         if BUNDLE.is_empty() {
-            hashes = fetch(root, &db, progress)?;
+            hashes = fetch(root, &db, &progress)?;
         } else {
             extract(BUNDLE, DATABASE, &db).context("解压字幕库失败，请检查可用磁盘空间")?;
         }
+        index_radio_best_effort(&root.join("leonidasub-pack.exe"), target, &db, &progress);
         library::inspect(&db, &plan.language).context("四路字幕库校验失败")?
     };
     preflight(target)?;
@@ -299,6 +351,14 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
     ensure!(unchanged, "配置在安装期间被修改，请重新运行安装器");
     program.before.recheck(mods)?;
     commit(mods, stage, Some((plan, config.is_some())), &program)?;
+    if plan.tracks.is_some() {
+        index_radio_best_effort(
+            &mods.join("leonidasub-pack.exe"),
+            target,
+            &plan.db,
+            &progress,
+        );
+    }
     if !hashes.is_empty() {
         if let Some(base) = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -386,6 +446,12 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
         if repair {
             program.permit(save)?;
             recovered = commit(mods, stage, None, &program)?;
+            index_radio_best_effort(
+                &mods.join("leonidasub-pack.exe"),
+                target,
+                &mods.join("db"),
+                &|_| {},
+            );
         } else {
             uninstall(mods, stage, &list)?;
         }
@@ -398,4 +464,57 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
         "package_plugin_sha256":program.hashes["LeonidaSub.asi"],
         "program_sha256":program::sha256_hex(PROGRAM)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_audio_rpf_prefers_target_game_and_falls_back_to_game_dir_txt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("Larp").join("mods");
+        let game = dir.path().join("Game");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&game).unwrap();
+
+        let no_audio = Installation {
+            game: Some(game.clone()),
+            mods: mods.clone(),
+        };
+        assert_eq!(find_audio_rpf(&no_audio), None);
+
+        let rpf = game.join("audio.rpf");
+        fs::write(&rpf, b"stub").unwrap();
+        assert_eq!(find_audio_rpf(&no_audio), Some(rpf.clone()));
+
+        let via_txt = Installation {
+            game: None,
+            mods: mods.clone(),
+        };
+        assert_eq!(find_audio_rpf(&via_txt), None);
+        fs::write(
+            dir.path().join("Larp").join("game-dir.txt"),
+            format!("\u{feff}\"{}\"\r\n", game.display()),
+        )
+        .unwrap();
+        assert_eq!(find_audio_rpf(&via_txt), Some(rpf));
+    }
+
+    #[test]
+    fn index_radio_best_effort_skips_cleanly_when_prerequisites_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Installation {
+            game: None,
+            mods: dir.path().join("mods"),
+        };
+        let db = dir.path().join("db");
+        fs::create_dir_all(db.join("radio")).unwrap();
+        assert!(!index_radio_best_effort(
+            &dir.path().join("missing-pack.exe"),
+            &target,
+            &db,
+            &|_| {}
+        ));
+    }
 }

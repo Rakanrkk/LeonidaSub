@@ -290,19 +290,17 @@ impl LiveProbeEngine {
         let peds = self.nearby_peds(player);
         self.perf_last_ped_hits = peds.len();
         for ped in peds {
-            if !natives::is_ambient_speech_playing(ped)
-                || natives::is_scripted_speech_playing(ped)
-                || (cfg.require_line_of_sight
-                    && !natives::has_entity_clear_los_to_entity(player, ped, 1))
-            {
-                continue;
-            }
             let Some(cped) = self.resolve_ped(ped) else {
                 continue;
             };
-            if let Some(source) = self.speech_source(cped, Some(ped)) {
-                self.npc.remember(cped, source);
+            let Some(source) = self.speech_source(cped, Some(ped)) else {
+                continue;
+            };
+            if cfg.require_line_of_sight && !natives::has_entity_clear_los_to_entity(player, ped, 1)
+            {
+                continue;
             }
+            self.npc.remember(cped, source);
         }
     }
 }

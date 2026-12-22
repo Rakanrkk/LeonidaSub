@@ -422,14 +422,7 @@ struct OverheadVisualSlot {
     entity_id: Option<u32>,
     cached_layout: Option<(OverheadCacheKey, OverheadLayout)>,
     visible: bool,
-    // C0-continuous GPU position animation state
     has_pos: bool,
-    anim_start_x: f32,
-    anim_start_y: f32,
-    anim_end_x: f32,
-    anim_end_y: f32,
-    anim_start_time: Instant,
-    anim_dur_sec: f64,
     // C0-continuous GPU scale animation state
     has_scale: bool,
     scale_start: f32,
@@ -462,32 +455,12 @@ impl OverheadVisualSlot {
             cached_layout: None,
             visible: false,
             has_pos: false,
-            anim_start_x: 0.0,
-            anim_start_y: 0.0,
-            anim_end_x: 0.0,
-            anim_end_y: 0.0,
-            anim_start_time: now,
-            anim_dur_sec: 0.0,
             has_scale: false,
             scale_start: 1.0,
             scale_end: 1.0,
             scale_start_time: now,
             scale_dur_sec: 0.0,
         })
-    }
-
-    fn current_displayed_pos(&self, now: Instant) -> (f32, f32) {
-        if !self.has_pos || self.anim_dur_sec <= 1e-6 {
-            return (self.anim_end_x, self.anim_end_y);
-        }
-        let elapsed = now
-            .saturating_duration_since(self.anim_start_time)
-            .as_secs_f64();
-        let t = (elapsed / self.anim_dur_sec).clamp(0.0, 1.0) as f32;
-        (
-            self.anim_start_x + (self.anim_end_x - self.anim_start_x) * t,
-            self.anim_start_y + (self.anim_end_y - self.anim_start_y) * t,
-        )
     }
 
     fn current_displayed_scale(&self, now: Instant) -> f32 {
@@ -1275,53 +1248,11 @@ impl DCompRenderer {
                 slot.scale_dur_sec = interp_sec;
             }
 
-            // C0-continuous GPU position interpolation from current DWM displayed position -> target
-            let (disp_x, disp_y) = slot.current_displayed_pos(now);
-            let dist_sq = (target_x - disp_x).powi(2) + (target_y - disp_y).powi(2);
-
-            if is_new_entity || dist_sq > 250.0 * 250.0 {
-                unsafe {
-                    slot.visual.SetOffsetX2(target_x)?;
-                    slot.visual.SetOffsetY2(target_y)?;
-                }
-                slot.anim_start_x = target_x;
-                slot.anim_start_y = target_y;
-                slot.anim_end_x = target_x;
-                slot.anim_end_y = target_y;
-                slot.anim_start_time = now;
-                slot.anim_dur_sec = 0.0;
-                slot.has_pos = true;
-            } else if dist_sq < 1.5 * 1.5 {
-                unsafe {
-                    slot.visual.SetOffsetX2(disp_x)?;
-                    slot.visual.SetOffsetY2(disp_y)?;
-                }
-                slot.anim_start_x = disp_x;
-                slot.anim_start_y = disp_y;
-                slot.anim_end_x = disp_x;
-                slot.anim_end_y = disp_y;
-                slot.anim_start_time = now;
-                slot.anim_dur_sec = 0.0;
-            } else {
-                let vx = (target_x - disp_x) / (interp_sec as f32);
-                let vy = (target_y - disp_y) / (interp_sec as f32);
-                let anim_x = unsafe { self.dcomp_device.CreateAnimation() }?;
-                let anim_y = unsafe { self.dcomp_device.CreateAnimation() }?;
-                unsafe {
-                    anim_x.AddCubic(0.0, disp_x, vx, 0.0, 0.0)?;
-                    anim_x.End(interp_sec, target_x)?;
-                    anim_y.AddCubic(0.0, disp_y, vy, 0.0, 0.0)?;
-                    anim_y.End(interp_sec, target_y)?;
-                    slot.visual.SetOffsetX(&anim_x)?;
-                    slot.visual.SetOffsetY(&anim_y)?;
-                }
-                slot.anim_start_x = disp_x;
-                slot.anim_start_y = disp_y;
-                slot.anim_end_x = target_x;
-                slot.anim_end_y = target_y;
-                slot.anim_start_time = now;
-                slot.anim_dur_sec = interp_sec;
+            unsafe {
+                slot.visual.SetOffsetX2(target_x)?;
+                slot.visual.SetOffsetY2(target_y)?;
             }
+            slot.has_pos = true;
 
             unsafe {
                 slot.visual.SetTransform(&slot.scale_transform)?;

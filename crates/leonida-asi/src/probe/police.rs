@@ -344,7 +344,7 @@ impl LiveProbeEngine {
         read_ptr(phrase + 0x260)
     }
 
-    fn dispatch_clips(&self, wanted: u8) -> (usize, Vec<Clip>) {
+    fn dispatch_clips(&self, wanted: u8, allow_pool_scan: bool) -> (usize, Vec<Clip>) {
         let mut clips = Vec::new();
         let mut reports = 0;
         if let Some(scanner) = self
@@ -372,7 +372,8 @@ impl LiveProbeEngine {
                 }
             }
         }
-        if (wanted > 0 || reports > 0)
+        if allow_pool_scan
+            && (wanted > 0 || reports > 0)
             && !clips.iter().any(|clip| {
                 clip.clock.audible() && matches!(clip.source, Source::Phrase | Source::Scanner)
             })
@@ -454,8 +455,9 @@ impl LiveProbeEngine {
         self.police_fsm.tick(dt_sec);
         let index = db.map(|db| &db.police).filter(|index| index.loaded);
         let polling = cfg.police.display != ChannelDisplayMode::Off || force_dump;
+        let allow_pool_scan = wanted > 0 || cfg.police.show_ambient_captions || force_dump;
         let (reports, clips) = if polling {
-            self.dispatch_clips(wanted)
+            self.dispatch_clips(wanted, allow_pool_scan)
         } else {
             (0, Vec::new())
         };

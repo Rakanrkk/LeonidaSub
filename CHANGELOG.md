@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.4 (2026-12-22)
+
+**144Hz 头顶浮字丝滑跟随与脚本线程大幅降耗。** 移除路人探测中每帧抢占 `g_AudioScriptLock` 的 `is_ambient_speech_playing` / `is_scripted_speech_playing` native 调用，改用无锁内存判定；无通缉（`W=0`）时跳过 `g_ActiveSpeechPool` 全量扫描，并将 `ReadableRegionCache` TTL 调至 1 秒，显著降低热闹场景下的脚本线程耗时与 `VirtualQuery` 频率。渲染侧引入 `CreateWaitableTimerExW` 高精度 144Hz 帧步进、30Hz→144Hz 速度前瞻外推与临界阻尼亚像素跟随，移除 DComp 二次延迟拖影与 1.5px 阶梯死区。
+
+**144Hz smooth overhead tracking and major script-thread overhead reduction.** Removes per-frame `is_ambient_speech_playing` / `is_scripted_speech_playing` native calls that contended on `g_AudioScriptLock` in favor of lock-free memory checks, skips full `g_ActiveSpeechPool` scans while not wanted (`W=0`), and raises `ReadableRegionCache` TTL to 1 second to cut frame spikes and `VirtualQuery` churn in crowded scenes. On the render side, adds `CreateWaitableTimerExW` high-resolution 144Hz pacing, velocity dead-reckoning between 30Hz samples with critically damped sub-pixel tracking, and removes secondary DComp delayed-lerp lag and the 1.5px step deadzone.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.3 (2026-12-22)
 
 **修复路人头顶字幕卡住与覆盖层高刷更新，加固生命周期与安全性。** 合入 PR #10 修复主 HUD 静止时路人头顶字幕停止更新、无法跟随 NPC 及语音结束后未消失的问题，并补充歌词独立高刷层。覆盖层宿主线程改为原生 Win32 `CreateThread` 配合 `FreeLibraryAndExitThread` 消除热卸载竞态，使用 Owned `WS_POPUP` 并修复设置面板可见性与急停隐藏。同时加固路人托管数组边界检查、警务时长匹配容差、ZIP 偏移溢出防护与 `leonida-setup` 在 Windows GNU 工具链下的编译兼容。

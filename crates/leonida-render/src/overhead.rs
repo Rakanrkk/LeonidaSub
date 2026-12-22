@@ -12,6 +12,7 @@ use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, NpcOverheadConfig};
 use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
 use std::collections::HashMap;
+use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
@@ -54,6 +55,9 @@ pub struct PlacedOverheadBox {
 
 /// Deadzone in normalized screen coordinates (~0.75 px at 1080p, ~1.5 px at 4K) to suppress bone micro-jitter.
 const MICRO_JITTER_DEADZONE_SQ: f32 = (0.75 / 1920.0) * (0.75 / 1920.0);
+const TELEPORT_THRESHOLD_SQ: f32 = 0.18 * 0.18;
+const MAX_EXTRAPOLATION_SEC: f32 = 0.038;
+const MAX_SCREEN_VELOCITY: f32 = 2.5;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedOverhead {
@@ -64,24 +68,38 @@ pub struct ResolvedOverhead {
 struct TrackedOverhead {
     caption: OverheadCaption,
     fade: f32,
-    anchor_x: f32,
-    anchor_y: f32,
+    last_sample_x: f32,
+    last_sample_y: f32,
+    last_sample_time: Instant,
+    vel_x: f32,
+    vel_y: f32,
+    pred_x: f32,
+    pred_y: f32,
     present_this_frame: bool,
 }
 
-/// Per-entity fade-in / fade-out and micro-jitter deadzone tracker for minimalist NPC overhead text.
-/// Zero-lag direct tracking so `DCompRenderer`'s C0-continuous GPU interpolation never fights a filter.
+/// Per-entity fade-in / fade-out and velocity dead-reckoning tracker for 144 Hz overhead captions.
 #[derive(Debug, Default)]
 pub struct OverheadAnimator {
     entries: HashMap<u32, TrackedOverhead>,
 }
 
 impl OverheadAnimator {
-    /// Advance fade-in, fade-out, and direct position tracking (with <1.5px deadzone) for all speakers.
     pub fn step(&mut self, incoming: &[OverheadCaption], cfg: &NpcOverheadConfig, dt_sec: f32) {
+        self.step_at(incoming, cfg, dt_sec, Instant::now());
+    }
+
+    pub fn step_at(
+        &mut self,
+        incoming: &[OverheadCaption],
+        cfg: &NpcOverheadConfig,
+        dt_sec: f32,
+        now: Instant,
+    ) {
         let dt = dt_sec.clamp(0.001, 0.25);
         let fade_in_sec = (cfg.fade_in_ms.max(1) as f32) / 1000.0;
         let fade_out_sec = (cfg.fade_out_ms.max(1) as f32) / 1000.0;
+        let follow_alpha = 1.0 - (-dt * 45.0).exp();
 
         for entry in self.entries.values_mut() {
             entry.present_this_frame = false;
@@ -90,13 +108,48 @@ impl OverheadAnimator {
         for cap in incoming {
             if let Some(entry) = self.entries.get_mut(&cap.entity_id) {
                 entry.present_this_frame = true;
-                let dx = cap.screen_x - entry.anchor_x;
-                let dy = cap.screen_y - entry.anchor_y;
-                // Only update when movement exceeds ~1.5 px deadzone to prevent breathing micro-jitter
-                if dx * dx + dy * dy >= MICRO_JITTER_DEADZONE_SQ {
-                    entry.anchor_x = cap.screen_x;
-                    entry.anchor_y = cap.screen_y;
+                let dx = cap.screen_x - entry.last_sample_x;
+                let dy = cap.screen_y - entry.last_sample_y;
+                let dist_sq = dx * dx + dy * dy;
+
+                if dist_sq >= TELEPORT_THRESHOLD_SQ {
+                    entry.last_sample_x = cap.screen_x;
+                    entry.last_sample_y = cap.screen_y;
+                    entry.last_sample_time = now;
+                    entry.vel_x = 0.0;
+                    entry.vel_y = 0.0;
+                    entry.pred_x = cap.screen_x;
+                    entry.pred_y = cap.screen_y;
+                } else if dist_sq >= MICRO_JITTER_DEADZONE_SQ {
+                    let sample_dt = now
+                        .saturating_duration_since(entry.last_sample_time)
+                        .as_secs_f32()
+                        .clamp(0.008, 0.12);
+                    let raw_vx = (dx / sample_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+                    let raw_vy = (dy / sample_dt).clamp(-MAX_SCREEN_VELOCITY, MAX_SCREEN_VELOCITY);
+                    entry.vel_x = entry.vel_x * 0.35 + raw_vx * 0.65;
+                    entry.vel_y = entry.vel_y * 0.35 + raw_vy * 0.65;
+                    entry.last_sample_x = cap.screen_x;
+                    entry.last_sample_y = cap.screen_y;
+                    entry.last_sample_time = now;
+                } else if now
+                    .saturating_duration_since(entry.last_sample_time)
+                    .as_secs_f32()
+                    > 0.05
+                {
+                    entry.vel_x *= 0.5;
+                    entry.vel_y *= 0.5;
                 }
+
+                let extrap_dt = now
+                    .saturating_duration_since(entry.last_sample_time)
+                    .as_secs_f32()
+                    .min(MAX_EXTRAPOLATION_SEC);
+                let target_x = entry.last_sample_x + entry.vel_x * extrap_dt;
+                let target_y = entry.last_sample_y + entry.vel_y * extrap_dt;
+                entry.pred_x += (target_x - entry.pred_x) * follow_alpha;
+                entry.pred_y += (target_y - entry.pred_y) * follow_alpha;
+
                 entry.caption = cap.clone();
                 entry.fade = (entry.fade + dt / fade_in_sec).min(1.0);
             } else {
@@ -105,8 +158,13 @@ impl OverheadAnimator {
                     TrackedOverhead {
                         caption: cap.clone(),
                         fade: (dt / fade_in_sec).min(1.0),
-                        anchor_x: cap.screen_x,
-                        anchor_y: cap.screen_y,
+                        last_sample_x: cap.screen_x,
+                        last_sample_y: cap.screen_y,
+                        last_sample_time: now,
+                        vel_x: 0.0,
+                        vel_y: 0.0,
+                        pred_x: cap.screen_x,
+                        pred_y: cap.screen_y,
                         present_this_frame: true,
                     },
                 );
@@ -146,8 +204,8 @@ impl OverheadAnimator {
             .into_iter()
             .map(|e| {
                 let mut c = e.caption.clone();
-                c.screen_x = e.anchor_x;
-                c.screen_y = e.anchor_y;
+                c.screen_x = e.pred_x;
+                c.screen_y = e.pred_y;
                 c.alpha = (c.alpha * e.fade).clamp(0.0, 1.0);
                 c
             })
@@ -679,12 +737,19 @@ mod tests {
         let resolved = anim.resolved_captions();
         assert!((resolved[0].screen_x - 0.40).abs() < 1e-5);
 
-        // Real movement tracks target directly with zero lag
+        // Real movement smoothly converges toward target without snapping
         let mut moved = cap.clone();
         moved.screen_x = 0.42;
         anim.step(&[moved], &cfg, 0.016);
         let resolved = anim.resolved_captions();
-        assert!((resolved[0].screen_x - 0.42).abs() < 1e-5);
+        assert!(resolved[0].screen_x > 0.405 && resolved[0].screen_x <= 0.425);
+
+        // Large camera cut (>0.18) teleports immediately and resets velocity
+        let mut cut = cap.clone();
+        cut.screen_x = 0.75;
+        anim.step(&[cut], &cfg, 0.016);
+        let resolved = anim.resolved_captions();
+        assert!((resolved[0].screen_x - 0.75).abs() < 1e-5);
 
         // Speaker stops talking -> fades out smoothly then disappears
         anim.step(&[], &cfg, 0.10);
@@ -696,5 +761,34 @@ mod tests {
         anim.step(&[], &cfg, 0.12);
         assert!(anim.resolved_captions().is_empty());
         assert!(!anim.is_animating());
+    }
+
+    #[test]
+    fn overhead_animator_extrapolates_velocity_between_30hz_samples() {
+        let cfg = NpcOverheadConfig::default();
+        let mut anim = OverheadAnimator::default();
+        let t0 = Instant::now();
+        let mut cap = OverheadCaption {
+            entity_id: 99,
+            screen_x: 0.30,
+            screen_y: 0.50,
+            distance_m: 5.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Move".into(),
+            translated: "移动".into(),
+        };
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t0);
+
+        let t1 = t0 + std::time::Duration::from_millis(33);
+        cap.screen_x = 0.333;
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t1);
+
+        for step in 1..=4 {
+            let t = t1 + std::time::Duration::from_millis(7 * step);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.007, t);
+        }
+        let mid = anim.resolved_captions()[0].screen_x;
+        assert!(mid > 0.333 && mid < 0.36);
     }
 }

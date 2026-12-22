@@ -26,7 +26,8 @@ use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
 };
 use windows::Win32::System::Threading::{
-    CreateThread, WaitForSingleObject, INFINITE, THREAD_CREATION_FLAGS,
+    CreateThread, CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, THREAD_CREATION_FLAGS, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -219,6 +220,51 @@ impl Drop for OverlayHost {
     }
 }
 
+struct HighResPacer {
+    timer: Option<HANDLE>,
+}
+
+impl HighResPacer {
+    fn new() -> Self {
+        let timer = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+            .ok()
+        };
+        Self { timer }
+    }
+
+    fn sleep(&self, dur: Duration) {
+        if dur.is_zero() {
+            return;
+        }
+        if let Some(timer) = self.timer {
+            let ticks = -((dur.as_nanos() / 100).max(1) as i64);
+            unsafe {
+                if SetWaitableTimer(timer, &ticks, 0, None, None, false).is_ok() {
+                    let _ = WaitForSingleObject(timer, INFINITE);
+                    return;
+                }
+            }
+        }
+        thread::sleep(dur);
+    }
+}
+
+impl Drop for HighResPacer {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            unsafe {
+                let _ = CloseHandle(timer);
+            }
+        }
+    }
+}
+
 fn retain_self_module() -> Option<HMODULE> {
     let mut handle = HMODULE::default();
     unsafe {
@@ -316,6 +362,7 @@ fn run_overlay_thread_inner(
     };
 
     let start_time = Instant::now();
+    let pacer = HighResPacer::new();
     let mut last_hud_frame = start_time;
     let mut last_overhead_frame = start_time;
     let mut display_hz = renderer.display_refresh_hz(last_rect);
@@ -503,14 +550,14 @@ fn run_overlay_thread_inner(
                     let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
                     let spent = frame_start.elapsed();
                     if spent < target_dt {
-                        thread::sleep(target_dt - spent);
+                        pacer.sleep(target_dt - spent);
                     }
                 }
             } else {
-                thread::sleep(Duration::from_millis(16));
+                pacer.sleep(Duration::from_millis(16));
             }
         } else {
-            thread::sleep(Duration::from_millis(25));
+            pacer.sleep(Duration::from_millis(25));
         }
     }
 

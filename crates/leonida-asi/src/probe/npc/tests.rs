@@ -132,10 +132,11 @@ fn line<'a>(speaker: &Speaker, index: &'a NpcIndex, now: Instant) -> Option<&'a 
 #[test]
 fn leading_silence_gaps_and_boundaries_follow_the_clock() {
     let idx = index();
+    let mut cache = LookupCache::default();
     let mut sp = speaker();
     let mut say = speech();
     let now = Instant::now();
-    sp.update(say, &idx, now, |hit| {
+    sp.update(say, &idx, &mut cache, now, |hit| {
         assert_eq!(hit, Some(("voice+stream", 0)))
     });
     for (millis, expected) in [
@@ -162,7 +163,7 @@ fn leading_silence_gaps_and_boundaries_follow_the_clock() {
         (0, None),
     ] {
         say.elapsed_ms = Some(ms);
-        sp.update(say, &idx, now, |_| panic!("same lookup"));
+        sp.update(say, &idx, &mut cache, now, |_| panic!("same lookup"));
         assert_eq!(line(&sp, &idx, now), expected);
     }
 }
@@ -170,39 +171,40 @@ fn leading_silence_gaps_and_boundaries_follow_the_clock() {
 #[test]
 fn changing_keys_retry_negative_results_and_reused_slots_restart_the_clock() {
     let idx = index();
+    let mut cache = LookupCache::default();
     let mut sp = speaker();
     let mut say = speech();
     say.keys.voice0 = 0;
     let t = Instant::now();
-    sp.update(say, &idx, t, |hit| assert_eq!(hit, None));
+    sp.update(say, &idx, &mut cache, t, |hit| assert_eq!(hit, None));
     let later = t + Duration::from_millis(750);
-    sp.update(say, &idx, later, |_| panic!("cached miss"));
+    sp.update(say, &idx, &mut cache, later, |_| panic!("cached miss"));
     say.keys.voice1 = 0x1111_1111;
-    sp.update(say, &idx, later, |hit| {
+    sp.update(say, &idx, &mut cache, later, |hit| {
         assert_eq!(hit, Some(("voice+stream", 0)))
     });
     assert_eq!(line(&sp, &idx, later), Some("first-A"));
     say.keys.voice1 = 0;
-    sp.update(say, &idx, later, |hit| assert_eq!(hit, None));
+    sp.update(say, &idx, &mut cache, later, |hit| assert_eq!(hit, None));
     say.keys.container = 0x2222_2222;
     say.elapsed_ms = Some(2220);
-    sp.update(say, &idx, later, |hit| {
+    sp.update(say, &idx, &mut cache, later, |hit| {
         assert_eq!(hit, Some(("container+stream", 1)))
     });
     assert_eq!(line(&sp, &idx, later), Some("second-B"));
     say.elapsed_ms = None;
     say.id.handle += 1;
-    sp.update(say, &idx, later, |hit| assert!(hit.is_some()));
+    sp.update(say, &idx, &mut cache, later, |hit| assert!(hit.is_some()));
     assert_eq!(line(&sp, &idx, later), None);
     assert_eq!(
         line(&sp, &idx, later + Duration::from_millis(640)),
         Some("second-A")
     );
     say.id.sound = Some(123);
-    sp.update(say, &idx, later, |_| panic!("same handle"));
+    sp.update(say, &idx, &mut cache, later, |_| panic!("same handle"));
     say.id.sound = Some(124);
     let next = later + Duration::from_millis(700);
-    sp.update(say, &idx, next, |hit| assert!(hit.is_some()));
+    sp.update(say, &idx, &mut cache, next, |hit| assert!(hit.is_some()));
     assert_eq!(line(&sp, &idx, next), None);
 }
 
@@ -297,9 +299,10 @@ fn only_matching_live_sound_slots_supply_the_clock() {
     assert_eq!(clip.keys.container, 0x1436);
     assert_eq!(clip.elapsed_ms, Some(710));
     let idx = index();
+    let mut cache = LookupCache::default();
     let mut sp = speaker();
     let now = Instant::now();
-    sp.update(clip, &idx, now, |hit| {
+    sp.update(clip, &idx, &mut cache, now, |hit| {
         assert_eq!(hit, Some(("voice+stream", 0)))
     });
     assert_eq!(line(&sp, &idx, now), Some("first-A"));
@@ -312,9 +315,52 @@ fn only_matching_live_sound_slots_supply_the_clock() {
     put(&mut sound, 0x114, 0u32.to_le_bytes());
     let replay = engine.read_speech(p).unwrap();
     assert_ne!(replay.id, clip.id);
-    sp.update(replay, &idx, now, |hit| assert!(hit.is_some()));
+    sp.update(replay, &idx, &mut cache, now, |hit| assert!(hit.is_some()));
     assert_eq!(line(&sp, &idx, now), None);
     active[0x214] = 6;
     assert!(engine.read_speech(p).is_none());
     std::hint::black_box(request);
+}
+
+#[test]
+fn lookup_cache_stores_positive_and_negative_results_with_bounded_capacity() {
+    let idx = index();
+    let mut cache = LookupCache::default();
+    let hit_key = speech().keys;
+    let miss_key = Keys {
+        wave: 0xDEAD_BEEF,
+        ..Default::default()
+    };
+
+    assert_eq!(cache.resolve(hit_key, &idx), Some(("voice+stream", 0)));
+    assert_eq!(cache.resolve(miss_key, &idx), None);
+    assert_eq!(cache.entries.len(), 2);
+
+    let empty = NpcIndex::default();
+    assert_eq!(cache.resolve(hit_key, &empty), Some(("voice+stream", 0)));
+    assert_eq!(cache.resolve(miss_key, &empty), None);
+
+    for i in 0..MAX_LOOKUP_CACHE_ENTRIES {
+        let k = Keys {
+            wave: (i as u32) + 1,
+            ..Default::default()
+        };
+        cache.resolve(k, &empty);
+    }
+    assert!(cache.entries.len() <= MAX_LOOKUP_CACHE_ENTRIES);
+}
+
+#[test]
+fn los_cache_respects_ttl_and_clear() {
+    let mut state = NpcState::default();
+    let t0 = Instant::now();
+    state.record_los(0x1000, true, t0);
+    state.record_los(0x2000, false, t0);
+
+    assert_eq!(state.cached_los(0x1000, t0), Some(true));
+    assert_eq!(state.cached_los(0x2000, t0), Some(false));
+    assert_eq!(state.cached_los(0x1000, t0 + LOS_CACHE_TTL), None);
+
+    state.clear();
+    assert_eq!(state.cached_los(0x1000, t0), None);
 }

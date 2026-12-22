@@ -19,6 +19,11 @@ const MAX_NEARBY_PEDS: usize = 256;
 const MAX_NEARBY_ARRAY_HEADER_COUNT: usize = 4096;
 const MIN_USER_ADDR: usize = 0x1_0000;
 const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
+const MAX_LOOKUP_CACHE_ENTRIES: usize = 512;
+const MAX_LOS_CACHE_ENTRIES: usize = 256;
+const LOS_CACHE_TTL: Duration = Duration::from_millis(600);
+const MAX_LOS_CHECKS_PER_TICK: usize = 1;
+const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -27,9 +32,46 @@ struct AlignedVec4([f32; 4]);
 type GetBoneWorldPosFn =
     unsafe extern "C" fn(skel: *mut core::ffi::c_void, out_pos: *mut AlignedVec4, bone_idx: u32);
 
+#[derive(Clone, Copy)]
+struct LosEntry {
+    clear: bool,
+    checked_at: Instant,
+}
+
+#[derive(Default)]
+struct LookupCache {
+    entries: FxHashMap<Keys, Option<(&'static str, usize)>>,
+}
+
+impl LookupCache {
+    fn resolve(&mut self, keys: Keys, index: &NpcIndex) -> Option<(&'static str, usize)> {
+        if let Some(&cached) = self.entries.get(&keys) {
+            return cached;
+        }
+        let hit = index
+            .resolve_speech_exact(
+                keys.container,
+                keys.voice0,
+                keys.voice1,
+                keys.wave,
+                keys.context,
+                keys.take,
+            )
+            .map(|(kind, idx, _)| (kind, idx));
+        if self.entries.len() >= MAX_LOOKUP_CACHE_ENTRIES {
+            self.entries.clear();
+        }
+        self.entries.insert(keys, hit);
+        hit
+    }
+}
+
 #[derive(Default)]
 pub(super) struct NpcState {
     speakers: FxHashMap<usize, Speaker>,
+    los_cache: FxHashMap<usize, LosEntry>,
+    los_cursor: usize,
+    lookup_cache: LookupCache,
     last_player_pos: Option<ScrVector3>,
     last_speech_q_count: u32,
     logged: u32,
@@ -38,7 +80,31 @@ pub(super) struct NpcState {
 impl NpcState {
     pub(super) fn clear(&mut self) {
         self.speakers.clear();
+        self.los_cache.clear();
+        self.los_cursor = 0;
         self.last_player_pos = None;
+    }
+
+    fn cached_los(&self, cped: usize, now: Instant) -> Option<bool> {
+        let entry = self.los_cache.get(&cped)?;
+        (now.saturating_duration_since(entry.checked_at) < LOS_CACHE_TTL).then_some(entry.clear)
+    }
+
+    fn record_los(&mut self, cped: usize, clear: bool, now: Instant) {
+        if self.los_cache.len() >= MAX_LOS_CACHE_ENTRIES {
+            self.los_cache
+                .retain(|_, e| now.saturating_duration_since(e.checked_at) < LOS_CACHE_TTL);
+            if self.los_cache.len() >= MAX_LOS_CACHE_ENTRIES {
+                self.los_cache.clear();
+            }
+        }
+        self.los_cache.insert(
+            cped,
+            LosEntry {
+                clear,
+                checked_at: now,
+            },
+        );
     }
 
     fn remember(&mut self, cped: usize, source: Source) {
@@ -85,7 +151,7 @@ impl Instance {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 struct Keys {
     container: u32,
     voice0: u32,
@@ -114,6 +180,7 @@ impl Speaker {
         &mut self,
         speech: Speech,
         index: &NpcIndex,
+        lookup_cache: &mut LookupCache,
         now: Instant,
         mut on_lookup: impl FnMut(Option<(&str, usize)>),
     ) {
@@ -124,16 +191,7 @@ impl Speaker {
         } = speech;
         let old = self.playback.as_ref().filter(|p| p.id.matches(id));
         if old.is_none_or(|p| p.keys != keys) {
-            let hit = index
-                .resolve_speech_exact(
-                    keys.container,
-                    keys.voice0,
-                    keys.voice1,
-                    keys.wave,
-                    keys.context,
-                    keys.take,
-                )
-                .map(|(kind, index, _)| (kind, index));
+            let hit = lookup_cache.resolve(keys, index);
             on_lookup(hit);
             let track = hit.map(|(_, i)| i);
             let start = old
@@ -185,8 +243,12 @@ fn is_playing(active: usize) -> bool {
         && read_copy::<u32>(active + 0x214) == Some(5)
 }
 
+fn distance_sq(a: ScrVector3, b: ScrVector3) -> f32 {
+    (a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
+}
+
 fn distance(a: ScrVector3, b: ScrVector3) -> f32 {
-    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
+    distance_sq(a, b).sqrt()
 }
 
 impl LiveProbeEngine {
@@ -286,19 +348,51 @@ impl LiveProbeEngine {
         decode_nearby_peds(result[0] as usize, player)
     }
 
-    fn discover_nearby(&mut self, player: Ped, cfg: &NpcOverheadConfig) {
+    fn discover_nearby(
+        &mut self,
+        player: Ped,
+        player_pos: ScrVector3,
+        cfg: &NpcOverheadConfig,
+        now: Instant,
+    ) {
         let peds = self.nearby_peds(player);
         self.perf_last_ped_hits = peds.len();
-        for ped in peds {
+        if peds.is_empty() {
+            return;
+        }
+        let max_dist_sq = (cfg.max_distance_m + LOS_DISTANCE_MARGIN_M).powi(2);
+        let start = self.npc.los_cursor % peds.len();
+        let mut los_checks_used = 0usize;
+        for offset in 0..peds.len() {
+            let idx = (start + offset) % peds.len();
+            let ped = peds[idx];
             let Some(cped) = self.resolve_ped(ped) else {
                 continue;
             };
             let Some(source) = self.speech_source(cped, Some(ped)) else {
                 continue;
             };
-            if cfg.require_line_of_sight && !natives::has_entity_clear_los_to_entity(player, ped, 1)
-            {
-                continue;
+            if cfg.require_line_of_sight {
+                if let Some(ped_pos) = natives::get_entity_coords(ped, true) {
+                    if distance_sq(player_pos, ped_pos) > max_dist_sq {
+                        continue;
+                    }
+                }
+                if let Some(clear) = self.npc.cached_los(cped, now) {
+                    if !clear {
+                        continue;
+                    }
+                } else if los_checks_used < MAX_LOS_CHECKS_PER_TICK {
+                    los_checks_used += 1;
+                    let clear = natives::has_entity_clear_los_to_entity(player, ped, 1);
+                    self.npc.record_los(cped, clear, now);
+                    self.npc.los_cursor = (idx + 1) % peds.len();
+                    if !clear {
+                        continue;
+                    }
+                } else if !self.npc.speakers.contains_key(&cped) {
+                    continue;
+                }
             }
             self.npc.remember(cped, source);
         }
@@ -451,12 +545,13 @@ impl LiveProbeEngine {
             self.npc.clear();
         }
         self.npc.last_player_pos = Some(pos);
+        let now = Instant::now();
         if slow_due {
             self.perf_last_ped_hits = 0;
             for speaker in self.npc.speakers.values_mut() {
                 speaker.seen = false;
             }
-            self.discover_nearby(player, settings);
+            self.discover_nearby(player, pos, settings, now);
             if force_dump {
                 self.inspect_ped_speech(player, "player", &db.npc);
                 if let Some(ped) = self.nearby_peds(player).into_iter().next() {
@@ -465,9 +560,9 @@ impl LiveProbeEngine {
             }
         }
 
-        let now = Instant::now();
         let mut camera = None;
         let mut speakers = std::mem::take(&mut self.npc.speakers);
+        let mut lookup_cache = std::mem::take(&mut self.npc.lookup_cache);
         speakers.retain(|&cped, speaker| {
             if !speaker.seen {
                 return false;
@@ -490,7 +585,7 @@ impl LiveProbeEngine {
             let Some(speech) = self.read_active_speech_info(speaker.source.speech) else {
                 return false;
             };
-            speaker.update(speech, &db.npc, now, |hit| {
+            speaker.update(speech, &db.npc, &mut lookup_cache, now, |hit| {
                 self.log_match(speech, &db.npc, hit, diagnostic)
             });
             if let Some(cue) = speaker.cue(&db.npc, now) {
@@ -504,6 +599,7 @@ impl LiveProbeEngine {
             }
             true
         });
+        self.npc.lookup_cache = lookup_cache;
         self.npc.speakers = speakers;
         let captions = &mut snapshot.overhead_captions;
         captions.sort_unstable_by(|a, b| {

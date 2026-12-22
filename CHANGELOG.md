@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.3 (2026-12-22)
+
+**修复路人头顶字幕卡住与覆盖层高刷更新，加固生命周期与安全性。** 合入 PR #10 修复主 HUD 静止时路人头顶字幕停止更新、无法跟随 NPC 及语音结束后未消失的问题，并补充歌词独立高刷层。覆盖层宿主线程改为原生 Win32 `CreateThread` 配合 `FreeLibraryAndExitThread` 消除热卸载竞态，使用 Owned `WS_POPUP` 并修复设置面板可见性与急停隐藏。同时加固路人托管数组边界检查、警务时长匹配容差、ZIP 偏移溢出防护与 `leonida-setup` 在 Windows GNU 工具链下的编译兼容。
+
+**Pedestrian overhead refresh, high-refresh overlay, and lifecycle hardening.** Merges PR #10 so overhead pedestrian captions keep updating, follow speakers, and fade out while the main HUD is static, and adds an independent high-refresh lyrics pass. The overlay host thread now uses Win32 `CreateThread` with `FreeLibraryAndExitThread` to prevent unload races, uses an owned `WS_POPUP` window, and fixes settings panel visibility and emergency hide. Also hardens managed nearby-ped decoding bounds, police duration tolerance, ZIP header offset overflow checks, and `leonida-setup` builds on Windows GNU toolchains.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.2 (2026-12-20)
 
 **路人字幕与覆盖层稳定性修复。** 修正 VODKA 0.8.x 路人托管数组解析，恢复路人头顶字幕。游戏窗口被兼容层或分辨率切换重建后，覆盖层会自动重新创建。后台设置面板和预览状态同步也已修正。

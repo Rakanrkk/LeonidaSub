@@ -31,8 +31,6 @@ struct EnumState {
     best_hwnd: usize,
     best_area: i64,
     best_is_sga: bool,
-    fallback_sga_hwnd: usize,
-    fallback_sga_area: i64,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -59,11 +57,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
     let mut win_pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
-    // VODKA can run the script callback from a helper thread while the game window
-    // is owned by the title process.  Keep the strict PID match first, but retain
-    // the uniquely named sgaWindowClass as a safe fallback so the overlay can still
-    // be parented to the real game window.
-    if win_pid != state.pid && !is_sga {
+    if win_pid != state.pid {
         return BOOL(1);
     }
 
@@ -73,13 +67,6 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let h = (rect.bottom - rect.top) as i64;
         let area = w.saturating_mul(h);
         if w >= 320 && h >= 200 {
-            if is_sga && win_pid != state.pid && area > state.fallback_sga_area {
-                state.fallback_sga_area = area;
-                state.fallback_sga_hwnd = hwnd.0 as usize;
-            }
-            if win_pid != state.pid {
-                return BOOL(1);
-            }
             let better = if is_sga && !state.best_is_sga {
                 true
             } else if is_sga == state.best_is_sga {
@@ -118,8 +105,6 @@ pub fn find_game_window() -> Option<usize> {
         best_hwnd: 0,
         best_area: 0,
         best_is_sga: false,
-        fallback_sga_hwnd: 0,
-        fallback_sga_area: 0,
     };
     unsafe {
         let _ = EnumWindows(
@@ -127,11 +112,7 @@ pub fn find_game_window() -> Option<usize> {
             LPARAM((&mut state as *mut EnumState) as isize),
         );
     }
-    let hwnd = if state.best_hwnd != 0 {
-        state.best_hwnd
-    } else {
-        state.fallback_sga_hwnd
-    };
+    let hwnd = state.best_hwnd;
     (hwnd != 0 && !unsafe { IsIconic(HWND(hwnd as *mut _)).as_bool() }).then_some(hwnd)
 }
 

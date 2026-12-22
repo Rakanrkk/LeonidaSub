@@ -38,7 +38,9 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
     OVERLAY_HWND_RAW.store(0, Ordering::Release);
     let mut session = Box::from_raw(data.cast_mut().cast::<Session>());
     if SHUTDOWN_FLAG.load(Ordering::Acquire) {
-        // Fallback for hosts that detach without first deleting the script fiber.
+        if let Some(ref watch) = session.pause_watch {
+            watch.cancel_for_dll_unload();
+        }
         if let Some(mut overlay) = session.overlay.take() {
             overlay.detach_for_dll_unload();
         }
@@ -88,6 +90,9 @@ pub(super) struct PauseWatch {
 }
 
 unsafe extern "system" fn on_timeout(_: PTP_CALLBACK_INSTANCE, _: *mut c_void, _: PTP_TIMER) {
+    if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+        return;
+    }
     if LAST_PULSE
         .lock()
         .is_some_and(|t| t.elapsed() >= STALL - REFRESH)
@@ -109,6 +114,12 @@ impl PauseWatch {
                 }
                 Err(e)
             }
+        }
+    }
+
+    pub(super) fn cancel_for_dll_unload(&self) {
+        unsafe {
+            SetThreadpoolTimer(self.timer, None, 0, 0);
         }
     }
 

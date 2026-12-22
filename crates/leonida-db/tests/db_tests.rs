@@ -421,7 +421,7 @@ fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
     for (wave, ms) in [
         (0x11111111, None),
         (0x10, None),
-        (0x10, Some(3001)),
+        (0x10, Some(3500)),
         (0x20, None),
         (0x30, Some(2000)),
         (0x60, None),

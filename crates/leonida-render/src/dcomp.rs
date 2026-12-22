@@ -703,6 +703,35 @@ impl DCompRenderer {
         self.text_engine.ui_family()
     }
 
+    pub fn display_refresh_hz(&self, rect: RECT) -> u32 {
+        use windows::Win32::Graphics::Gdi::{
+            EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromRect, DEVMODEW,
+            ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+        };
+        unsafe {
+            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+                let mut mode = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsW(
+                    windows::core::PCWSTR(info.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut mode,
+                )
+                .as_bool()
+                    && mode.dmDisplayFrequency >= 30
+                {
+                    return mode.dmDisplayFrequency.clamp(60, 240);
+                }
+            }
+        }
+        60
+    }
+
     /// Attach or detach the DirectComposition root visual from the HWND target without
     /// touching Win32 window visibility synchronously.
     pub fn set_visual_attached(&mut self, attached: bool) -> Result<()> {
@@ -743,7 +772,7 @@ impl DCompRenderer {
 
         unsafe {
             self.swapchain.ResizeBuffers(
-                3,
+                0,
                 width,
                 height,
                 self.display_info.swapchain_format,
@@ -2065,6 +2094,15 @@ impl DCompRenderer {
             },
             self.display_info.hex(0xA8B0BC, 0.72 * opacity),
         )
+    }
+}
+
+impl Drop for DCompRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.dcomp_target.SetRoot(None);
+            let _ = self.dcomp_device.Commit();
+        }
     }
 }
 

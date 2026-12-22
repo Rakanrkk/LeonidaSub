@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG,
     PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
     SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL,
-    WNDPROC, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const INLINE_CLASS_NAME: PCWSTR = w!("STATIC");
@@ -48,7 +48,7 @@ const INLINE_WINDOW_TITLE_STR: &str = "LeonidaSub Overlay";
 /// Inset overlay height by 2 px so the game window (e.g. 3840x2160) is strictly larger than
 /// the overlay (3840x2158), preventing ViceHook's window finder from ever picking the overlay.
 #[inline]
-fn inset_overlay_rect(rect: RECT) -> RECT {
+pub(crate) fn inset_overlay_rect(rect: RECT) -> RECT {
     let h = (rect.bottom - rect.top - 2).max(1);
     RECT {
         left: rect.left,
@@ -207,13 +207,71 @@ pub fn cancel_pending_game_thread_hook() {
     }
 }
 
+pub(crate) fn is_overlay_window(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    let mut class = [0u16; 64];
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid != GetCurrentProcessId() {
+            return false;
+        }
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        let cls = String::from_utf16_lossy(&class[..len]);
+        if cls == "LeonidaSubDCompOverlay" {
+            return true;
+        }
+        if !cls.eq_ignore_ascii_case(INLINE_CLASS_STR) {
+            return false;
+        }
+        let mut title = [0u16; 64];
+        let title_len = GetWindowTextW(hwnd, &mut title) as usize;
+        String::from_utf16_lossy(&title[..title_len]) == INLINE_WINDOW_TITLE_STR
+    }
+}
+
+pub(crate) fn cleanup_orphaned_dcomp_windows(keep_hwnd: HWND) {
+    struct Ctx {
+        pid: u32,
+        keep: isize,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &*(lparam.0 as *const Ctx);
+        if hwnd.0 as isize == ctx.keep {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != ctx.pid {
+            return BOOL(1);
+        }
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        if String::from_utf16_lossy(&class[..len]) == "LeonidaSubDCompOverlay" {
+            let _ = ShowWindowAsync(hwnd, SW_HIDE);
+            if tid == windows::Win32::System::Threading::GetCurrentThreadId() {
+                let _ = DestroyWindow(hwnd);
+            } else {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+
+    let ctx = Ctx {
+        pid: unsafe { GetCurrentProcessId() },
+        keep: keep_hwnd.0 as isize,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&ctx as *const Ctx as isize));
+    }
+}
+
 /// Demoting an owned popup can also demote its owner. Hide it without changing Z order.
 pub fn emergency_hide_overlay_hwnd(raw_hwnd: usize) {
     if raw_hwnd == 0 {
         return;
     }
     let hwnd = HWND(raw_hwnd as *mut _);
-    if is_inline_window(hwnd) {
+    if is_overlay_window(hwnd) {
         unsafe {
             let _ = ShowWindowAsync(hwnd, SW_HIDE);
         }
@@ -842,32 +900,21 @@ fn os_def_window_proc() -> WNDPROC {
 }
 
 fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
-    let child = owner.is_some();
-    let _dpi = (!child).then(ScopedPerMonitorDpi::enter);
-    let ex_style = if child {
-        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-    } else {
-        WS_EX_LAYERED
-            | WS_EX_TRANSPARENT
-            | WS_EX_NOACTIVATE
-            | WS_EX_TOOLWINDOW
-            | WS_EX_NOREDIRECTIONBITMAP
-    };
-    let style = if child {
-        WS_CHILD | WS_CLIPSIBLINGS
-    } else {
-        WS_POPUP
-    };
-    let (x, y) = if child { (0, 0) } else { (rect.left, rect.top) };
+    let _dpi = ScopedPerMonitorDpi::enter();
+    let ex_style = WS_EX_LAYERED
+        | WS_EX_TRANSPARENT
+        | WS_EX_NOACTIVATE
+        | WS_EX_TOOLWINDOW
+        | WS_EX_NOREDIRECTIONBITMAP;
 
     let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
             INLINE_CLASS_NAME,
             INLINE_WINDOW_TITLE,
-            style,
-            x,
-            y,
+            WS_POPUP,
+            rect.left,
+            rect.top,
             (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1),
             owner.unwrap_or_default(),
@@ -878,13 +925,11 @@ fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
     }
     .context("CreateWindowExW for InlineOverlay failed")?;
 
-    if !child {
-        if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            return Err(err).context("SetLayeredWindowAttributes failed");
+    if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
+        return Err(err).context("SetLayeredWindowAttributes failed");
     }
 
     Ok(hwnd)

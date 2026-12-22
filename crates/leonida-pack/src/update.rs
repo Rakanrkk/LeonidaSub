@@ -275,11 +275,16 @@ fn extract_entry(zip: &[u8], entry: &ZipCdEntry, file: File) -> Result<()> {
     }
     let name_len = u16::from_le_bytes([header[26], header[27]]) as usize;
     let extra_len = u16::from_le_bytes([header[28], header[29]]) as usize;
-    let name_start = lfh + 30;
-    if zip.get(name_start..name_start + name_len) != Some(entry.name.as_bytes()) {
+    let name_start = lfh.checked_add(30).context("ZIP header offset overflow")?;
+    let name_end = name_start
+        .checked_add(name_len)
+        .context("ZIP filename offset overflow")?;
+    if zip.get(name_start..name_end) != Some(entry.name.as_bytes()) {
         bail!("ZIP filename mismatch");
     }
-    let start = name_start + name_len + extra_len;
+    let start = name_end
+        .checked_add(extra_len)
+        .context("ZIP data offset overflow")?;
     let end = start
         .checked_add(usize::try_from(entry.comp_size)?)
         .context("ZIP size overflow")?;

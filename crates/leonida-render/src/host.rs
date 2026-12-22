@@ -2,30 +2,43 @@
 
 use crate::dcomp::DCompRenderer;
 use crate::hdr::DisplayColorInfo;
-use crate::inline::{compute_hud_content_hash, resolve_target_rect};
+use crate::inline::{
+    cleanup_orphaned_dcomp_windows, compute_hud_content_hash, inset_overlay_rect,
+    resolve_target_rect,
+};
 use anyhow::{Context, Result};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::snapshot::HudSnapshot;
 use parking_lot::RwLock;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, FreeLibrary, COLORREF, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    FreeLibraryAndExitThread, GetModuleHandleExW, GetModuleHandleW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+};
+use windows::Win32::System::Threading::{
+    CreateThread, WaitForSingleObject, INFINITE, THREAD_CREATION_FLAGS,
+};
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, LWA_ALPHA, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
+    WM_DESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -46,6 +59,21 @@ pub struct OverlayInitReport {
     pub ui_font_family: String,
 }
 
+struct ThreadHandle(HANDLE);
+
+unsafe impl Send for ThreadHandle {}
+
+struct OverlayThreadArgs {
+    snapshot: Arc<RwLock<HudSnapshot>>,
+    config: Arc<RwLock<LeonidaConfig>>,
+    stop_flag: Arc<AtomicBool>,
+    overlay_hwnd_slot: Arc<AtomicUsize>,
+    alive: Arc<AtomicBool>,
+    options: OverlayHostOptions,
+    init_tx: mpsc::Sender<Result<OverlayInitReport>>,
+    module_raw: usize,
+}
+
 /// Manages the background Win32 DirectComposition overlay thread.
 pub struct OverlayHost {
     snapshot: Arc<RwLock<HudSnapshot>>,
@@ -54,7 +82,7 @@ pub struct OverlayHost {
     overlay_hwnd: Arc<AtomicUsize>,
     alive: Arc<AtomicBool>,
     init_report: OverlayInitReport,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<ThreadHandle>,
 }
 
 impl OverlayHost {
@@ -68,30 +96,58 @@ impl OverlayHost {
         let alive = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<Result<OverlayInitReport>>();
 
-        let snap_clone = Arc::clone(&snapshot);
-        let cfg_clone = Arc::clone(&config);
-        let stop_clone = Arc::clone(&stop_flag);
-        let hwnd_clone = Arc::clone(&overlay_hwnd);
-        let alive_clone = Arc::clone(&alive);
+        let module_raw = retain_self_module().map_or(0usize, |m| m.0 as usize);
+        let args = Box::into_raw(Box::new(OverlayThreadArgs {
+            snapshot: Arc::clone(&snapshot),
+            config: Arc::clone(&config),
+            stop_flag: Arc::clone(&stop_flag),
+            overlay_hwnd_slot: Arc::clone(&overlay_hwnd),
+            alive: Arc::clone(&alive),
+            options,
+            init_tx: tx,
+            module_raw,
+        }));
 
-        let thread = thread::Builder::new()
-            .name("leonida-dcomp-overlay".to_string())
-            .spawn(move || {
-                run_overlay_thread(
-                    snap_clone,
-                    cfg_clone,
-                    stop_clone,
-                    hwnd_clone,
-                    alive_clone,
-                    options,
-                    tx,
-                );
-            })
-            .context("Failed to spawn DirectComposition overlay thread")?;
+        let handle = match unsafe {
+            CreateThread(
+                None,
+                0,
+                Some(overlay_thread_proc),
+                Some(args.cast::<c_void>()),
+                THREAD_CREATION_FLAGS(0),
+                None,
+            )
+        } {
+            Ok(h) => ThreadHandle(h),
+            Err(err) => {
+                unsafe {
+                    drop(Box::from_raw(args));
+                    if module_raw != 0 {
+                        let _ = FreeLibrary(HMODULE(module_raw as *mut _));
+                    }
+                }
+                return Err(err).context("Failed to spawn DirectComposition overlay thread");
+            }
+        };
 
-        let init_report = rx
-            .recv_timeout(Duration::from_secs(5))
-            .context("Timed out waiting for DirectComposition overlay initialization")??;
+        let init_report = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(report)) => report,
+            Ok(Err(err)) => {
+                unsafe {
+                    let _ = WaitForSingleObject(handle.0, 2000);
+                    let _ = CloseHandle(handle.0);
+                }
+                return Err(err);
+            }
+            Err(err) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                unsafe {
+                    let _ = CloseHandle(handle.0);
+                }
+                return Err(err)
+                    .context("Timed out waiting for DirectComposition overlay initialization");
+            }
+        };
 
         Ok(Self {
             snapshot,
@@ -100,7 +156,7 @@ impl OverlayHost {
             overlay_hwnd,
             alive,
             init_report,
-            thread: Some(thread),
+            thread: Some(handle),
         })
     }
 
@@ -139,13 +195,20 @@ impl OverlayHost {
     /// to avoid Windows OS Loader Lock deadlock.
     pub fn detach_for_dll_unload(&mut self) {
         self.signal_stop_nonblocking();
-        let _ = self.thread.take();
+        if let Some(handle) = self.thread.take() {
+            unsafe {
+                let _ = CloseHandle(handle.0);
+            }
+        }
     }
 
     pub fn stop(&mut self) {
         self.signal_stop_nonblocking();
         if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+            unsafe {
+                let _ = WaitForSingleObject(handle.0, INFINITE);
+                let _ = CloseHandle(handle.0);
+            }
         }
     }
 }
@@ -156,7 +219,41 @@ impl Drop for OverlayHost {
     }
 }
 
-fn run_overlay_thread(
+fn retain_self_module() -> Option<HMODULE> {
+    let mut handle = HMODULE::default();
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            PCWSTR(overlay_thread_proc as *const () as *const u16),
+            &mut handle,
+        )
+        .ok()
+        .map(|()| handle)
+    }
+}
+
+unsafe extern "system" fn overlay_thread_proc(param: *mut c_void) -> u32 {
+    let module_raw = {
+        let args = Box::from_raw(param.cast::<OverlayThreadArgs>());
+        let module_raw = args.module_raw;
+        run_overlay_thread_inner(
+            args.snapshot,
+            args.config,
+            args.stop_flag,
+            args.overlay_hwnd_slot,
+            args.alive,
+            args.options,
+            args.init_tx,
+        );
+        module_raw
+    };
+    if module_raw != 0 {
+        FreeLibraryAndExitThread(HMODULE(module_raw as *mut _), 0);
+    }
+    0
+}
+
+fn run_overlay_thread_inner(
     snapshot: Arc<RwLock<HudSnapshot>>,
     config: Arc<RwLock<LeonidaConfig>>,
     stop_flag: Arc<AtomicBool>,
@@ -181,8 +278,11 @@ fn run_overlay_thread(
     }
 
     let result = (|| -> Result<(HWND, DCompRenderer, RECT)> {
-        let rect = resolve_target_rect(options.target_hwnd).context("No drawable client area")?;
-        let hwnd = create_overlay_window(rect)?;
+        let rect = resolve_target_rect(options.target_hwnd)
+            .map(inset_overlay_rect)
+            .context("No drawable client area")?;
+        let hwnd = create_overlay_window(rect, options.target_hwnd)?;
+        cleanup_orphaned_dcomp_windows(hwnd);
         let initial_cfg = config.read().clone();
         let renderer = DCompRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr)
             .inspect_err(|_| unsafe {
@@ -216,18 +316,20 @@ fn run_overlay_thread(
     };
 
     let start_time = Instant::now();
-    let mut last_frame = start_time;
+    let mut last_hud_frame = start_time;
+    let mut last_overhead_frame = start_time;
+    let mut display_hz = renderer.display_refresh_hz(last_rect);
     let mut current = Some(renderer);
     let mut next_retry = start_time;
     let mut last_display_check = start_time;
     let mut is_shown = false;
     let mut target_eligible = options.target_hwnd == 0;
-    let mut last_rendered_rev: u64 = u64::MAX;
     let mut last_hud_content = None;
+    let mut last_rendered_visible = false;
+    let mut last_had_hud_content = false;
     let mut last_rect_check = start_time - Duration::from_secs(1);
 
     while !stop_flag.load(Ordering::Relaxed) {
-        // Pump Win32 messages without blocking
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -256,34 +358,40 @@ fn run_overlay_thread(
                         && (!cfg.general.hide_when_unfocused || GetForegroundWindow() == target)
                 };
             let rect = visible
-                .then(|| resolve_target_rect(options.target_hwnd))
+                .then(|| resolve_target_rect(options.target_hwnd).map(inset_overlay_rect))
                 .flatten();
             target_eligible = rect.is_some();
             if let Some(rect) = rect {
                 let moved = rect != last_rect;
                 if moved || last_display_check.elapsed() >= Duration::from_secs(3) {
-                    let width = rect.right - rect.left;
-                    let height = rect.bottom - rect.top;
+                    let width = (rect.right - rect.left).max(1);
+                    let height = (rect.bottom - rect.top).max(1);
                     if moved {
                         unsafe {
                             let _ = SetWindowPos(
                                 hwnd,
-                                HWND_TOPMOST,
+                                HWND::default(),
                                 rect.left,
                                 rect.top,
                                 width,
                                 height,
-                                SWP_NOACTIVATE,
+                                SWP_NOACTIVATE
+                                    | SWP_NOZORDER
+                                    | SWP_NOOWNERZORDER
+                                    | SWP_NOSENDCHANGING
+                                    | SWP_ASYNCWINDOWPOS,
                             );
                         }
                         last_rect = rect;
-                        last_rendered_rev = u64::MAX;
+                        last_hud_content = None;
                     }
-                    if current.as_mut().is_some_and(|r| {
-                        !r.refresh_display_info(rect, &cfg)
+                    if let Some(r) = current.as_mut() {
+                        display_hz = r.display_refresh_hz(rect);
+                        if !r.refresh_display_info(rect, &cfg)
                             || (moved && r.resize(width as u32, height as u32).is_err())
-                    }) {
-                        current = None;
+                        {
+                            current = None;
+                        }
                     }
                     last_display_check = now;
                 }
@@ -292,12 +400,16 @@ fn run_overlay_thread(
         if current.is_none() {
             if is_shown {
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
                 }
                 is_shown = false;
             }
             if target_eligible && now >= next_retry {
                 current = DCompRenderer::new(hwnd, last_rect, &cfg, options.force_sdr).ok();
+                if let Some(ref r) = current {
+                    display_hz = r.display_refresh_hz(last_rect);
+                }
+                last_hud_content = None;
                 next_retry = now + Duration::from_secs(3);
             }
         }
@@ -305,23 +417,25 @@ fn run_overlay_thread(
             thread::sleep(Duration::from_millis(25));
             continue;
         };
-        let dt_sec = (now - last_frame).as_secs_f32().clamp(0.001, 0.1);
-        let elapsed_sec = (now - start_time).as_secs_f32();
 
         let snap = snapshot.read().clone();
         let hud_content = compute_hud_content_hash(&snap, &cfg);
+        let has_hud_content = hud_content.is_some();
+        let has_lyrics = renderer.has_active_lyrics(&snap, &cfg);
         let has_overhead = renderer.has_active_overhead(&snap, &cfg);
         let hud_animating = renderer.has_active_hud_animations(&snap, &cfg);
-        let want_window_visible = target_eligible
-            && snap.visible
-            && cfg.render.opacity > 0.01
-            && (hud_content.is_some()
-                || renderer.has_active_lyrics(&snap, &cfg)
-                || has_overhead
-                || hud_animating);
+        let want_window_visible = should_show_overlay(
+            target_eligible,
+            &snap,
+            &cfg,
+            has_hud_content,
+            has_lyrics,
+            has_overhead,
+            hud_animating,
+        );
         if want_window_visible != is_shown {
             unsafe {
-                let _ = ShowWindow(
+                let _ = ShowWindowAsync(
                     hwnd,
                     if want_window_visible {
                         SW_SHOWNOACTIVATE
@@ -331,46 +445,71 @@ fn run_overlay_thread(
                 );
             }
             is_shown = want_window_visible;
-            last_rendered_rev = u64::MAX;
+            last_hud_content = None;
         }
 
         if is_shown {
-            let needs_draw = snap.revision != last_rendered_rev
-                || hud_content != last_hud_content
-                || hud_animating;
+            let hud_dirty = hud_content != last_hud_content
+                || snap.visible != last_rendered_visible
+                || has_hud_content != last_had_hud_content;
+            let hud_anim_due = hud_animating && (now - last_hud_frame) >= Duration::from_millis(66);
+            let plan = frame_update_plan(hud_dirty || hud_anim_due, has_lyrics, has_overhead);
 
-            if let Some(update) = frame_update(needs_draw, has_overhead) {
-                last_frame = now;
-                let result = match update {
-                    FrameUpdate::Full => renderer.render_frame(&snap, &cfg, dt_sec, elapsed_sec),
-                    FrameUpdate::Overhead => renderer.update_overhead_only(&snap, &cfg, dt_sec),
-                };
-                match result {
-                    Ok(_) if update == FrameUpdate::Overhead => {}
-                    Ok(true) => {
-                        last_rendered_rev = snap.revision;
-                        last_hud_content = hud_content;
+            if plan.any() {
+                let frame_start = Instant::now();
+                let mut lost = false;
+
+                if plan.overhead {
+                    let dt_overhead = (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
+                    last_overhead_frame = now;
+                    if let Err(err) = renderer.update_overhead_only(&snap, &cfg, dt_overhead) {
+                        if DCompRenderer::device_lost(&err) {
+                            lost = true;
+                        }
                     }
-                    Err(err) if DCompRenderer::device_lost(&err) => current = None,
-                    _ => last_rendered_rev = u64::MAX,
                 }
-                // Cap active overlay animations at 30 Hz default (or user max_fps) to leave 4x MFG pacer untouched
-                let cap_fps = if cfg.render.max_fps > 0 {
-                    cfg.render.max_fps.min(120)
+
+                if !lost && plan.lyrics {
+                    if let Err(err) = renderer.update_lyrics_only(&snap, &cfg) {
+                        if DCompRenderer::device_lost(&err) {
+                            lost = true;
+                        }
+                    }
+                }
+
+                if !lost && plan.hud {
+                    let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                    let elapsed_sec = (now - start_time).as_secs_f32();
+                    match renderer.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
+                        Ok(true) => {
+                            last_hud_frame = now;
+                            last_hud_content = hud_content;
+                            last_rendered_visible = snap.visible;
+                            last_had_hud_content = has_hud_content;
+                        }
+                        Err(err) if DCompRenderer::device_lost(&err) => lost = true,
+                        _ => last_hud_content = None,
+                    }
+                }
+
+                if lost {
+                    current = None;
                 } else {
-                    30
-                };
-                let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
-                let spent = last_frame.elapsed();
-                if spent < target_dt {
-                    thread::sleep(target_dt - spent);
+                    let cap_fps = if cfg.render.max_fps > 0 {
+                        cfg.render.max_fps.clamp(30, 240)
+                    } else {
+                        display_hz.clamp(60, 240)
+                    };
+                    let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
+                    let spent = frame_start.elapsed();
+                    if spent < target_dt {
+                        thread::sleep(target_dt - spent);
+                    }
                 }
             } else {
-                // Static visible caption: 0 GPU work, 0 Present, 0 DCompositionCommit!
                 thread::sleep(Duration::from_millis(16));
             }
         } else {
-            // Window hidden: zero overlay cost, 100% native Independent Flip!
             thread::sleep(Duration::from_millis(25));
         }
     }
@@ -383,7 +522,7 @@ fn run_overlay_thread(
     }
 }
 
-fn create_overlay_window(rect: RECT) -> Result<HWND> {
+fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<HWND> {
     let hinstance = unsafe { GetModuleHandleW(None) }?;
     let class_name = w!("LeonidaSubDCompOverlay");
 
@@ -395,17 +534,19 @@ fn create_overlay_window(rect: RECT) -> Result<HWND> {
         lpszClassName: class_name,
         ..Default::default()
     };
-    // Ignore ERROR_CLASS_ALREADY_EXISTS if registered earlier in the same process
     unsafe {
         RegisterClassExW(&wc);
     }
 
-    let ex_style = WS_EX_NOREDIRECTIONBITMAP
+    let mut ex_style = WS_EX_NOREDIRECTIONBITMAP
         | WS_EX_LAYERED
         | WS_EX_TRANSPARENT
-        | WS_EX_TOPMOST
         | WS_EX_NOACTIVATE
         | WS_EX_TOOLWINDOW;
+    if target_hwnd == 0 {
+        ex_style |= WS_EX_TOPMOST;
+    }
+    let owner = HWND(target_hwnd as *mut _);
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -417,7 +558,7 @@ fn create_overlay_window(rect: RECT) -> Result<HWND> {
             rect.top,
             (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1),
-            None,
+            owner,
             None,
             hinstance,
             None,
@@ -447,28 +588,48 @@ unsafe extern "system" fn overlay_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FrameUpdate {
-    Full,
-    Overhead,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameUpdatePlan {
+    hud: bool,
+    lyrics: bool,
+    overhead: bool,
 }
 
-fn frame_update(hud_changed: bool, has_overhead: bool) -> Option<FrameUpdate> {
-    // Full frames already step overhead. Otherwise keep tracking speakers even
-    // after fade-in: neither their positions nor their lines affect the HUD hash.
-    if hud_changed {
-        Some(FrameUpdate::Full)
-    } else if has_overhead {
-        Some(FrameUpdate::Overhead)
-    } else {
-        None
+impl FrameUpdatePlan {
+    fn any(self) -> bool {
+        self.hud || self.lyrics || self.overhead
     }
+}
+
+fn frame_update_plan(hud_due: bool, has_lyrics: bool, has_overhead: bool) -> FrameUpdatePlan {
+    FrameUpdatePlan {
+        hud: hud_due,
+        lyrics: has_lyrics,
+        overhead: has_overhead,
+    }
+}
+
+fn should_show_overlay(
+    target_eligible: bool,
+    snap: &HudSnapshot,
+    cfg: &LeonidaConfig,
+    has_hud_content: bool,
+    has_lyrics: bool,
+    has_overhead: bool,
+    hud_animating: bool,
+) -> bool {
+    target_eligible
+        && (snap.settings.is_some()
+            || (snap.visible
+                && cfg.render.opacity > 0.01
+                && (has_hud_content || has_lyrics || has_overhead || hud_animating)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::overhead::OverheadAnimator;
+    use leonida_core::panel::Settings;
     use leonida_core::snapshot::OverheadCaption;
 
     #[test]
@@ -492,7 +653,14 @@ mod tests {
             source: "First".into(),
             translated: "One".into(),
         });
-        assert_eq!(frame_update(true, true), Some(FrameUpdate::Full));
+        assert_eq!(
+            frame_update_plan(true, false, true),
+            FrameUpdatePlan {
+                hud: true,
+                lyrics: false,
+                overhead: true
+            }
+        );
         anim.step(&snap.overhead_captions, &cfg.npc, 0.06);
         assert!(!anim.is_animating());
 
@@ -501,7 +669,14 @@ mod tests {
         let tick = |snap: &HudSnapshot, anim: &mut OverheadAnimator| {
             let changed = compute_hud_content_hash(snap, &cfg) != initial;
             let active = !snap.overhead_captions.is_empty() || anim.has_any();
-            assert_eq!(frame_update(changed, active), Some(FrameUpdate::Overhead));
+            assert_eq!(
+                frame_update_plan(changed, false, active),
+                FrameUpdatePlan {
+                    hud: false,
+                    lyrics: false,
+                    overhead: true
+                }
+            );
             anim.step(&snap.overhead_captions, &cfg.npc, 0.06);
         };
         tick(&snap, &mut anim);
@@ -514,6 +689,60 @@ mod tests {
         assert!(anim.is_animating());
         tick(&snap, &mut anim);
         assert!(!anim.has_any());
-        assert_eq!(frame_update(false, anim.has_any()), None);
+        assert!(!frame_update_plan(false, false, anim.has_any()).any());
+    }
+
+    #[test]
+    fn static_hud_routes_scrolling_lyrics_independently() {
+        let plan = frame_update_plan(false, true, false);
+        assert_eq!(
+            plan,
+            FrameUpdatePlan {
+                hud: false,
+                lyrics: true,
+                overhead: false
+            }
+        );
+        assert!(plan.any());
+    }
+
+    #[test]
+    fn settings_panel_forces_overlay_visible_at_zero_opacity() {
+        let mut cfg = LeonidaConfig::default();
+        cfg.render.opacity = 0.0;
+        let mut snap = HudSnapshot {
+            visible: false,
+            ..Default::default()
+        };
+        assert!(!should_show_overlay(
+            true, &snap, &cfg, false, false, false, false
+        ));
+        let panel = Settings::default();
+        snap.settings = Some(panel.view(&cfg, "en", &Default::default()));
+        assert!(should_show_overlay(
+            true, &snap, &cfg, true, false, false, false
+        ));
+        assert!(!should_show_overlay(
+            false, &snap, &cfg, true, false, false, false
+        ));
+    }
+
+    #[test]
+    fn overlay_host_starts_and_stops_cleanly_via_win32_thread() {
+        let snap = Arc::new(RwLock::new(HudSnapshot::default()));
+        let cfg = Arc::new(RwLock::new(LeonidaConfig::default()));
+        if let Ok(mut host) = OverlayHost::start(
+            snap,
+            cfg,
+            OverlayHostOptions {
+                target_hwnd: 0,
+                force_sdr: true,
+            },
+        ) {
+            assert!(host.is_alive());
+            assert_ne!(host.raw_hwnd(), 0);
+            host.stop();
+            assert!(!host.is_alive());
+        }
     }
 }

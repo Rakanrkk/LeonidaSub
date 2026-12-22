@@ -21,7 +21,9 @@ const READABLE_PROTECT_MASK: u32 = PAGE_READONLY.0
 const MRU_REGION_SLOTS: usize = 16;
 const REGION_CACHE_SLOTS: usize = 256;
 const REGION_CACHE_MASK: usize = REGION_CACHE_SLOTS - 1;
-const REGION_CACHE_TTL: Duration = Duration::from_secs(4);
+const REGION_CACHE_TTL: Duration = Duration::from_millis(250);
+const MIN_USER_ADDR: usize = 0x1_0000;
+const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
 
 struct ReadableRegionCache {
     /// Small MRU array of full VirtualQuery regions (`[base, limit)`).
@@ -107,15 +109,18 @@ pub fn take_virtual_query_count() -> u64 {
 }
 
 /// Check whether `[addr, addr + len)` is committed and readable according to `VirtualQuery`,
-/// accelerated by an O(1) 256-slot thread-local region cache (2s TTL) so hot loops never hammer
+/// accelerated by an O(1) 256-slot thread-local region cache (250ms TTL) so hot loops never hammer
 /// Windows's per-process VAD lock on 100+ GB virtual-memory processes.
 pub fn is_readable(addr: usize, len: usize) -> bool {
-    if addr == 0 || len == 0 {
+    if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&addr) || len == 0 {
         return false;
     }
     let Some(end) = addr.checked_add(len) else {
         return false;
     };
+    if end > MAX_USER_ADDR {
+        return false;
+    }
 
     let cached = REGION_CACHE.with(|c| c.borrow_mut().contains(addr, end));
     if cached {
@@ -328,6 +333,9 @@ mod tests {
     #[test]
     fn null_and_invalid_memory_never_crash() {
         assert!(!is_readable(0, 4));
+        assert!(!is_readable(0x1000, 4));
+        assert!(!is_readable(0xFFFF_8000_0000_0000, 8));
+        assert!(!is_readable(MAX_USER_ADDR - 4, 8));
         assert!(read_copy::<u64>(0).is_none());
         assert!(read_ptr(0).is_none());
         assert!(read_cstr(0, 32).is_none());

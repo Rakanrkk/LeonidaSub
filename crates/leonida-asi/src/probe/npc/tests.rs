@@ -72,6 +72,26 @@ fn nearby_ped_result_reads_game_array_and_excludes_player() {
     );
 
     assert!(decode_nearby_peds(1, player).is_empty());
+    assert!(decode_nearby_peds(0xFFFF_8000_0000_0000, player).is_empty());
+    assert!(decode_nearby_peds((array.as_ptr() as usize) + 1, player).is_empty());
+
+    array[0x10..0x18].copy_from_slice(&(u64::MAX).to_le_bytes());
+    assert!(decode_nearby_peds(array.as_ptr() as usize, player).is_empty());
+}
+
+#[test]
+fn viewport_clipping_and_entity_id_folding() {
+    assert!(in_viewport(0.5, 0.5));
+    assert!(in_viewport(-0.05, 1.05));
+    assert!(!in_viewport(-0.06, 0.5));
+    assert!(!in_viewport(0.5, 1.06));
+    assert!(!in_viewport(f32::NAN, 0.5));
+
+    assert_ne!(fold_entity_id(0x0000_0001_0000_0001), 0);
+    assert_ne!(
+        fold_entity_id(0x0000_0100_1234_5678),
+        fold_entity_id(0x0000_0200_1234_5678)
+    );
 }
 
 fn speaker() -> Speaker {

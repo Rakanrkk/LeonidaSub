@@ -55,6 +55,9 @@ impl Variant {
     }
 }
 
+const DURATION_MATCH_TOLERANCE_MS: u32 = 150;
+const SOURCE_CACHE_CAP: usize = 256;
+
 #[derive(Default)]
 pub struct PoliceIndex {
     pub loaded: bool,
@@ -71,6 +74,7 @@ pub struct PoliceIndex {
     alternate_sources: FxHashMap<u32, Vec<Variant>>,
     sub_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
+    source_cache: Mutex<FxHashMap<String, Option<PoliceTrack>>>,
 }
 
 impl std::fmt::Debug for PoliceIndex {
@@ -342,15 +346,16 @@ impl PoliceIndex {
             return self.load_source(single.id.to_string());
         }
         let expected = duration_ms.filter(|&ms| ms > 0)?;
-        let mut matches = variants.iter().filter(|v| v.duration_ms == expected);
-        let unique = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
+        let unique = select_variant_by_duration(variants, expected)?;
         self.load_source(unique.id.to_string())
     }
 
     fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
+        if let Ok(cache) = self.source_cache.lock() {
+            if let Some(cached) = cache.get(&audio_id) {
+                return cached.clone();
+            }
+        }
         let mut cues = Vec::new();
         let mut max_end: f32 = 0.0;
 
@@ -399,18 +404,55 @@ impl PoliceIndex {
             }
         }
 
-        if cues.is_empty() && ui_annotation.is_none() {
-            return None;
+        let result = if cues.is_empty() && ui_annotation.is_none() {
+            None
+        } else {
+            Some(PoliceTrack {
+                n: 0,
+                title: audio_id.clone(),
+                id: audio_id.clone(),
+                duration_sec: max_end,
+                cues,
+                ui_annotation,
+            })
+        };
+        if let Ok(mut cache) = self.source_cache.lock() {
+            if cache.len() >= SOURCE_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(audio_id, result.clone());
         }
-        Some(PoliceTrack {
-            n: 0,
-            title: audio_id.clone(),
-            id: audio_id,
-            duration_sec: max_end,
-            cues,
-            ui_annotation,
-        })
+        result
     }
+}
+
+fn select_variant_by_duration(variants: &[Variant], expected: u32) -> Option<&Variant> {
+    let mut best: Option<(u32, &Variant)> = None;
+    let mut tied = false;
+    for variant in variants {
+        if variant.duration_ms == 0 {
+            continue;
+        }
+        let diff = variant.duration_ms.abs_diff(expected);
+        if diff > DURATION_MATCH_TOLERANCE_MS {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((diff, variant));
+                tied = false;
+            }
+            Some((best_diff, _)) if diff < best_diff => {
+                best = Some((diff, variant));
+                tied = false;
+            }
+            Some((best_diff, _)) if diff == best_diff => {
+                tied = true;
+            }
+            _ => {}
+        }
+    }
+    (!tied).then(|| best.map(|(_, v)| v)).flatten()
 }
 
 fn index_variant_durations(
@@ -513,4 +555,56 @@ fn variant_stream(aid: &str) -> Option<u32> {
     let (base, suffix) = aid.rsplit_once("_s")?;
     suffix.parse::<u32>().ok()?;
     parse_audio_bank_wave(base).map(|(_, wave)| wave)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variant_duration_matching_allows_tolerance_and_rejects_ties() {
+        let variants = vec![
+            Variant {
+                id: "audio_a_00000001".into(),
+                duration_ms: 1500,
+            },
+            Variant {
+                id: "audio_b_00000001".into(),
+                duration_ms: 1800,
+            },
+        ];
+        assert_eq!(
+            select_variant_by_duration(&variants, 1580).map(|v| v.id.as_ref()),
+            Some("audio_a_00000001")
+        );
+        assert!(select_variant_by_duration(&variants, 1650).is_none());
+        assert!(select_variant_by_duration(&variants, 2100).is_none());
+    }
+
+    #[test]
+    fn load_source_returns_cached_track_without_db_connection() {
+        let index = PoliceIndex::default();
+        let track = PoliceTrack {
+            n: 0,
+            id: "audio_1_00000002".into(),
+            title: "audio_1_00000002".into(),
+            duration_sec: 1.5,
+            cues: vec![SubtitleCue {
+                start_sec: 0.0,
+                end_sec: 1.5,
+                source: "Copy that.".into(),
+                translated: "收到。".into(),
+                speaker: None,
+            }],
+            ui_annotation: None,
+        };
+        index
+            .source_cache
+            .lock()
+            .unwrap()
+            .insert(track.id.clone(), Some(track.clone()));
+        let loaded = index.load_source(track.id.clone()).expect("cached hit");
+        assert_eq!(loaded.id, track.id);
+        assert_eq!(loaded.cues.len(), 1);
+    }
 }

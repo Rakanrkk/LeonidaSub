@@ -15,6 +15,10 @@ use std::time::Duration;
 mod tests;
 
 const DEFAULT_HEAD_Z_FALLBACK: f32 = 0.72;
+const MAX_NEARBY_PEDS: usize = 256;
+const MAX_NEARBY_ARRAY_HEADER_COUNT: usize = 4096;
+const MIN_USER_ADDR: usize = 0x1_0000;
+const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -304,20 +308,41 @@ impl LiveProbeEngine {
 }
 
 fn decode_nearby_peds(array: usize, player: Ped) -> Vec<Ped> {
+    if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&array) || (array & 7) != 0 {
+        return Vec::new();
+    }
     let count = read_copy::<u64>(array.saturating_add(0x10))
         .and_then(|count| usize::try_from(count).ok())
         .unwrap_or(0);
+    if count == 0 || count > MAX_NEARBY_ARRAY_HEADER_COUNT {
+        return Vec::new();
+    }
+    let count = count.min(MAX_NEARBY_PEDS);
     let array = array.saturating_add(0x28);
     let Some(bytes) = count.checked_mul(size_of::<Ped>()) else {
         return Vec::new();
     };
-    if count == 0 || !is_readable(array, bytes) {
+    if !is_readable(array, bytes) {
         return Vec::new();
     }
     (0..count)
         .filter_map(|i| read_copy::<Ped>(array + i * size_of::<Ped>()))
         .filter(|&ped| ped != player && ped.is_valid())
         .collect()
+}
+
+fn in_viewport(sx: f32, sy: f32) -> bool {
+    sx.is_finite() && sy.is_finite() && (-0.05..=1.05).contains(&sx) && (-0.05..=1.05).contains(&sy)
+}
+
+fn fold_entity_id(cped: usize) -> u32 {
+    let v = cped as u64;
+    let folded = (v as u32) ^ ((v >> 32) as u32);
+    if folded == 0 {
+        1
+    } else {
+        folded
+    }
 }
 
 impl LiveProbeEngine {
@@ -355,7 +380,7 @@ impl LiveProbeEngine {
             return None;
         }
         let (sx, sy) = natives::get_screen_coord_from_world_coord(head.x, head.y, head.z)?;
-        if !sx.is_finite() || !sy.is_finite() {
+        if !in_viewport(sx, sy) {
             return None;
         }
         let fade_start = cfg.fade_start_distance_m.clamp(0.0, cfg.max_distance_m);
@@ -368,7 +393,7 @@ impl LiveProbeEngine {
             return None;
         }
         Some(OverheadCaption {
-            entity_id: cped as u32,
+            entity_id: fold_entity_id(cped),
             screen_x: sx,
             screen_y: sy,
             distance_m: dist,
@@ -452,6 +477,11 @@ impl LiveProbeEngine {
             if !slow_due {
                 if speaker.playback.as_ref().is_none_or(|p| p.track.is_none()) {
                     return true;
+                }
+                if let Some(ped) = speaker.source.ped {
+                    if self.resolve_ped(ped) != Some(cped) {
+                        return false;
+                    }
                 }
                 if read_copy::<u32>(cped + 0x9c) != Some(speaker.source.audio_id)
                     || self.speech_source(cped, speaker.source.ped) != Some(speaker.source)

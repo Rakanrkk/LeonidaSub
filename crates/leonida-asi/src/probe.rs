@@ -177,11 +177,17 @@ impl LiveProbeEngine {
     }
 
     pub fn reset_for_database(&mut self) {
+        let head_bone_probed = self.head_bone_probed;
+        let head_bone_idx = self.head_bone_idx;
+        let perf_initial_windows = self.perf_initial_windows;
         let logger = ProbeLogger {
             start: self.logger.start,
             file: self.logger.file.take(),
         };
         *self = Self::with_logger(std::mem::take(&mut self.anchors), logger);
+        self.head_bone_probed = head_bone_probed;
+        self.head_bone_idx = head_bone_idx;
+        self.perf_initial_windows = perf_initial_windows;
     }
 
     fn with_logger(anchors: ResolvedAnchors, logger: ProbeLogger) -> Self {
@@ -525,15 +531,18 @@ impl LiveProbeEngine {
                         // Resolve station index from mgr+0x40 array (lock-free linear scan, <= 256 ptrs)
                         let station_count =
                             read_copy::<u32>(mgr + 0x840).unwrap_or(0).min(256) as usize;
-                        if station_count > 0 && is_readable(mgr + 0x40, station_count * 8) {
-                            let arr = unsafe {
-                                core::slice::from_raw_parts(
-                                    (mgr + 0x40) as *const usize,
-                                    station_count,
-                                )
-                            };
-                            if let Some(pos) = arr.iter().position(|&p| p == station_ptr) {
-                                st_idx = pos as i32;
+                        if station_count > 0 {
+                            let mut raw = [0u8; 256 * std::mem::size_of::<usize>()];
+                            let bytes = station_count * std::mem::size_of::<usize>();
+                            if read_bytes(mgr + 0x40, &mut raw[..bytes]) {
+                                if let Some(pos) = raw[..bytes]
+                                    .as_chunks::<{ std::mem::size_of::<usize>() }>()
+                                    .0
+                                    .iter()
+                                    .position(|chunk| usize::from_le_bytes(*chunk) == station_ptr)
+                                {
+                                    st_idx = pos as i32;
+                                }
                             }
                         }
 

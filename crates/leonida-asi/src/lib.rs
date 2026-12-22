@@ -25,11 +25,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
 use windows::Win32::System::Threading::{
     CreateSemaphoreW, GetCurrentProcessId, ReleaseSemaphore, WaitForSingleObject,
 };
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
@@ -270,6 +271,13 @@ impl Session {
         if HIDE_ON_INTERRUPT.swap(false, Ordering::AcqRel) {
             self.hidden_until = Some(Instant::now() + Duration::from_millis(300));
         }
+        if self
+            .input_hwnd
+            .is_some_and(|hwnd| !unsafe { IsWindow(HWND(hwnd as *mut _)).as_bool() })
+        {
+            self.input_hwnd = None;
+            input::detach();
+        }
         if self.input_hwnd.is_none() {
             if let Some(hwnd) = find_game_window() {
                 input::attach(hwnd, &self.cfg.hotkeys);
@@ -353,7 +361,6 @@ impl Session {
             }
         }
         self.current_snap.visible = visible;
-        *self.overlay_config.write() = self.cfg.clone();
         if visible || force_dump {
             engine.tick(
                 self.loader.active.as_ref(),

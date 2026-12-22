@@ -184,7 +184,7 @@ impl Canvas<'_> {
             } else {
                 32. + i as f32 * 175.
             };
-            let w = if key.len() > 8 { 126. } else { 62. };
+            let w = if key.chars().count() > 8 { 126. } else { 62. };
             self.fill([x, y - 16., w, 32.], 5., RULE, 0.87)?;
             self.line(key, [x + 4., y, w - 8.], 16., Center, WHITE)?;
             self.line(label, [x + w + 10., y, 80.], 17., Left, MUTED)?;

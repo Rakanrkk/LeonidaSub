@@ -182,9 +182,44 @@ pub fn cmd_update(mods_dir: &Path, check_only: bool) -> Result<()> {
     println!("SHA-256 verified:  {actual_sha}");
 
     install_archive(mods_dir, &zip_bytes, tag)?;
+    let _ = index_radio_best_effort(mods_dir);
     println!("\nUpdated to {tag} successfully!");
     println!("Start the game to load the updated plugin. Your settings and library were kept.");
     Ok(())
+}
+
+fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
+    for root in mods_dir.ancestors().take(3) {
+        let candidate = root.join("audio.rpf");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
+            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
+            let candidate = root.join(path).join("audio.rpf");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn index_radio_best_effort(mods_dir: &Path) -> bool {
+    let db_dir = [mods_dir.join("db"), mods_dir.join("LeonidaSub").join("db")]
+        .into_iter()
+        .find(|db| {
+            let radio_dir = db.join("radio");
+            radio_dir.join("tracks.sqlite").is_file()
+                && !radio_dir.join("recordings.v1.json").is_file()
+        });
+    let Some(db_dir) = db_dir else {
+        return false;
+    };
+    let Some(archive) = find_audio_rpf_for_mods(mods_dir) else {
+        return false;
+    };
+    crate::index_radio::run(&archive, &db_dir).is_ok()
 }
 
 fn transaction_id() -> Result<String> {
@@ -598,5 +633,54 @@ mod tests {
             extract_tag_from_release_url("https://github.com/Rakanrkk/LeonidaSub/releases"),
             None
         );
+    }
+
+    #[test]
+    fn find_audio_rpf_for_mods_checks_ancestors_and_game_dir_txt() {
+        let id = transaction_id().unwrap();
+        let root = std::env::temp_dir().join(format!("leonida_rpf_probe_{id}"));
+        let mods = root.join("Larp").join("mods");
+        let game = root.join("Game");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&game).unwrap();
+
+        assert_eq!(find_audio_rpf_for_mods(&mods), None);
+
+        let rpf = game.join("audio.rpf");
+        fs::write(&rpf, b"stub").unwrap();
+        fs::write(
+            root.join("Larp").join("game-dir.txt"),
+            format!("\u{feff}\"{}\"\r\n", game.display()),
+        )
+        .unwrap();
+        assert_eq!(find_audio_rpf_for_mods(&mods), Some(rpf));
+
+        let direct_rpf = root.join("Larp").join("audio.rpf");
+        fs::write(&direct_rpf, b"stub").unwrap();
+        assert_eq!(find_audio_rpf_for_mods(&mods), Some(direct_rpf));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn index_radio_best_effort_skips_when_db_or_rpf_missing_or_already_indexed() {
+        let id = transaction_id().unwrap();
+        let root = std::env::temp_dir().join(format!("leonida_rpf_skip_{id}"));
+        let mods = root.join("mods");
+        let radio = mods.join("db").join("radio");
+        fs::create_dir_all(&radio).unwrap();
+
+        assert!(!index_radio_best_effort(&mods));
+
+        fs::write(radio.join("tracks.sqlite"), b"not-a-db").unwrap();
+        assert!(!index_radio_best_effort(&mods));
+
+        fs::write(root.join("audio.rpf"), b"not-an-rpf").unwrap();
+        assert!(!index_radio_best_effort(&mods));
+
+        fs::write(radio.join("recordings.v1.json"), b"{}").unwrap();
+        assert!(!index_radio_best_effort(&mods));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

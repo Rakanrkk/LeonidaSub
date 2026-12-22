@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.5 (2026-12-22)
+
+**消除高速驾驶帧毛刺、摊销路人物理射线并自动补齐电台节目索引。** 内存可读区缓存升级为 2048 槽 4-way 组相联并按 `VirtualQuery` 返回的完整 VAD 区间写入，大幅降低高速地图流送时的缓存未命中与 44ms 帧毛刺。路人 3D 遮挡射线改为分帧摊销并加入查库缓存，同时改为无锁读取骨骼矩阵。图形安装器 `leonida-setup` 与命令行更新器 `leonidasub-pack update` 均会在安装、修复或升级时自动探测本地 `audio.rpf` 并生成 `db/radio/recordings.v1.json`，自动补齐等长广告、新闻与超过 2 小时的电台节目字幕。
+
+**Eliminates high-speed streaming frame spikes, amortizes ped raycasts, and auto-indexes local radio recordings.** Upgrades the readable-region cache to a 2048-slot 4-way set-associative cache keyed on full VAD ranges from `VirtualQuery`, eliminating 44ms frame spikes during high-speed map streaming. Amortizes 3D pedestrian occlusion raycasts across frames with database lookup caching and lock-free bone matrix reads. Both `leonida-setup` and `leonidasub-pack update` now automatically detect local `audio.rpf` during install, repair, or update to generate `db/radio/recordings.v1.json`, restoring equal-length ads, news, and 2-hour+ radio show captions without manual commands.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.4 (2026-12-22)
 
 **144Hz 头顶浮字丝滑跟随与脚本线程大幅降耗。** 移除路人探测中每帧抢占 `g_AudioScriptLock` 的 `is_ambient_speech_playing` / `is_scripted_speech_playing` native 调用，改用无锁内存判定；无通缉（`W=0`）时跳过 `g_ActiveSpeechPool` 全量扫描，并将 `ReadableRegionCache` TTL 调至 1 秒，显著降低热闹场景下的脚本线程耗时与 `VirtualQuery` 频率。渲染侧引入 `CreateWaitableTimerExW` 高精度 144Hz 帧步进、30Hz→144Hz 速度前瞻外推与临界阻尼亚像素跟随，移除 DComp 二次延迟拖影与 1.5px 阶梯死区。

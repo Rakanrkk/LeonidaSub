@@ -533,7 +533,7 @@ impl LiveProbeEngine {
             return String::new();
         }
         let Some(pos) = natives::get_entity_coords(player, true)
-            .filter(|_| natives::is_gameplay_cam_rendering())
+            .filter(|_| natives::is_live_world_cam_rendering())
         else {
             self.npc.clear();
             self.perf_last_ped_hits = 0;

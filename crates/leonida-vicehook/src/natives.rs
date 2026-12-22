@@ -93,6 +93,8 @@ pub const HASH_GET_WORLD_POSITION_OF_ENTITY_BONE: u64 = 0xCB97E35A7D305AF1;
 pub const HASH_GET_ENTITY_BONE_INDEX_BY_NAME: u64 = 0x3893EDB145357016;
 /// `CAM::IS_GAMEPLAY_CAM_RENDERING` (confidence `corroborated`)
 pub const HASH_IS_GAMEPLAY_CAM_RENDERING: u64 = 0xB7CB1BED799F158E;
+/// `CAM::IS_CINEMATIC_CAM_RENDERING` (confidence `corroborated`)
+pub const HASH_IS_CINEMATIC_CAM_RENDERING: u64 = 0xCE552407408387F8;
 /// `PED::IS_PED_IN_ANY_VEHICLE` (confidence `corroborated`)
 pub const HASH_IS_PED_IN_ANY_VEHICLE: u64 = 0xE2DA35F466854298;
 /// `CAM::GET_FINAL_RENDERED_CAM_COORD` (confidence `corroborated`)
@@ -239,6 +241,25 @@ pub fn is_gameplay_cam_rendering() -> bool {
         return true;
     };
     unsafe { read_bool(vh.invoke_native_raw(HASH_IS_GAMEPLAY_CAM_RENDERING, &[])) }
+}
+
+pub fn is_cinematic_cam_rendering() -> bool {
+    let Some(vh) = vh_checked(HASH_IS_CINEMATIC_CAM_RENDERING) else {
+        return false;
+    };
+    unsafe { read_bool(vh.invoke_native_raw(HASH_IS_CINEMATIC_CAM_RENDERING, &[])) }
+}
+
+#[inline]
+pub fn should_show_world_hud(gameplay_cam: bool, cinematic_cam: bool) -> bool {
+    gameplay_cam || cinematic_cam
+}
+
+pub fn is_live_world_cam_rendering() -> bool {
+    if is_gameplay_cam_rendering() {
+        return true;
+    }
+    should_show_world_hud(false, is_cinematic_cam_rendering())
 }
 
 pub fn is_ped_in_any_vehicle(ped: Ped, at_get_in: bool) -> bool {
@@ -527,5 +548,18 @@ pub fn enable_movie_subtitles(toggle: bool) {
     };
     unsafe {
         let _ = vh.invoke_native_raw(HASH_ENABLE_MOVIE_SUBTITLES, &[toggle as u64]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_show_world_hud;
+
+    #[test]
+    fn cinematic_cam_keeps_world_hud_visible_while_cutscene_hides_it() {
+        assert!(should_show_world_hud(true, false));
+        assert!(should_show_world_hud(false, true));
+        assert!(should_show_world_hud(true, true));
+        assert!(!should_show_world_hud(false, false));
     }
 }

@@ -35,6 +35,7 @@ class NativeGenerationTests(unittest.TestCase):
     def test_refreshes_only_constants_and_preserves_line_endings(self):
         self.assertIn("GET_ENTITY_BONE_INDEX_BY_NAME", gen.TARGET_NATIVES)
         self.assertIn("IS_GAMEPLAY_CAM_RENDERING", gen.TARGET_NATIVES)
+        self.assertIn("IS_CINEMATIC_CAM_RENDERING", gen.TARGET_NATIVES)
         names = re.findall(r"^pub const HASH_(\w+):", self.source, re.MULTILINE)
         self.assertEqual(names, gen.TARGET_NATIVES)
         source = self.source.replace("\r\n", "\n").replace("\n", "\r\n")

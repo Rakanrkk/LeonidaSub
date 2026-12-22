@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.7 (2026-12-22)
+
+**修复电影视角模式（Cinematic Camera）下电台字幕、滚动歌词与路人头顶浮字被隐藏的问题。** 此前电台与路人探测仅以 `CAM::IS_GAMEPLAY_CAM_RENDERING` 作为过场门控，导致玩家在驾驶或漫游时切换电影视角后被误判为过场动画而关闭覆盖层。现新增 `CAM::IS_CINEMATIC_CAM_RENDERING`（`0xCE552407408387F8`）联合判定，电影视角下车台对白、歌词与路人 3D 浮字均正常显示，同时保持剧情过场动画期间自动隐藏。
+
+**Fixes missing radio captions, scrolling lyrics, and pedestrian overhead captions in Cinematic Camera mode.** Radio and pedestrian probes previously gated visibility solely on `CAM::IS_GAMEPLAY_CAM_RENDERING`, which evaluates to `false` when the player enables the cinematic camera and caused LeonidaSub to treat it as a cutscene. Now combines `CAM::IS_CINEMATIC_CAM_RENDERING` (`0xCE552407408387F8`) so radio dialogue, lyrics, and 3D overhead captions remain visible in cinematic view while still hiding during scripted cutscenes.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.6 (2026-12-22)
 
 **修复 ViceHook 热重载 (`Insert`) 触发的 `0xc000041d` 覆盖层回调崩溃。** `LeonidaSubDCompOverlay` 窗口类改用本模块句柄注册并在窗口销毁时注销，窗口过程直接绑定系统 `user32!DefWindowProcW`（转发至 `ntdll!NtdllDefWindowProc_W`），不再向操作系统窗口类表残留指向已卸载 `.asi` 镜像的回调函数指针。

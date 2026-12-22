@@ -856,7 +856,7 @@ impl LiveProbeEngine {
             && (program.is_none() || slot_play_pos < slot_duration)
             && (slot_duration <= 1.0 || slot_play_pos <= slot_duration + 1.0);
 
-        if !natives::is_gameplay_cam_rendering() {
+        if !natives::is_live_world_cam_rendering() {
             snapshot.lyrics.visible = false;
             snapshot.radio_caption.visible = false;
             return format!("Radio:{st_log_label} (cutscene)");

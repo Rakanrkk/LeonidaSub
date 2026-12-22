@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.6 (2026-12-22)
+
+**修复 ViceHook 热重载 (`Insert`) 触发的 `0xc000041d` 覆盖层回调崩溃。** `LeonidaSubDCompOverlay` 窗口类改用本模块句柄注册并在窗口销毁时注销，窗口过程直接绑定系统 `user32!DefWindowProcW`（转发至 `ntdll!NtdllDefWindowProc_W`），不再向操作系统窗口类表残留指向已卸载 `.asi` 镜像的回调函数指针。
+
+**Fixes `0xc000041d` overlay callback crash on ViceHook hot-reload (`Insert`).** Registers the `LeonidaSubDCompOverlay` window class under the plugin's own module handle, unregisters it on window destruction, and binds `lpfnWndProc` directly to the system `DefWindowProcW` entry point so hot-reloading never leaves a dangling window procedure pointing into an unloaded `.asi` image.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.5 (2026-12-22)
 
 **消除高速驾驶帧毛刺、摊销路人物理射线并自动补齐电台节目索引。** 内存可读区缓存升级为 2048 槽 4-way 组相联并按 `VirtualQuery` 返回的完整 VAD 区间写入，大幅降低高速地图流送时的缓存未命中与 44ms 帧毛刺。路人 3D 遮挡射线改为分帧摊销并加入查库缓存，同时改为无锁读取骨骼矩阵。图形安装器 `leonida-setup` 与命令行更新器 `leonidasub-pack update` 均会在安装、修复或升级时自动探测本地 `audio.rpf` 并生成 `db/radio/recordings.v1.json`，自动补齐等长广告、新闻与超过 2 小时的电台节目字幕。

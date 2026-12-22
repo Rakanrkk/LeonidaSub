@@ -16,14 +16,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::core::{w, PCWSTR};
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, FreeLibrary, COLORREF, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{
-    FreeLibraryAndExitThread, GetModuleHandleExW, GetModuleHandleW,
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    FreeLibraryAndExitThread, GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 use windows::Win32::System::Threading::{
     CreateThread, CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
@@ -33,14 +33,16 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, LWA_ALPHA, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
-    WM_DESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, IsIconic, IsWindow,
+    IsWindowVisible, PeekMessageW, PostMessageW, RegisterClassExW, SetLayeredWindowAttributes,
+    SetWindowPos, ShowWindowAsync, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
+    LWA_ALPHA, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WNDCLASSEXW, WNDPROC,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+const OVERLAY_CLASS_NAME: PCWSTR = w!("LeonidaSubDCompOverlay");
 
 #[derive(Debug, Clone, Default)]
 pub struct OverlayHostOptions {
@@ -323,31 +325,29 @@ fn run_overlay_thread_inner(
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = (|| -> Result<(HWND, DCompRenderer, RECT)> {
+    let result = (|| -> Result<(HWND, HMODULE, DCompRenderer, RECT)> {
         let rect = resolve_target_rect(options.target_hwnd)
             .map(inset_overlay_rect)
             .context("No drawable client area")?;
-        let hwnd = create_overlay_window(rect, options.target_hwnd)?;
+        let (hwnd, class_module) = create_overlay_window(rect, options.target_hwnd)?;
         cleanup_orphaned_dcomp_windows(hwnd);
         let initial_cfg = config.read().clone();
         let renderer = DCompRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr)
-            .inspect_err(|_| unsafe {
-                let _ = DestroyWindow(hwnd);
-            })?;
-        Ok((hwnd, renderer, rect))
+            .inspect_err(|_| destroy_overlay_window(hwnd, class_module))?;
+        Ok((hwnd, class_module, renderer, rect))
     })();
 
-    let (hwnd, renderer, mut last_rect) = match result {
+    let (hwnd, class_module, renderer, mut last_rect) = match result {
         Ok(ok) => {
             overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
             _alive_guard.0.store(true, Ordering::Release);
             let report = OverlayInitReport {
-                display_info: ok.1.display_info(),
-                os_sdr_white_nits: ok.1.os_sdr_white_nits(),
-                width: (ok.2.right - ok.2.left).max(1) as u32,
-                height: (ok.2.bottom - ok.2.top).max(1) as u32,
-                native_font_family: ok.1.native_font_family().to_string(),
-                ui_font_family: ok.1.ui_font_family().to_string(),
+                display_info: ok.2.display_info(),
+                os_sdr_white_nits: ok.2.os_sdr_white_nits(),
+                width: (ok.3.right - ok.3.left).max(1) as u32,
+                height: (ok.3.bottom - ok.3.top).max(1) as u32,
+                native_font_family: ok.2.native_font_family().to_string(),
+                ui_font_family: ok.2.ui_font_family().to_string(),
             };
             if init_tx.send(Ok(report)).is_err() {
                 stop_flag.store(true, Ordering::Release);
@@ -563,25 +563,59 @@ fn run_overlay_thread_inner(
 
     overlay_hwnd_slot.store(0, Ordering::Release);
     drop(current);
+    destroy_overlay_window(hwnd, class_module);
     unsafe {
-        let _ = DestroyWindow(hwnd);
         CoUninitialize();
     }
 }
 
-fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<HWND> {
-    let hinstance = unsafe { GetModuleHandleW(None) }?;
-    let class_name = w!("LeonidaSubDCompOverlay");
+fn self_module_handle() -> Result<HMODULE> {
+    let mut handle = HMODULE::default();
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(overlay_thread_proc as *const () as *const u16),
+            &mut handle,
+        )
+    }
+    .context("GetModuleHandleExW failed for overlay module")?;
+    Ok(handle)
+}
+
+fn system_def_window_proc() -> Result<WNDPROC> {
+    let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) }
+        .context("GetModuleHandleW(user32.dll) failed")?;
+    let proc = unsafe { GetProcAddress(user32, s!("DefWindowProcW")) }
+        .context("GetProcAddress(user32!DefWindowProcW) failed")?;
+    Ok(Some(unsafe {
+        std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        >(proc)
+    }))
+}
+
+fn destroy_overlay_window(hwnd: HWND, class_module: HMODULE) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(OVERLAY_CLASS_NAME, class_module);
+    }
+}
+
+fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<(HWND, HMODULE)> {
+    let hinstance = self_module_handle()?;
+    let wnd_proc = system_def_window_proc()?;
 
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(overlay_wnd_proc),
+        lpfnWndProc: wnd_proc,
         hInstance: hinstance.into(),
-        lpszClassName: class_name,
+        lpszClassName: OVERLAY_CLASS_NAME,
         ..Default::default()
     };
     unsafe {
+        let _ = UnregisterClassW(OVERLAY_CLASS_NAME, hinstance);
         RegisterClassExW(&wc);
     }
 
@@ -598,7 +632,7 @@ fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<HWND> {
     let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
-            class_name,
+            OVERLAY_CLASS_NAME,
             w!("LeonidaSub Overlay"),
             WS_POPUP,
             rect.left,
@@ -611,28 +645,16 @@ fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<HWND> {
             None,
         )
     }
+    .inspect_err(|_| unsafe {
+        let _ = UnregisterClassW(OVERLAY_CLASS_NAME, hinstance);
+    })
     .context("CreateWindowExW for DirectComposition overlay failed")?;
 
     if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        destroy_overlay_window(hwnd, hinstance);
         return Err(err).context("SetLayeredWindowAttributes failed");
     }
-    Ok(hwnd)
-}
-
-unsafe extern "system" fn overlay_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if msg == WM_DESTROY {
-        PostQuitMessage(0);
-        return LRESULT(0);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    Ok((hwnd, hinstance))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -790,6 +812,40 @@ mod tests {
             assert_ne!(host.raw_hwnd(), 0);
             host.stop();
             assert!(!host.is_alive());
+        }
+    }
+
+    #[test]
+    fn overlay_window_class_uses_system_def_window_proc_and_unregisters() {
+        let self_module = self_module_handle().unwrap();
+        let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) }.unwrap();
+        let ntdll = unsafe { GetModuleHandleW(w!("ntdll.dll")) }.unwrap();
+        let wnd_proc = system_def_window_proc().unwrap().unwrap();
+        let mut proc_module = HMODULE::default();
+        unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                PCWSTR(wnd_proc as *const () as *const u16),
+                &mut proc_module,
+            )
+            .unwrap();
+        }
+        assert_ne!(proc_module, self_module);
+        assert!(proc_module == user32 || proc_module == ntdll);
+
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 64,
+            bottom: 64,
+        };
+        for _ in 0..2 {
+            let (hwnd, module) = create_overlay_window(rect, 0).unwrap();
+            assert_eq!(module, self_module);
+            assert!(unsafe { IsWindow(hwnd).as_bool() });
+            destroy_overlay_window(hwnd, module);
+            assert!(!unsafe { IsWindow(hwnd).as_bool() });
         }
     }
 }

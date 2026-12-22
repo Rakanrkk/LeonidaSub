@@ -133,9 +133,21 @@ fn replaces_running_exe_and_removes_only_its_own_backup() -> Result<()> {
         for name in keep {
             assert_eq!(fs::read(root.join(name))?, b"keep");
         }
-        let mut entries = fs::read_dir(root)?
-            .map(|e| e.unwrap().file_name())
-            .collect::<Vec<_>>();
+        let expected_len = keep.len() + 1 + usize::from(mode != "rollback");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let mut entries = loop {
+            let mut current = fs::read_dir(root)?
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>();
+            current.sort();
+            if mode != "commit"
+                || current.len() == expected_len
+                || std::time::Instant::now() >= deadline
+            {
+                break current;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        };
         entries.sort();
         if mode == "blocked" {
             assert!(old.is_dir());

@@ -6,8 +6,9 @@ use crate::inline::{
     cleanup_orphaned_dcomp_windows, compute_hud_content_hash, inset_overlay_rect,
     resolve_target_rect,
 };
+use crate::layered::LayeredRenderer;
 use anyhow::{Context, Result};
-use leonida_core::config::LeonidaConfig;
+use leonida_core::config::{LeonidaConfig, RenderBackend};
 use leonida_core::snapshot::HudSnapshot;
 use parking_lot::RwLock;
 use std::ffi::c_void;
@@ -18,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, FreeLibrary, COLORREF, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{
@@ -34,12 +35,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, IsIconic, IsWindow,
-    IsWindowVisible, PeekMessageW, PostMessageW, RegisterClassExW, SetLayeredWindowAttributes,
-    SetWindowPos, ShowWindowAsync, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
-    LWA_ALPHA, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WNDCLASSEXW, WNDPROC,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    IsWindowVisible, PeekMessageW, PostMessageW, RegisterClassExW, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const OVERLAY_CLASS_NAME: PCWSTR = w!("LeonidaSubDCompOverlay");
@@ -50,16 +50,118 @@ pub struct OverlayHostOptions {
     pub target_hwnd: usize,
     /// Force SDR `B8G8R8A8_UNORM` mode even on HDR10 displays.
     pub force_sdr: bool,
+    /// Optional explicit backend override (defaults to `config.render.backend`).
+    pub backend_override: Option<RenderBackend>,
 }
 
 #[derive(Debug, Clone)]
 pub struct OverlayInitReport {
+    pub backend: RenderBackend,
     pub display_info: DisplayColorInfo,
     pub os_sdr_white_nits: f32,
     pub width: u32,
     pub height: u32,
     pub native_font_family: String,
     pub ui_font_family: String,
+}
+
+enum OverlayRenderer {
+    DComp(Box<DCompRenderer>),
+    Layered(Box<LayeredRenderer>),
+}
+
+impl OverlayRenderer {
+    fn new(
+        hwnd: HWND,
+        rect: RECT,
+        cfg: &LeonidaConfig,
+        force_sdr: bool,
+        backend: RenderBackend,
+    ) -> Result<Self> {
+        match backend {
+            RenderBackend::Dcomp => Ok(Self::DComp(Box::new(DCompRenderer::new_with_mode(
+                hwnd, rect, cfg, force_sdr, false,
+            )?))),
+            RenderBackend::SingleSwapchain => Ok(Self::DComp(Box::new(
+                DCompRenderer::new_with_mode(hwnd, rect, cfg, force_sdr, true)?,
+            ))),
+            RenderBackend::Layered => Ok(Self::Layered(Box::new(LayeredRenderer::new(rect, cfg)?))),
+        }
+    }
+
+    fn display_info(&self) -> DisplayColorInfo {
+        match self {
+            Self::DComp(r) => r.display_info(),
+            Self::Layered(r) => r.display_info(),
+        }
+    }
+
+    fn os_sdr_white_nits(&self) -> f32 {
+        match self {
+            Self::DComp(r) => r.os_sdr_white_nits(),
+            Self::Layered(r) => r.os_sdr_white_nits(),
+        }
+    }
+
+    fn native_font_family(&self) -> &str {
+        match self {
+            Self::DComp(r) => r.native_font_family(),
+            Self::Layered(r) => r.native_font_family(),
+        }
+    }
+
+    fn ui_font_family(&self) -> &str {
+        match self {
+            Self::DComp(r) => r.ui_font_family(),
+            Self::Layered(r) => r.ui_font_family(),
+        }
+    }
+
+    fn display_refresh_hz(&self, rect: RECT) -> u32 {
+        match self {
+            Self::DComp(r) => r.display_refresh_hz(rect),
+            Self::Layered(r) => r.display_refresh_hz(rect),
+        }
+    }
+
+    fn refresh_display_info(&mut self, rect: RECT, cfg: &LeonidaConfig) -> bool {
+        match self {
+            Self::DComp(r) => r.refresh_display_info(rect, cfg),
+            Self::Layered(r) => r.check_device_ok(),
+        }
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        match self {
+            Self::DComp(r) => r.resize(width, height),
+            Self::Layered(r) => r.resize(width, height),
+        }
+    }
+
+    fn has_active_lyrics(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        match self {
+            Self::DComp(r) => r.has_active_lyrics(snapshot, cfg),
+            Self::Layered(r) => r.has_active_lyrics(snapshot, cfg),
+        }
+    }
+
+    fn has_active_overhead(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        match self {
+            Self::DComp(r) => r.has_active_overhead(snapshot, cfg),
+            Self::Layered(r) => r.has_active_overhead(snapshot, cfg),
+        }
+    }
+
+    fn has_active_hud_animations(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+        match self {
+            Self::DComp(r) => r.has_active_hud_animations(snapshot, cfg),
+            Self::Layered(r) => r.has_active_hud_animations(snapshot, cfg),
+        }
+    }
+
+    fn device_lost(err: &anyhow::Error) -> bool {
+        DCompRenderer::device_lost(err) || LayeredRenderer::device_lost(err)
+    }
 }
 
 struct ThreadHandle(HANDLE);
@@ -325,23 +427,27 @@ fn run_overlay_thread_inner(
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = (|| -> Result<(HWND, HMODULE, DCompRenderer, RECT)> {
+    let result = (|| -> Result<(HWND, HMODULE, OverlayRenderer, RECT, RenderBackend)> {
         let rect = resolve_target_rect(options.target_hwnd)
             .map(inset_overlay_rect)
             .context("No drawable client area")?;
-        let (hwnd, class_module) = create_overlay_window(rect, options.target_hwnd)?;
-        cleanup_orphaned_dcomp_windows(hwnd);
         let initial_cfg = config.read().clone();
-        let renderer = DCompRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr)
+        let backend = options
+            .backend_override
+            .unwrap_or(initial_cfg.render.backend);
+        let (hwnd, class_module) = create_overlay_window(rect, options.target_hwnd, backend)?;
+        cleanup_orphaned_dcomp_windows(hwnd);
+        let renderer = OverlayRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr, backend)
             .inspect_err(|_| destroy_overlay_window(hwnd, class_module))?;
-        Ok((hwnd, class_module, renderer, rect))
+        Ok((hwnd, class_module, renderer, rect, backend))
     })();
 
-    let (hwnd, class_module, renderer, mut last_rect) = match result {
+    let (mut hwnd, mut class_module, renderer, mut last_rect, mut active_backend) = match result {
         Ok(ok) => {
             overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
             _alive_guard.0.store(true, Ordering::Release);
             let report = OverlayInitReport {
+                backend: ok.4,
                 display_info: ok.2.display_info(),
                 os_sdr_white_nits: ok.2.os_sdr_white_nits(),
                 width: (ok.3.right - ok.3.left).max(1) as u32,
@@ -394,6 +500,25 @@ fn run_overlay_thread_inner(
             break;
         }
         let cfg = config.read().clone();
+        let desired_backend = options.backend_override.unwrap_or(cfg.render.backend);
+        if desired_backend != active_backend {
+            current = None;
+            is_shown = false;
+            last_hud_content = None;
+            overlay_hwnd_slot.store(0, Ordering::Release);
+            destroy_overlay_window(hwnd, class_module);
+            if let Ok((new_hwnd, new_mod)) =
+                create_overlay_window(last_rect, options.target_hwnd, desired_backend)
+            {
+                hwnd = new_hwnd;
+                class_module = new_mod;
+                active_backend = desired_backend;
+                overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
+                next_retry = Instant::now();
+            } else {
+                break;
+            }
+        }
         let now = Instant::now();
         if last_rect_check.elapsed() >= Duration::from_millis(250) {
             last_rect_check = now;
@@ -452,7 +577,9 @@ fn run_overlay_thread_inner(
                 is_shown = false;
             }
             if target_eligible && now >= next_retry {
-                current = DCompRenderer::new(hwnd, last_rect, &cfg, options.force_sdr).ok();
+                current =
+                    OverlayRenderer::new(hwnd, last_rect, &cfg, options.force_sdr, active_backend)
+                        .ok();
                 if let Some(ref r) = current {
                     display_hz = r.display_refresh_hz(last_rect);
                 }
@@ -506,46 +633,86 @@ fn run_overlay_thread_inner(
                 let frame_start = Instant::now();
                 let mut lost = false;
 
-                if plan.overhead {
-                    let dt_overhead = (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
-                    last_overhead_frame = now;
-                    if let Err(err) = renderer.update_overhead_only(&snap, &cfg, dt_overhead) {
-                        if DCompRenderer::device_lost(&err) {
-                            lost = true;
+                match renderer {
+                    OverlayRenderer::DComp(r) if !r.is_single_swapchain() => {
+                        if plan.overhead {
+                            let dt_overhead =
+                                (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
+                            last_overhead_frame = now;
+                            if let Err(err) = r.update_overhead_only(&snap, &cfg, dt_overhead) {
+                                if OverlayRenderer::device_lost(&err) {
+                                    lost = true;
+                                }
+                            }
+                        }
+
+                        if !lost && plan.lyrics {
+                            if let Err(err) = r.update_lyrics_only(&snap, &cfg) {
+                                if OverlayRenderer::device_lost(&err) {
+                                    lost = true;
+                                }
+                            }
+                        }
+
+                        if !lost && plan.hud {
+                            let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                            let elapsed_sec = (now - start_time).as_secs_f32();
+                            match r.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
+                                Ok(true) => {
+                                    last_hud_frame = now;
+                                    last_hud_content = hud_content;
+                                    last_rendered_visible = snap.visible;
+                                    last_had_hud_content = has_hud_content;
+                                }
+                                Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                                _ => last_hud_content = None,
+                            }
                         }
                     }
-                }
-
-                if !lost && plan.lyrics {
-                    if let Err(err) = renderer.update_lyrics_only(&snap, &cfg) {
-                        if DCompRenderer::device_lost(&err) {
-                            lost = true;
+                    OverlayRenderer::DComp(r) => {
+                        let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                        let elapsed_sec = (now - start_time).as_secs_f32();
+                        match r.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
+                            Ok(true) => {
+                                last_hud_frame = now;
+                                last_overhead_frame = now;
+                                last_hud_content = hud_content;
+                                last_rendered_visible = snap.visible;
+                                last_had_hud_content = has_hud_content;
+                            }
+                            Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                            _ => last_hud_content = None,
                         }
                     }
-                }
-
-                if !lost && plan.hud {
-                    let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
-                    let elapsed_sec = (now - start_time).as_secs_f32();
-                    match renderer.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
-                        Ok(true) => {
-                            last_hud_frame = now;
-                            last_hud_content = hud_content;
-                            last_rendered_visible = snap.visible;
-                            last_had_hud_content = has_hud_content;
+                    OverlayRenderer::Layered(r) => {
+                        let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                        let elapsed_sec = (now - start_time).as_secs_f32();
+                        match r.render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec) {
+                            Ok(true) => {
+                                last_hud_frame = now;
+                                last_overhead_frame = now;
+                                last_hud_content = hud_content;
+                                last_rendered_visible = snap.visible;
+                                last_had_hud_content = has_hud_content;
+                            }
+                            Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                            _ => last_hud_content = None,
                         }
-                        Err(err) if DCompRenderer::device_lost(&err) => lost = true,
-                        _ => last_hud_content = None,
                     }
                 }
 
                 if lost {
                     current = None;
                 } else {
-                    let cap_fps = if cfg.render.max_fps > 0 {
-                        cfg.render.max_fps.clamp(30, 240)
+                    let max_allowed = if active_backend == RenderBackend::Layered {
+                        60
                     } else {
-                        display_hz.clamp(60, 240)
+                        240
+                    };
+                    let cap_fps = if cfg.render.max_fps > 0 {
+                        cfg.render.max_fps.clamp(30, max_allowed)
+                    } else {
+                        display_hz.clamp(60, max_allowed)
                     };
                     let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
                     let spent = frame_start.elapsed();
@@ -602,7 +769,11 @@ fn destroy_overlay_window(hwnd: HWND, class_module: HMODULE) {
     }
 }
 
-fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<(HWND, HMODULE)> {
+fn create_overlay_window(
+    rect: RECT,
+    target_hwnd: usize,
+    backend: RenderBackend,
+) -> Result<(HWND, HMODULE)> {
     let hinstance = self_module_handle()?;
     let wnd_proc = system_def_window_proc()?;
 
@@ -619,11 +790,10 @@ fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<(HWND, HMODUL
         RegisterClassExW(&wc);
     }
 
-    let mut ex_style = WS_EX_NOREDIRECTIONBITMAP
-        | WS_EX_LAYERED
-        | WS_EX_TRANSPARENT
-        | WS_EX_NOACTIVATE
-        | WS_EX_TOOLWINDOW;
+    let mut ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    if backend != RenderBackend::Layered {
+        ex_style |= WS_EX_NOREDIRECTIONBITMAP;
+    }
     if target_hwnd == 0 {
         ex_style |= WS_EX_TOPMOST;
     }
@@ -648,12 +818,8 @@ fn create_overlay_window(rect: RECT, target_hwnd: usize) -> Result<(HWND, HMODUL
     .inspect_err(|_| unsafe {
         let _ = UnregisterClassW(OVERLAY_CLASS_NAME, hinstance);
     })
-    .context("CreateWindowExW for DirectComposition overlay failed")?;
+    .context("CreateWindowExW for overlay failed")?;
 
-    if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
-        destroy_overlay_window(hwnd, hinstance);
-        return Err(err).context("SetLayeredWindowAttributes failed");
-    }
     Ok((hwnd, hinstance))
 }
 
@@ -797,21 +963,29 @@ mod tests {
     }
 
     #[test]
-    fn overlay_host_starts_and_stops_cleanly_via_win32_thread() {
-        let snap = Arc::new(RwLock::new(HudSnapshot::default()));
-        let cfg = Arc::new(RwLock::new(LeonidaConfig::default()));
-        if let Ok(mut host) = OverlayHost::start(
-            snap,
-            cfg,
-            OverlayHostOptions {
-                target_hwnd: 0,
-                force_sdr: true,
-            },
-        ) {
-            assert!(host.is_alive());
-            assert_ne!(host.raw_hwnd(), 0);
-            host.stop();
-            assert!(!host.is_alive());
+    fn overlay_host_starts_and_stops_cleanly_across_all_backends() {
+        for backend in [
+            RenderBackend::Dcomp,
+            RenderBackend::SingleSwapchain,
+            RenderBackend::Layered,
+        ] {
+            let snap = Arc::new(RwLock::new(HudSnapshot::default()));
+            let cfg = Arc::new(RwLock::new(LeonidaConfig::default()));
+            if let Ok(mut host) = OverlayHost::start(
+                snap,
+                cfg,
+                OverlayHostOptions {
+                    target_hwnd: 0,
+                    force_sdr: true,
+                    backend_override: Some(backend),
+                },
+            ) {
+                assert_eq!(host.init_report().backend, backend);
+                assert!(host.is_alive());
+                assert_ne!(host.raw_hwnd(), 0);
+                host.stop();
+                assert!(!host.is_alive());
+            }
         }
     }
 
@@ -841,7 +1015,7 @@ mod tests {
             bottom: 64,
         };
         for _ in 0..2 {
-            let (hwnd, module) = create_overlay_window(rect, 0).unwrap();
+            let (hwnd, module) = create_overlay_window(rect, 0, RenderBackend::Dcomp).unwrap();
             assert_eq!(module, self_module);
             assert!(unsafe { IsWindow(hwnd).as_bool() });
             destroy_overlay_window(hwnd, module);

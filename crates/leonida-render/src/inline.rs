@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, COLORREF, FARPROC, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    BOOL, FARPROC, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -31,13 +31,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetParent, GetSystemMetrics,
     GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PeekMessageW, PostMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx,
-    GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG,
-    PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSENDCHANGING, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL,
-    WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    IsWindowVisible, PeekMessageW, PostMessageW, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, GWLP_WNDPROC,
+    GWL_EXSTYLE, GW_OWNER, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WH_GETMESSAGE, WM_CLOSE, WM_NULL, WNDPROC,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const INLINE_CLASS_NAME: PCWSTR = w!("STATIC");
@@ -555,6 +555,7 @@ impl InlineOverlay {
             };
 
         let init_report = OverlayInitReport {
+            backend: leonida_core::config::RenderBackend::Dcomp,
             display_info: renderer.display_info(),
             os_sdr_white_nits: renderer.os_sdr_white_nits(),
             width: (rect.right - rect.left).max(1) as u32,
@@ -924,13 +925,6 @@ fn create_inline_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
         )
     }
     .context("CreateWindowExW for InlineOverlay failed")?;
-
-    if let Err(err) = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) } {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
-        return Err(err).context("SetLayeredWindowAttributes failed");
-    }
 
     Ok(hwnd)
 }

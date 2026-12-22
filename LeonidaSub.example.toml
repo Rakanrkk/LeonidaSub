@@ -19,6 +19,9 @@ probe_mode = false
 hide_when_unfocused = true
 
 [render]
+# Overlay backend: "dcomp" (default), "single_swapchain" (no DComp sub-surfaces),
+# or "layered" (classic UpdateLayeredWindow, bypasses DirectComposition/MPO).
+backend = "dcomp"
 outline = true
 # HDR paper white follows Windows. For a fixed level use { mode = "fixed_nits", nits = 500.0 }.
 # The renderer uses 80–1000 nits on HDR displays. SDR output is unaffected.

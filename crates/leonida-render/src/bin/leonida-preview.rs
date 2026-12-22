@@ -1,7 +1,7 @@
 //! Standalone offline DirectComposition HDR10/SDR overlay preview & smoke test.
 
 use anyhow::{bail, ensure, Context, Result};
-use leonida_core::config::{ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig};
+use leonida_core::config::{ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig, RenderBackend};
 use leonida_core::snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,
     NativeSubtitleSize, OverheadCaption, PoliceHudState, PoliceSuspectCard, PoliceVisualState,
@@ -19,6 +19,7 @@ struct CliArgs {
     duration_sec: Option<f32>,
     hdr_nits: Option<f32>,
     force_sdr: bool,
+    backend: Option<RenderBackend>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
@@ -27,6 +28,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
         duration_sec: None,
         hdr_nits: None,
         force_sdr: false,
+        backend: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -35,6 +37,19 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
                 out.duration_sec = Some(1.0);
             }
             "--sdr" => out.force_sdr = true,
+            "--backend" => {
+                let value = args
+                    .next()
+                    .with_context(|| format!("Missing value for {arg}"))?;
+                out.backend = Some(match value.as_str() {
+                    "dcomp" => RenderBackend::Dcomp,
+                    "single_swapchain" => RenderBackend::SingleSwapchain,
+                    "layered" => RenderBackend::Layered,
+                    _ => bail!(
+                        "Invalid value for --backend: {value} (expected dcomp, single_swapchain, or layered)"
+                    ),
+                });
+            }
             "--duration-sec" | "--hdr-nits" => {
                 let value = args
                     .next()
@@ -256,7 +271,9 @@ fn is_key_pressed(vk: i32) -> bool {
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        println!("leonida-preview [--smoke] [--duration-sec SECONDS] [--sdr] [--hdr-nits NITS]");
+        println!(
+            "leonida-preview [--smoke] [--duration-sec SECONDS] [--sdr] [--hdr-nits NITS] [--backend dcomp|single_swapchain|layered]"
+        );
         return Ok(());
     }
     let args = parse_args(std::env::args().skip(1))?;
@@ -279,12 +296,14 @@ fn main() -> Result<()> {
         OverlayHostOptions {
             target_hwnd: 0,
             force_sdr: args.force_sdr,
+            backend_override: args.backend,
         },
     )?;
 
     let report = host.init_report().clone();
     println!(
-        "[leonida-preview] DirectComposition initialized: {}x{} | mode={} | format={:?} | paper_white={:.1} nits (white_scale={:.3}, os_sdr_white={:.1} nits)",
+        "[leonida-preview] Backend={} initialized: {}x{} | mode={} | format={:?} | paper_white={:.1} nits (white_scale={:.3}, os_sdr_white={:.1} nits)",
+        report.backend.as_str(),
         report.width,
         report.height,
         if report.display_info.is_hdr { "HDR10 scRGB" } else { "SDR" },
@@ -389,9 +408,18 @@ mod tests {
             "--hdr-nits -20",
             "--duration-sec nan",
             "--duration-sec inf",
+            "--backend",
+            "--backend vulkan",
         ] {
             assert!(parse_args(bad.split_whitespace().map(String::from)).is_err());
         }
+        let ok = parse_args(
+            ["--smoke", "--sdr", "--backend", "layered"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(ok.backend, Some(RenderBackend::Layered));
     }
     #[test]
     fn sample_timing_and_suspect_count_agree_with_the_panel() {

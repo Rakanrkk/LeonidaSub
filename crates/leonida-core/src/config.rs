@@ -26,6 +26,28 @@ pub enum OverlayAnchor {
     BelowWanted,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderBackend {
+    /// Hardware-accelerated DirectComposition with independent 144 Hz lyrics and overhead layers.
+    #[default]
+    Dcomp,
+    /// DirectComposition single swap chain without IDCompositionSurface / EffectGroup sublayers.
+    SingleSwapchain,
+    /// Classic Win32 UpdateLayeredWindow (per-pixel premultiplied alpha), bypassing DirectComposition.
+    Layered,
+}
+
+impl RenderBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dcomp => "dcomp",
+            Self::SingleSwapchain => "single_swapchain",
+            Self::Layered => "layered",
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "nits", rename_all = "snake_case")]
 pub enum HdrWhiteLevelMode {
@@ -68,6 +90,8 @@ impl Default for GeneralConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
+    /// Overlay presentation backend: "dcomp" (default), "single_swapchain", or "layered".
+    pub backend: RenderBackend,
     pub outline: bool,
     /// Paper white on HDR displays. SDR output keeps its normal white level.
     pub hdr_white_level: HdrWhiteLevelMode,
@@ -88,6 +112,7 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
+            backend: RenderBackend::Dcomp,
             outline: true,
             hdr_white_level: HdrWhiteLevelMode::Auto,
             ui_scale: 1.0,
@@ -841,5 +866,31 @@ mod tests {
         let parsed = LeonidaConfig::parse(&text).unwrap();
         assert_eq!(parsed.music.max_visible_lines, cfg.music.max_visible_lines);
         assert_eq!(parsed.police.anchor, OverlayAnchor::TopLeft);
+    }
+
+    #[test]
+    fn render_backend_defaults_and_roundtrips() {
+        assert_eq!(
+            LeonidaConfig::default().render.backend,
+            RenderBackend::Dcomp
+        );
+        assert_eq!(RenderBackend::default(), RenderBackend::Dcomp);
+
+        for (raw, expected) in [
+            ("dcomp", RenderBackend::Dcomp),
+            ("single_swapchain", RenderBackend::SingleSwapchain),
+            ("layered", RenderBackend::Layered),
+        ] {
+            let text = format!("[render]\nbackend = '{raw}'");
+            let parsed = LeonidaConfig::parse(&text).unwrap();
+            assert_eq!(parsed.render.backend, expected);
+            assert_eq!(expected.as_str(), raw);
+
+            let serialized = toml::to_string_pretty(&parsed).unwrap();
+            let reparsed = LeonidaConfig::parse(&serialized).unwrap();
+            assert_eq!(reparsed.render.backend, expected);
+        }
+
+        assert!(LeonidaConfig::parse("[render]\nbackend = 'invalid_backend'").is_err());
     }
 }

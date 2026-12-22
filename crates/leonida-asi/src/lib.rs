@@ -295,13 +295,15 @@ impl Session {
                     OverlayHostOptions {
                         target_hwnd,
                         force_sdr: false,
+                        backend_override: None,
                     },
                 ) {
                     Ok(overlay) => {
                         let rep = overlay.init_report().clone();
                         OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
                         engine.logger.line(&format!(
-                            "Overlay: DComp host OK hwnd=0x{:X} {}x{} hdr={} os_white={:.1}nits fonts=({}/{})",
+                            "Overlay: host OK backend={} hwnd=0x{:X} {}x{} hdr={} os_white={:.1}nits fonts=({}/{})",
+                            rep.backend.as_str(),
                             overlay.raw_hwnd(),
                             rep.width,
                             rep.height,
@@ -311,8 +313,11 @@ impl Session {
                             rep.ui_font_family
                         ));
                         vh.log(&format!(
-                            "[LeonidaSub] DirectComposition host ready ({}x{}, hdr={})",
-                            rep.width, rep.height, rep.display_info.is_hdr
+                            "[LeonidaSub] Overlay host ready (backend={}, {}x{}, hdr={})",
+                            rep.backend.as_str(),
+                            rep.width,
+                            rep.height,
+                            rep.display_info.is_hdr
                         ));
                         self.last_overlay_error = None;
                         self.overlay = Some(overlay);

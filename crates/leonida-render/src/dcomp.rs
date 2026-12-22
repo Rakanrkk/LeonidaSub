@@ -33,10 +33,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
@@ -44,12 +44,15 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup,
     IDCompositionScaleTransform, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain3,
-    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
-    DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory2, IDXGISurface,
+    IDXGISwapChain1, IDXGISwapChain3, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_WAS_STILL_DRAWING,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
 const MAX_OVERHEAD_SLOTS: usize = 4;
@@ -514,29 +517,59 @@ pub struct DCompRenderer {
     width: u32,
     height: u32,
     force_sdr: bool,
+    single_swapchain: bool,
 }
 
 impl DCompRenderer {
     pub fn new(hwnd: HWND, rect: RECT, cfg: &LeonidaConfig, force_sdr: bool) -> Result<Self> {
+        Self::new_with_mode(hwnd, rect, cfg, force_sdr, false)
+    }
+
+    pub fn new_with_mode(
+        hwnd: HWND,
+        rect: RECT,
+        cfg: &LeonidaConfig,
+        force_sdr: bool,
+        single_swapchain: bool,
+    ) -> Result<Self> {
         let width = (rect.right - rect.left).max(1) as u32;
         let height = (rect.bottom - rect.top).max(1) as u32;
 
-        // 1. D3D11 device with BGRA support for Direct2D interop
+        // 1. D3D11 device with BGRA support for Direct2D interop (match target display adapter first)
         let mut d3d_device: Option<ID3D11Device> = None;
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d_device),
-                None,
-                None,
-            )
+        if let Some(adapter) = select_adapter_for_rect(rect) {
+            if let Ok(base_adapter) = adapter.cast::<IDXGIAdapter>() {
+                let _ = unsafe {
+                    D3D11CreateDevice(
+                        Some(&base_adapter),
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        None,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut d3d_device),
+                        None,
+                        None,
+                    )
+                };
+            }
         }
-        .context("D3D11CreateDevice failed")?;
+        if d3d_device.is_none() {
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    None,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_device),
+                    None,
+                    None,
+                )
+            }
+            .context("D3D11CreateDevice failed")?;
+        }
         let d3d_device = d3d_device.context("D3D11 device was null")?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
         let adapter = unsafe { dxgi_device.GetAdapter() }?;
@@ -588,10 +621,12 @@ impl DCompRenderer {
             unsafe { dxgi_factory.CreateSwapChainForComposition(&dxgi_device, &sc_desc, None) }
                 .context("CreateSwapChainForComposition failed")?;
 
-        if display_info.is_hdr {
-            if let Ok(sc3) = swapchain.cast::<IDXGISwapChain3>() {
+        if let Ok(sc3) = swapchain.cast::<IDXGISwapChain3>() {
+            if display_info.is_hdr {
                 unsafe { sc3.SetColorSpace1(display_info.color_space) }
                     .context("IDXGISwapChain3::SetColorSpace1(scRGB) failed")?;
+            } else {
+                let _ = unsafe { sc3.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) };
             }
         }
 
@@ -655,9 +690,14 @@ impl DCompRenderer {
             width,
             height,
             force_sdr,
+            single_swapchain,
         };
         renderer.bind_target_bitmap()?;
         Ok(renderer)
+    }
+
+    pub fn is_single_swapchain(&self) -> bool {
+        self.single_swapchain
     }
 
     pub fn display_info(&self) -> DisplayColorInfo {
@@ -677,32 +717,7 @@ impl DCompRenderer {
     }
 
     pub fn display_refresh_hz(&self, rect: RECT) -> u32 {
-        use windows::Win32::Graphics::Gdi::{
-            EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromRect, DEVMODEW,
-            ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
-        };
-        unsafe {
-            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFOEXW::default();
-            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-            if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
-                let mut mode = DEVMODEW {
-                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-                    ..Default::default()
-                };
-                if EnumDisplaySettingsW(
-                    windows::core::PCWSTR(info.szDevice.as_ptr()),
-                    ENUM_CURRENT_SETTINGS,
-                    &mut mode,
-                )
-                .as_bool()
-                    && mode.dmDisplayFrequency >= 30
-                {
-                    return mode.dmDisplayFrequency.clamp(60, 240);
-                }
-            }
-        }
-        60
+        query_display_refresh_hz(rect)
     }
 
     /// Attach or detach the DirectComposition root visual from the HWND target without
@@ -873,10 +888,12 @@ impl DCompRenderer {
     /// Returns true if any overhead NPC caption is active or currently fading out.
     pub fn has_active_overhead(&self, snapshot: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
         if !snapshot.visible {
-            return self.overhead_slots.iter().any(|s| s.visible);
+            return self.overhead_slots.iter().any(|s| s.visible)
+                || (self.single_swapchain && self.overhead_anim.has_any());
         }
         if cfg.npc.display == ChannelDisplayMode::Off || cfg.render.opacity <= 0.01 {
-            return self.overhead_slots.iter().any(|s| s.visible);
+            return self.overhead_slots.iter().any(|s| s.visible)
+                || (self.single_swapchain && self.overhead_anim.has_any());
         }
         !snapshot.overhead_captions.is_empty()
             || self.overhead_anim.has_any()
@@ -897,6 +914,9 @@ impl DCompRenderer {
         cfg: &LeonidaConfig,
         dt_sec: f32,
     ) -> Result<bool> {
+        if self.single_swapchain {
+            return Ok(false);
+        }
         self.sync_config(cfg);
 
         let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
@@ -1136,6 +1156,15 @@ impl DCompRenderer {
                             offset_pt.y as f32,
                         ));
                         self.d2d_ctx.BeginDraw();
+                        self.d2d_ctx.PushAxisAlignedClip(
+                            &D2D_RECT_F {
+                                left: 0.0,
+                                top: 0.0,
+                                right: slot.surface_w as f32,
+                                bottom: slot.surface_h as f32,
+                            },
+                            D2D1_ANTIALIAS_MODE_ALIASED,
+                        );
                         self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
                             r: 0.0,
                             g: 0.0,
@@ -1168,7 +1197,10 @@ impl DCompRenderer {
                         );
                     }
 
-                    let end_draw = unsafe { self.d2d_ctx.EndDraw(None, None) };
+                    let end_draw = unsafe {
+                        self.d2d_ctx.PopAxisAlignedClip();
+                        self.d2d_ctx.EndDraw(None, None)
+                    };
                     unsafe {
                         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                         if let Some(ref main_bmp) = self.target_bitmap {
@@ -1281,6 +1313,9 @@ impl DCompRenderer {
         snapshot: &HudSnapshot,
         cfg: &LeonidaConfig,
     ) -> Result<bool> {
+        if self.single_swapchain {
+            return Ok(false);
+        }
         self.sync_config(cfg);
         let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
         let panel_alpha = (snapshot.lyrics.alpha * global_opacity).clamp(0.0, 1.0);
@@ -1412,6 +1447,15 @@ impl DCompRenderer {
                     offset_pt.y as f32,
                 ));
                 self.d2d_ctx.BeginDraw();
+                self.d2d_ctx.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: chrome_w as f32,
+                        bottom: chrome_h as f32,
+                    },
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
                 self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
                     r: 0.0,
                     g: 0.0,
@@ -1448,7 +1492,10 @@ impl DCompRenderer {
                 );
             }
 
-            let end_draw = unsafe { self.d2d_ctx.EndDraw(None, None) };
+            let end_draw = unsafe {
+                self.d2d_ctx.PopAxisAlignedClip();
+                self.d2d_ctx.EndDraw(None, None)
+            };
             unsafe {
                 self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                 if let Some(ref main_bmp) = self.target_bitmap {
@@ -1726,6 +1773,15 @@ impl DCompRenderer {
                             offset_pt.y as f32,
                         ));
                         self.d2d_ctx.BeginDraw();
+                        self.d2d_ctx.PushAxisAlignedClip(
+                            &D2D_RECT_F {
+                                left: 0.0,
+                                top: 0.0,
+                                right: slot.surface_w as f32,
+                                bottom: slot.surface_h as f32,
+                            },
+                            D2D1_ANTIALIAS_MODE_ALIASED,
+                        );
                         self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
                             r: 0.0,
                             g: 0.0,
@@ -1761,7 +1817,10 @@ impl DCompRenderer {
                         );
                     }
 
-                    let end_draw = unsafe { self.d2d_ctx.EndDraw(None, None) };
+                    let end_draw = unsafe {
+                        self.d2d_ctx.PopAxisAlignedClip();
+                        self.d2d_ctx.EndDraw(None, None)
+                    };
                     unsafe {
                         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                         if let Some(ref main_bmp) = self.target_bitmap {
@@ -1915,7 +1974,7 @@ impl DCompRenderer {
         &mut self,
         snapshot: &HudSnapshot,
         cfg: &LeonidaConfig,
-        _dt_sec: f32,
+        dt_sec: f32,
         elapsed_sec: f32,
     ) -> Result<bool> {
         self.sync_config(cfg);
@@ -1948,7 +2007,37 @@ impl DCompRenderer {
         }
 
         // Finish the draw and present healthy channels even if one text layout fails.
-        let mut draw_result = draw_hud_layers(
+        let mut draw_result = Ok(());
+        if self.single_swapchain && snapshot.settings.is_some() {
+            draw_result = draw_result
+                .and(
+                    draw_lyrics_inline(
+                        &self.d2d_ctx,
+                        &self.text_engine,
+                        &self.display_info,
+                        snapshot,
+                        cfg,
+                        w,
+                        h,
+                    )
+                    .context("draw_lyrics_inline failed"),
+                )
+                .and(
+                    draw_overhead_inline(
+                        &self.d2d_ctx,
+                        &self.text_engine,
+                        &self.display_info,
+                        &mut self.overhead_anim,
+                        snapshot,
+                        cfg,
+                        w,
+                        h,
+                        dt_sec,
+                    )
+                    .context("draw_overhead_inline failed"),
+                );
+        }
+        draw_result = draw_result.and(draw_hud_layers(
             &self.d2d_ctx,
             &self.text_engine,
             &self.display_info,
@@ -1957,7 +2046,36 @@ impl DCompRenderer {
             w,
             h,
             elapsed_sec,
-        );
+        ));
+        if self.single_swapchain && snapshot.settings.is_none() {
+            draw_result = draw_result
+                .and(
+                    draw_lyrics_inline(
+                        &self.d2d_ctx,
+                        &self.text_engine,
+                        &self.display_info,
+                        snapshot,
+                        cfg,
+                        w,
+                        h,
+                    )
+                    .context("draw_lyrics_inline failed"),
+                )
+                .and(
+                    draw_overhead_inline(
+                        &self.d2d_ctx,
+                        &self.text_engine,
+                        &self.display_info,
+                        &mut self.overhead_anim,
+                        snapshot,
+                        cfg,
+                        w,
+                        h,
+                        dt_sec,
+                    )
+                    .context("draw_overhead_inline failed"),
+                );
+        }
         if snapshot.visible && global_opacity > 0.01 {
             if let Some(probe) = snapshot.probe_status.as_deref().filter(|s| !s.is_empty()) {
                 let status = self.draw_probe_status(probe, w, h, ui_scale, global_opacity);
@@ -2003,27 +2121,15 @@ impl DCompRenderer {
         ui_scale: f32,
         opacity: f32,
     ) -> Result<()> {
-        let s = (width / 1920.0).min(height / 1080.0) * ui_scale;
-        let fmt = self.text_engine.create_format(
-            self.text_engine.ui_family(),
-            12.0 * s,
-            TextEngine::weight_normal(),
-            false,
-            crate::text::TextAlign::Right,
-            false,
-            false,
-        )?;
-        self.text_engine.draw_text_rect(
+        draw_probe_status_line(
             &self.d2d_ctx,
+            &self.text_engine,
+            &self.display_info,
             probe,
-            &fmt,
-            D2D_RECT_F {
-                left: width * 0.40,
-                top: 8.0 * s,
-                right: width - 16.0 * s,
-                bottom: 28.0 * s,
-            },
-            self.display_info.hex(0xA8B0BC, 0.72 * opacity),
+            width,
+            height,
+            ui_scale,
+            opacity,
         )
     }
 }
@@ -2035,6 +2141,499 @@ impl Drop for DCompRenderer {
             let _ = self.dcomp_device.Commit();
         }
     }
+}
+
+pub(crate) fn select_adapter_for_rect(rect: RECT) -> Option<IDXGIAdapter1> {
+    let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let mut best_adapter: Option<IDXGIAdapter1> = None;
+    let mut best_area: i64 = 0;
+
+    let mut adapter_idx = 0u32;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(adapter_idx) } {
+        adapter_idx += 1;
+        let mut output_idx = 0u32;
+        while let Ok(output) = unsafe { adapter.EnumOutputs(output_idx) } {
+            output_idx += 1;
+            if let Ok(desc) = unsafe { output.GetDesc() } {
+                let coords = desc.DesktopCoordinates;
+                let ox = (rect.right.min(coords.right) - rect.left.max(coords.left)).max(0) as i64;
+                let oy = (rect.bottom.min(coords.bottom) - rect.top.max(coords.top)).max(0) as i64;
+                let area = ox * oy;
+                if area > best_area {
+                    best_area = area;
+                    best_adapter = Some(adapter.clone());
+                }
+            }
+        }
+    }
+    best_adapter
+}
+
+pub(crate) fn query_display_refresh_hz(rect: RECT) -> u32 {
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromRect, DEVMODEW, ENUM_CURRENT_SETTINGS,
+        MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            let mut mode = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            if EnumDisplaySettingsW(
+                windows::core::PCWSTR(info.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+            .as_bool()
+                && mode.dmDisplayFrequency >= 30
+            {
+                return mode.dmDisplayFrequency.clamp(60, 240);
+            }
+        }
+    }
+    60
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_probe_status_line(
+    ctx: &ID2D1DeviceContext,
+    text_engine: &TextEngine,
+    display_info: &DisplayColorInfo,
+    probe: &str,
+    width: f32,
+    height: f32,
+    ui_scale: f32,
+    opacity: f32,
+) -> Result<()> {
+    let s = (width / 1920.0).min(height / 1080.0) * ui_scale;
+    let fmt = text_engine.create_format(
+        text_engine.ui_family(),
+        12.0 * s,
+        TextEngine::weight_normal(),
+        false,
+        crate::text::TextAlign::Right,
+        false,
+        false,
+    )?;
+    text_engine.draw_text_rect(
+        ctx,
+        probe,
+        &fmt,
+        D2D_RECT_F {
+            left: width * 0.40,
+            top: 8.0 * s,
+            right: width - 16.0 * s,
+            bottom: 28.0 * s,
+        },
+        display_info.hex(0xA8B0BC, 0.72 * opacity),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_lyrics_inline(
+    ctx: &ID2D1DeviceContext,
+    text_engine: &TextEngine,
+    display_info: &DisplayColorInfo,
+    snapshot: &HudSnapshot,
+    cfg: &LeonidaConfig,
+    width: f32,
+    height: f32,
+) -> Result<()> {
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(());
+    }
+    let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
+    let panel_alpha = (snapshot.lyrics.alpha * global_opacity).clamp(0.0, 1.0);
+    let window = LyricsWindow::new(
+        &snapshot.lyrics,
+        cfg.music.max_visible_lines.min(MAX_LYRICS_LINE_SLOTS),
+    );
+    let header = header_visible(&snapshot.lyrics, &cfg.music);
+    if !snapshot.visible
+        || !panel_visible(&snapshot.lyrics, &cfg.music, global_opacity)
+        || (!header && window.lines.is_empty())
+    {
+        return Ok(());
+    }
+
+    let LyricsViewport {
+        hud_scale,
+        pad_x,
+        panel_x,
+        panel_w,
+        lyrics_y,
+        lyrics_h,
+        veil_left,
+        veil_top,
+        veil_bottom,
+        ..
+    } = LyricsViewport::new(
+        width,
+        height,
+        cfg.render.ui_scale,
+        &cfg.music,
+        header,
+        !window.lines.is_empty(),
+    );
+
+    let _ = draw_contrast_veil(
+        ctx,
+        display_info,
+        D2D_RECT_F {
+            left: veil_left,
+            top: veil_top,
+            right: width,
+            bottom: veil_bottom,
+        },
+        panel_alpha,
+    );
+    if header {
+        let _ = draw_lyrics_header(
+            ctx,
+            text_engine,
+            display_info,
+            &snapshot.lyrics.track_title,
+            &snapshot.lyrics.artist,
+            panel_x,
+            lyrics_y - 10.0 * hud_scale,
+            panel_w,
+            hud_scale,
+            panel_alpha,
+        );
+    }
+
+    if window.lines.is_empty() || lyrics_h <= 0.0 {
+        return Ok(());
+    }
+
+    let main_font_px = 30.0 * hud_scale;
+    let english_font_px = 25.0 * hud_scale;
+    let secondary_font_px = 20.0 * hud_scale;
+    let intra_gap = 6.0 * hud_scale;
+    let text_w = (panel_w - 8.0 * hud_scale).max(1.0);
+
+    struct InlineLyric {
+        is_active: bool,
+        primary_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+        primary_h: f32,
+        secondary_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+        total_h: f32,
+    }
+
+    let mut prepared = Vec::with_capacity(window.lines.len());
+    let mut measure_inputs = Vec::with_capacity(window.lines.len());
+
+    for line in window.lines {
+        let is_active = window.active == Some(line.index);
+        let (primary_str, secondary_str) =
+            select_lyric_lines(&line.source, &line.translated, cfg.music.display, is_active);
+        if primary_str.is_empty() {
+            continue;
+        }
+
+        let p_px = if has_cjk(primary_str) {
+            main_font_px
+        } else {
+            english_font_px
+        };
+        let p_fam = if has_cjk(primary_str) {
+            text_engine.ui_family()
+        } else {
+            text_engine.english_family()
+        };
+        let p_fmt = text_engine.create_format(
+            p_fam,
+            p_px,
+            if is_active {
+                TextEngine::weight_medium()
+            } else {
+                TextEngine::weight_normal()
+            },
+            false,
+            TextAlign::Right,
+            true,
+            false,
+        )?;
+        let p_layout = text_engine.create_layout(primary_str, &p_fmt, text_w, p_px * 8.0)?;
+        let (_, ph) = TextEngine::measure_layout(&p_layout);
+
+        let (sec_layout, sh) = if let Some(sec) = secondary_str {
+            let s_fam = if has_cjk(sec) {
+                text_engine.ui_family()
+            } else {
+                text_engine.english_family()
+            };
+            let s_fmt = text_engine.create_format(
+                s_fam,
+                secondary_font_px,
+                TextEngine::weight_normal(),
+                !has_cjk(sec),
+                TextAlign::Right,
+                true,
+                false,
+            )?;
+            let sl = text_engine.create_layout(sec, &s_fmt, text_w, secondary_font_px * 8.0)?;
+            let (_, sh_raw) = TextEngine::measure_layout(&sl);
+            (Some(sl), sh_raw)
+        } else {
+            (None, 0.0)
+        };
+
+        let total_h = ph
+            + if sec_layout.is_some() {
+                intra_gap + sh
+            } else {
+                0.0
+            };
+
+        measure_inputs.push(LyricMeasureInput {
+            index: line.index,
+            height: total_h,
+        });
+        prepared.push(InlineLyric {
+            is_active,
+            primary_layout: p_layout,
+            primary_h: ph,
+            secondary_layout: sec_layout,
+            total_h,
+        });
+    }
+
+    let placed = window.place(&measure_inputs, lyrics_h, hud_scale);
+    let mut prev_transform = Matrix3x2::identity();
+    unsafe {
+        ctx.GetTransform(&mut prev_transform);
+        ctx.PushAxisAlignedClip(
+            &D2D_RECT_F {
+                left: panel_x - pad_x,
+                top: lyrics_y,
+                right: panel_x + panel_w + pad_x,
+                bottom: lyrics_y + lyrics_h,
+            },
+            D2D1_ANTIALIAS_MODE_ALIASED,
+        );
+    }
+
+    let draw_x = panel_x + panel_w - text_w;
+    let pivot_x = panel_x + panel_w;
+    for (p_line, item) in placed.iter().zip(prepared.iter()) {
+        let line_alpha = (p_line.target_opacity * panel_alpha).clamp(0.0, 1.0);
+        if line_alpha <= 0.01 {
+            continue;
+        }
+        let draw_y = lyrics_y + p_line.top;
+        let pivot_y = draw_y + item.total_h * 0.5;
+        let s = p_line.target_scale;
+        let scale_mat = Matrix3x2 {
+            M11: s,
+            M12: 0.0,
+            M21: 0.0,
+            M22: s,
+            M31: pivot_x * (1.0 - s),
+            M32: pivot_y * (1.0 - s),
+        };
+        unsafe {
+            ctx.SetTransform(&(scale_mat * prev_transform));
+        }
+
+        let fg_hex = if item.is_active { 0xFAFAFA } else { 0xE5E5E5 };
+        let _ = text_engine.draw_outlined_layout(
+            ctx,
+            &item.primary_layout,
+            draw_x,
+            draw_y,
+            display_info.hex(fg_hex, line_alpha),
+            outline_color(display_info, 0.88 * line_alpha),
+            if item.is_active {
+                1.4 * hud_scale
+            } else {
+                1.1 * hud_scale
+            },
+            if item.is_active { 1.2 * hud_scale } else { 0.0 },
+        );
+        if let Some(ref sl) = item.secondary_layout {
+            let _ = text_engine.draw_outlined_layout(
+                ctx,
+                sl,
+                draw_x,
+                draw_y + item.primary_h + intra_gap,
+                display_info.hex(0xE5E5E5, 0.90 * line_alpha),
+                outline_color(display_info, 0.80 * line_alpha),
+                1.1 * hud_scale,
+                0.0,
+            );
+        }
+    }
+
+    unsafe {
+        ctx.SetTransform(&prev_transform);
+        ctx.PopAxisAlignedClip();
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_overhead_inline(
+    ctx: &ID2D1DeviceContext,
+    text_engine: &TextEngine,
+    display_info: &DisplayColorInfo,
+    overhead_anim: &mut OverheadAnimator,
+    snapshot: &HudSnapshot,
+    cfg: &LeonidaConfig,
+    width: f32,
+    height: f32,
+    dt_sec: f32,
+) -> Result<()> {
+    let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
+    let incoming = if snapshot.visible
+        && global_opacity > 0.01
+        && cfg.npc.display != ChannelDisplayMode::Off
+    {
+        snapshot.overhead_captions.as_slice()
+    } else {
+        &[]
+    };
+    overhead_anim.step(incoming, &cfg.npc, dt_sec);
+
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(());
+    }
+
+    let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+    let hud_scale = (width / 1920.0).min(height / 1080.0) * ui_scale;
+    let pad_px = (12.0 * hud_scale).ceil().max(8.0);
+    let max_box_w = (460.0 * hud_scale)
+        .min(width * 0.36)
+        .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px);
+
+    let resolved = overhead_anim.resolved_captions();
+    let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
+
+    struct InlineOverhead {
+        entity_id: u32,
+        alpha: f32,
+        target_scale: f32,
+        layout: OverheadLayout,
+    }
+
+    let mut prepared: Vec<InlineOverhead> = Vec::with_capacity(limit);
+    let mut box_inputs: Vec<OverheadBoxInput> = Vec::with_capacity(limit);
+
+    for cap in &resolved {
+        if prepared.len() >= limit {
+            break;
+        }
+        let alpha = (cap.alpha * global_opacity).clamp(0.0, 1.0);
+        if alpha <= 0.01 {
+            continue;
+        }
+        let (primary_str, secondary_str) =
+            select_overhead_lines(&cap.source, &cap.translated, cfg.npc.display);
+        if primary_str.is_empty() {
+            continue;
+        }
+
+        let base_font_px = compute_overhead_font_px(
+            width,
+            height,
+            ui_scale,
+            snapshot.native_subtitle_size,
+            &cfg.npc,
+            1.0,
+        );
+        let font_px = base_font_px.round().max(12.0);
+        let target_scale = cap.distance_scale.clamp(0.60, MAX_DISTANCE_SCALE);
+        let layout = OverheadLayout::new(
+            text_engine,
+            (primary_str, secondary_str),
+            font_px,
+            max_box_w,
+            height,
+            hud_scale,
+            MAX_DISTANCE_SCALE,
+        )?;
+
+        box_inputs.push(OverheadBoxInput {
+            entity_id: cap.entity_id,
+            anchor_x: cap.screen_x * width,
+            anchor_y: cap.screen_y * height,
+            width: layout.width * target_scale,
+            height: layout.height * target_scale,
+            distance_m: cap.distance_m,
+        });
+        prepared.push(InlineOverhead {
+            entity_id: cap.entity_id,
+            alpha,
+            target_scale,
+            layout,
+        });
+    }
+
+    if prepared.is_empty() {
+        return Ok(());
+    }
+
+    let placed = solve_overhead_layout(&box_inputs, width, height, 10.0 * hud_scale);
+    let mut prev_transform = Matrix3x2::identity();
+    unsafe {
+        ctx.GetTransform(&mut prev_transform);
+    }
+
+    for p_box in &placed {
+        let Some(item) = prepared.iter().find(|p| p.entity_id == p_box.entity_id) else {
+            continue;
+        };
+        let pivot_x = p_box.rect.x + p_box.rect.w * 0.5;
+        let pivot_y = p_box.rect.y + p_box.rect.h;
+        let draw_x = pivot_x - max_box_w * 0.5;
+        let draw_y = pivot_y - item.layout.height;
+        let s = item.target_scale;
+        let scale_mat = Matrix3x2 {
+            M11: s,
+            M12: 0.0,
+            M21: 0.0,
+            M22: s,
+            M31: pivot_x * (1.0 - s),
+            M32: pivot_y * (1.0 - s),
+        };
+        unsafe {
+            ctx.SetTransform(&(scale_mat * prev_transform));
+        }
+
+        let outline_r = (item.layout.font_px * 0.065).clamp(1.2, 2.4);
+        let shadow_y = (item.layout.font_px * 0.08).clamp(1.2, 2.8);
+        let _ = text_engine.draw_outlined_layout(
+            ctx,
+            &item.layout.primary,
+            draw_x,
+            draw_y,
+            display_info.hex(0xFAFAFA, item.alpha),
+            outline_color(display_info, 0.92 * item.alpha),
+            outline_r,
+            shadow_y,
+        );
+        if let Some(ref sl) = item.layout.secondary {
+            let _ = text_engine.draw_outlined_layout(
+                ctx,
+                sl,
+                draw_x,
+                draw_y + item.layout.secondary_y,
+                display_info.hex(0xE2E2E6, 0.92 * item.alpha),
+                outline_color(display_info, 0.86 * item.alpha),
+                (outline_r * 0.85).max(1.0),
+                shadow_y * 0.75,
+            );
+        }
+    }
+
+    unsafe {
+        ctx.SetTransform(&prev_transform);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,5 +1,13 @@
 # Changelog · 更新记录
 
+## v0.2.8 (2026-12-23)
+
+**修复 DirectComposition 透明覆盖层在部分 Windows 11 24H2 / NVIDIA 环境下出现白色块与整屏泛白的问题，并新增可热切换的兼容渲染后端（#11）。** 移除 `WS_EX_NOREDIRECTIONBITMAP` 窗口上非法的 `SetLayeredWindowAttributes` 调用；修复三处 `IDCompositionSurface::BeginDraw` 缺失 `PushAxisAlignedClip` 导致的共享图集越界清屏；改为按目标窗口所在显示器匹配 `IDXGIAdapter1` 创建 D3D11 设备（避免双显卡笔记本跨卡合成），并在 SDR 模式下显式声明 `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` 以规避自动颜色管理（ACM）导致的画面泛白。同时在 `LeonidaSub.toml` 的 `[render]` 新增 `backend` 选项（支持 `"dcomp"`、`"single_swapchain"`、`"layered"`，保存即热切换无需重启游戏），其中 `"layered"` 走经典 Win32 `UpdateLayeredWindow` 路径，彻底绕开 DirectComposition 与 DWM MPO/Flip 管线。
+
+**Fixes white blocks and washed-out transparent overlays under Windows 11 24H2 / NVIDIA environments and adds hot-swappable fallback render backends (#11).** Removes the invalid `SetLayeredWindowAttributes` call on `WS_EX_NOREDIRECTIONBITMAP` windows, adds missing `PushAxisAlignedClip` / `PopAxisAlignedClip` guards around `IDCompositionSurface::BeginDraw` clears to prevent atlas over-clearing, matches the `IDXGIAdapter1` owning the target monitor (preventing cross-GPU composition on Optimus laptops), and explicitly sets `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` in SDR mode to prevent Windows 11 ACM washout. Also introduces `[render] backend` (`"dcomp"`, `"single_swapchain"`, or `"layered"`, hot-reloaded without restarting the game), where `"layered"` renders via classic Win32 `UpdateLayeredWindow` and completely bypasses DirectComposition and DWM MPO/Flip pipelines.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.7 (2026-12-22)
 
 **修复电影视角模式（Cinematic Camera）下电台字幕、滚动歌词与路人头顶浮字被隐藏的问题。** 此前电台与路人探测仅以 `CAM::IS_GAMEPLAY_CAM_RENDERING` 作为过场门控，导致玩家在驾驶或漫游时切换电影视角后被误判为过场动画而关闭覆盖层。现新增 `CAM::IS_CINEMATIC_CAM_RENDERING`（`0xCE552407408387F8`）联合判定，电影视角下车台对白、歌词与路人 3D 浮字均正常显示，同时保持剧情过场动画期间自动隐藏。

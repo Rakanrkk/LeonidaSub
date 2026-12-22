@@ -14,7 +14,7 @@ use leonida_core::snapshot::{
 use leonida_core::{joaat, partial_joaat};
 use leonida_db::{PoliceDispatchFsm, SubtitleDatabase};
 use leonida_vicehook::memory::{
-    is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_count,
+    begin_frame, is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_stats,
 };
 use leonida_vicehook::natives;
 use leonida_vicehook::types::{Entity, Ped};
@@ -162,6 +162,9 @@ pub struct LiveProbeEngine {
     perf_sum_radio_us: u64,
     perf_sum_ped_us: u64,
     perf_sum_police_us: u64,
+    perf_max_radio_us: u64,
+    perf_max_ped_us: u64,
+    perf_max_police_us: u64,
     perf_last_ped_hits: usize,
     perf_initial_windows: u8,
 }
@@ -221,6 +224,9 @@ impl LiveProbeEngine {
             perf_sum_radio_us: 0,
             perf_sum_ped_us: 0,
             perf_sum_police_us: 0,
+            perf_max_radio_us: 0,
+            perf_max_ped_us: 0,
+            perf_max_police_us: 0,
             perf_last_ped_hits: 0,
             perf_initial_windows: 5,
         }
@@ -235,6 +241,7 @@ impl LiveProbeEngine {
         smoke_preview: bool,
     ) {
         let now = Instant::now();
+        begin_frame();
         let was_preview = std::mem::replace(&mut self.preview_active, smoke_preview);
         if smoke_preview {
             if !was_preview || snapshot.native_subtitle_size != cfg.npc.native_subtitle_size {
@@ -320,11 +327,20 @@ impl LiveProbeEngine {
         self.perf_sum_radio_us += radio_us;
         self.perf_sum_ped_us += ped_us;
         self.perf_sum_police_us += pol_us;
+        if radio_us > self.perf_max_radio_us {
+            self.perf_max_radio_us = radio_us;
+        }
+        if ped_us > self.perf_max_ped_us {
+            self.perf_max_ped_us = ped_us;
+        }
+        if pol_us > self.perf_max_police_us {
+            self.perf_max_police_us = pol_us;
+        }
         if total_us > self.perf_max_total_us {
             self.perf_max_total_us = total_us;
         }
         if self.perf_window_start.elapsed().as_secs() >= 3 && self.perf_ticks > 0 {
-            let vq_calls = take_virtual_query_count();
+            let (vq_calls, vq_total_us, vq_max_us) = take_virtual_query_stats();
             let force_window = self.perf_initial_windows > 0;
             if force_window {
                 self.perf_initial_windows -= 1;
@@ -336,13 +352,16 @@ impl LiveProbeEngine {
             {
                 let n = self.perf_ticks as u64;
                 self.logger.line(&format!(
-                    "[PERF] ticks={n} avg_total={}us max_total={}us (radio={}us ped={}us[hits={}] police={}us) vq={vq_calls}",
+                    "[PERF] ticks={n} avg_total={}us max_total={}us (radio={}us/max={}us ped={}us/max={}us[hits={}] police={}us/max={}us) vq={vq_calls}({vq_total_us}us/max={vq_max_us}us)",
                     self.perf_sum_total_us / n,
                     self.perf_max_total_us,
                     self.perf_sum_radio_us / n,
+                    self.perf_max_radio_us,
                     self.perf_sum_ped_us / n,
+                    self.perf_max_ped_us,
                     self.perf_last_ped_hits,
                     self.perf_sum_police_us / n,
+                    self.perf_max_police_us,
                 ));
             }
             self.perf_window_start = Instant::now();
@@ -352,6 +371,9 @@ impl LiveProbeEngine {
             self.perf_sum_radio_us = 0;
             self.perf_sum_ped_us = 0;
             self.perf_sum_police_us = 0;
+            self.perf_max_radio_us = 0;
+            self.perf_max_ped_us = 0;
+            self.perf_max_police_us = 0;
         }
 
         // Never draw continuous changing clock text on screen (breaks 4x MFG DWM Flip Metering);

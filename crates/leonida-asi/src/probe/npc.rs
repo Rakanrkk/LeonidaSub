@@ -446,15 +446,17 @@ impl LiveProbeEngine {
             if self.resolve_ped(ped) != Some(cped) {
                 return None;
             }
-            return natives::get_world_position_of_entity_bone(ped, bone).or_else(|| {
-                natives::get_entity_coords(ped, true).map(|mut p| {
-                    p.z += DEFAULT_HEAD_Z_FALLBACK;
-                    p
-                })
-            });
         }
-        let [x, y, z] = unsafe { self.get_cped_bone_world_pos(cped, bone as u32) }?;
-        Some(ScrVector3::new(x, y, z))
+        if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(cped, bone as u32) } {
+            return Some(ScrVector3::new(x, y, z));
+        }
+        let ped = ped?;
+        natives::get_world_position_of_entity_bone(ped, bone).or_else(|| {
+            natives::get_entity_coords(ped, true).map(|mut p| {
+                p.z += DEFAULT_HEAD_Z_FALLBACK;
+                p
+            })
+        })
     }
 
     fn project_speaker(

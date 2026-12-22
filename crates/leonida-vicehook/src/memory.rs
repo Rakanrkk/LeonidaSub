@@ -3,7 +3,7 @@
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
@@ -18,79 +18,167 @@ const READABLE_PROTECT_MASK: u32 = PAGE_READONLY.0
     | PAGE_EXECUTE_READWRITE.0
     | PAGE_EXECUTE_WRITECOPY.0;
 
-const MRU_REGION_SLOTS: usize = 16;
-const REGION_CACHE_SLOTS: usize = 256;
+const MRU_REGION_SLOTS: usize = 64;
+const REGION_CACHE_SLOTS: usize = 2048;
 const REGION_CACHE_MASK: usize = REGION_CACHE_SLOTS - 1;
-const REGION_CACHE_TTL: Duration = Duration::from_secs(1);
+const NEG_CACHE_SLOTS: usize = 64;
+const NEG_CACHE_MASK: usize = NEG_CACHE_SLOTS - 1;
+const LARGE_REGION_BYTES: usize = 256 * 1024;
+const LARGE_REGION_TTL_MS: u64 = 300_000;
+const SMALL_REGION_TTL_MS: u64 = 30_000;
+const NEG_CACHE_TTL_MS: u64 = 2_000;
+const CLOCK_REFRESH_OPS: u32 = 1024;
 const MIN_USER_ADDR: usize = 0x1_0000;
 const MAX_USER_ADDR: usize = 0x7FFF_FFFF_0000;
 
+#[derive(Clone, Copy, Default)]
+struct CachedRegion {
+    base: usize,
+    limit: usize,
+    expires_ms: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NegPage {
+    page: usize,
+    expires_ms: u64,
+}
+
 struct ReadableRegionCache {
-    /// Small MRU array of full VirtualQuery regions (`[base, limit)`).
-    /// Hits in ~10 ns for any pointer inside large multi-megabyte heap allocations.
-    mru: [(usize, usize); MRU_REGION_SLOTS],
+    epoch: Instant,
+    now_ms: u64,
+    ops_since_clock: u32,
+    mru: [CachedRegion; MRU_REGION_SLOTS],
     mru_next: usize,
-    entries: [(usize, usize); REGION_CACHE_SLOTS],
-    expires_at: Instant,
+    entries: [CachedRegion; REGION_CACHE_SLOTS],
+    neg_pages: [NegPage; NEG_CACHE_SLOTS],
     vq_calls: u64,
+    vq_total_us: u64,
+    vq_max_us: u64,
 }
 
 impl ReadableRegionCache {
     fn new() -> Self {
         Self {
-            mru: [(0, 0); MRU_REGION_SLOTS],
+            epoch: Instant::now(),
+            now_ms: 0,
+            ops_since_clock: 0,
+            mru: [CachedRegion::default(); MRU_REGION_SLOTS],
             mru_next: 0,
-            entries: [(0, 0); REGION_CACHE_SLOTS],
-            expires_at: Instant::now() + REGION_CACHE_TTL,
+            entries: [CachedRegion::default(); REGION_CACHE_SLOTS],
+            neg_pages: [NegPage::default(); NEG_CACHE_SLOTS],
             vq_calls: 0,
+            vq_total_us: 0,
+            vq_max_us: 0,
+        }
+    }
+
+    #[inline]
+    fn refresh_clock(&mut self) -> u64 {
+        self.now_ms = self.epoch.elapsed().as_millis() as u64;
+        self.ops_since_clock = 0;
+        self.now_ms
+    }
+
+    #[inline]
+    fn current_ms(&mut self) -> u64 {
+        self.ops_since_clock = self.ops_since_clock.wrapping_add(1);
+        if self.ops_since_clock >= CLOCK_REFRESH_OPS {
+            self.refresh_clock()
+        } else {
+            self.now_ms
         }
     }
 
     #[inline]
     fn slot_idx(addr: usize) -> usize {
-        ((addr >> 16) ^ (addr >> 24)) & REGION_CACHE_MASK
+        ((addr >> 16) ^ (addr >> 24) ^ (addr >> 32)) & REGION_CACHE_MASK
     }
 
     #[inline]
-    fn contains(&mut self, addr: usize, end: usize) -> bool {
-        let now = Instant::now();
-        if now >= self.expires_at {
-            self.mru = [(0, 0); MRU_REGION_SLOTS];
-            self.mru_next = 0;
-            self.entries = [(0, 0); REGION_CACHE_SLOTS];
-            self.expires_at = now + REGION_CACHE_TTL;
-            return false;
-        }
-        for &(base, limit) in &self.mru {
-            if base != 0 && addr >= base && end <= limit {
-                return true;
+    fn neg_idx(page: usize) -> usize {
+        ((page >> 12) ^ (page >> 20)) & NEG_CACHE_MASK
+    }
+
+    #[inline]
+    fn lookup(&mut self, addr: usize, end: usize) -> Option<bool> {
+        let now = self.current_ms();
+        for entry in &self.mru {
+            if entry.base != 0 && addr >= entry.base && end <= entry.limit && now < entry.expires_ms
+            {
+                return Some(true);
             }
         }
         let idx = Self::slot_idx(addr);
-        let (base, limit) = self.entries[idx];
-        if base != 0 && addr >= base && end <= limit {
-            return true;
+        for probe in 0..4 {
+            let entry = self.entries[(idx + probe) & REGION_CACHE_MASK];
+            if entry.base != 0 && addr >= entry.base && end <= entry.limit && now < entry.expires_ms
+            {
+                return Some(true);
+            }
         }
-        let (base2, limit2) = self.entries[(idx + 1) & REGION_CACHE_MASK];
-        base2 != 0 && addr >= base2 && end <= limit2
+        let page = addr & !0xFFF;
+        let neg = self.neg_pages[Self::neg_idx(page)];
+        if neg.page == page && now < neg.expires_ms {
+            return Some(false);
+        }
+        None
     }
 
     #[inline]
-    fn insert(&mut self, addr: usize, base: usize, limit: usize) {
+    fn insert_positive(&mut self, addr: usize, base: usize, limit: usize) {
         if base == 0 || limit <= base {
             return;
         }
+        let now = self.refresh_clock();
+        let ttl = if limit - base >= LARGE_REGION_BYTES {
+            LARGE_REGION_TTL_MS
+        } else {
+            SMALL_REGION_TTL_MS
+        };
+        let rec = CachedRegion {
+            base,
+            limit,
+            expires_ms: now.saturating_add(ttl),
+        };
         let idx = Self::slot_idx(addr);
-        self.entries[idx] = (base, limit);
-        // Keep full regions >= 64 KB (or any distinct region) in MRU so cross-64KB pointers inside the same
-        // multi-MB heap segment never re-trigger VirtualQuery.
-        for &(mb, ml) in &self.mru {
-            if mb == base && ml == limit {
+        let mut target = idx;
+        for probe in 0..4 {
+            let slot = (idx + probe) & REGION_CACHE_MASK;
+            let cur = self.entries[slot];
+            if cur.base == 0 || cur.base == base || now >= cur.expires_ms {
+                target = slot;
+                break;
+            }
+        }
+        self.entries[target] = rec;
+        for entry in &mut self.mru {
+            if entry.base == base && entry.limit == limit {
+                entry.expires_ms = rec.expires_ms;
                 return;
             }
         }
-        self.mru[self.mru_next] = (base, limit);
+        self.mru[self.mru_next] = rec;
         self.mru_next = (self.mru_next + 1) % MRU_REGION_SLOTS;
+    }
+
+    #[inline]
+    fn insert_negative(&mut self, addr: usize) {
+        let now = self.refresh_clock();
+        let page = addr & !0xFFF;
+        self.neg_pages[Self::neg_idx(page)] = NegPage {
+            page,
+            expires_ms: now.saturating_add(NEG_CACHE_TTL_MS),
+        };
+    }
+
+    #[inline]
+    fn record_vq(&mut self, elapsed_us: u64) {
+        self.vq_calls += 1;
+        self.vq_total_us += elapsed_us;
+        if elapsed_us > self.vq_max_us {
+            self.vq_max_us = elapsed_us;
+        }
     }
 }
 
@@ -98,19 +186,33 @@ thread_local! {
     static REGION_CACHE: RefCell<ReadableRegionCache> = RefCell::new(ReadableRegionCache::new());
 }
 
+/// Update the thread-local cache timestamp once per frame so hot `is_readable` calls avoid `Instant::now()`.
+pub fn begin_frame() {
+    REGION_CACHE.with(|c| {
+        c.borrow_mut().refresh_clock();
+    });
+}
+
 /// Read and reset the thread-local `VirtualQuery` kernel syscall counter for profiling.
 pub fn take_virtual_query_count() -> u64 {
+    take_virtual_query_stats().0
+}
+
+/// Read and reset `(calls, total_us, max_us)` for `VirtualQuery` syscalls on this thread.
+pub fn take_virtual_query_stats() -> (u64, u64, u64) {
     REGION_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
-        let n = cache.vq_calls;
+        let stats = (cache.vq_calls, cache.vq_total_us, cache.vq_max_us);
         cache.vq_calls = 0;
-        n
+        cache.vq_total_us = 0;
+        cache.vq_max_us = 0;
+        stats
     })
 }
 
 /// Check whether `[addr, addr + len)` is committed and readable according to `VirtualQuery`,
-/// accelerated by an O(1) 256-slot thread-local region cache (1s TTL) so hot loops never hammer
-/// Windows's per-process VAD lock on 100+ GB virtual-memory processes.
+/// accelerated by a per-slot expiring thread-local region cache so hot loops avoid Windows's
+/// per-process VAD lock on 100+ GB virtual-memory processes.
 pub fn is_readable(addr: usize, len: usize) -> bool {
     if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&addr) || len == 0 {
         return false;
@@ -122,15 +224,14 @@ pub fn is_readable(addr: usize, len: usize) -> bool {
         return false;
     }
 
-    let cached = REGION_CACHE.with(|c| c.borrow_mut().contains(addr, end));
-    if cached {
-        return true;
+    if let Some(hit) = REGION_CACHE.with(|c| c.borrow_mut().lookup(addr, end)) {
+        return hit;
     }
 
     let mut cur = addr;
     while cur < end {
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
-        REGION_CACHE.with(|c| c.borrow_mut().vq_calls += 1);
+        let t0 = Instant::now();
         let queried = unsafe {
             VirtualQuery(
                 Some(cur as *const c_void),
@@ -138,26 +239,33 @@ pub fn is_readable(addr: usize, len: usize) -> bool {
                 size_of::<MEMORY_BASIC_INFORMATION>(),
             )
         };
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        REGION_CACHE.with(|c| c.borrow_mut().record_vq(elapsed_us));
         if queried == 0 {
+            REGION_CACHE.with(|c| c.borrow_mut().insert_negative(cur));
             return false;
         }
         if mbi.State != MEM_COMMIT {
+            REGION_CACHE.with(|c| c.borrow_mut().insert_negative(cur));
             return false;
         }
         let prot = mbi.Protect.0;
         if (prot & PAGE_NOACCESS.0) != 0 || (prot & PAGE_GUARD.0) != 0 {
+            REGION_CACHE.with(|c| c.borrow_mut().insert_negative(cur));
             return false;
         }
         if (prot & READABLE_PROTECT_MASK) == 0 {
+            REGION_CACHE.with(|c| c.borrow_mut().insert_negative(cur));
             return false;
         }
 
         let region_base = mbi.BaseAddress as usize;
         let region_end = region_base.saturating_add(mbi.RegionSize);
         if region_end <= cur {
+            REGION_CACHE.with(|c| c.borrow_mut().insert_negative(cur));
             return false;
         }
-        REGION_CACHE.with(|c| c.borrow_mut().insert(cur, region_base, region_end));
+        REGION_CACHE.with(|c| c.borrow_mut().insert_positive(cur, region_base, region_end));
         cur = region_end;
     }
     true
@@ -364,6 +472,34 @@ mod tests {
         let instr_addr = buf.as_ptr() as usize + off;
         let resolved = resolve_rip_rel32(instr_addr, 3, 7).expect("rip rel32");
         assert_eq!(resolved, instr_addr + 7 + 0x10);
+    }
+
+    #[test]
+    fn region_cache_eliminates_repeated_virtual_queries_and_caches_negatives() {
+        let val: u64 = 0x1234_5678_9ABC_DEF0;
+        let addr = &val as *const u64 as usize;
+        begin_frame();
+        let _ = take_virtual_query_stats();
+
+        assert!(is_readable(addr, size_of::<u64>()));
+        let (first_calls, _, _) = take_virtual_query_stats();
+        assert!(first_calls <= 1);
+
+        for _ in 0..100 {
+            assert!(is_readable(addr, size_of::<u64>()));
+        }
+        let (cached_calls, _, _) = take_virtual_query_stats();
+        assert_eq!(cached_calls, 0);
+
+        // High unmapped user-space address should hit negative cache on repeat queries.
+        let unmapped = 0x7000_1234_5000usize;
+        assert!(!is_readable(unmapped, 8));
+        let _ = take_virtual_query_stats();
+        for _ in 0..100 {
+            assert!(!is_readable(unmapped, 8));
+        }
+        let (neg_calls, _, _) = take_virtual_query_stats();
+        assert_eq!(neg_calls, 0);
     }
 
     #[test]

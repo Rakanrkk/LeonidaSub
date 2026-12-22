@@ -3,85 +3,65 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download for Windows x64</b></a> &nbsp;·&nbsp;
-  <a href="#installation">Install</a> · <a href="docs/settings.md">In-game settings</a> · <a href="#updating-and-removal">Update or remove</a>
+  <b>简体中文</b> · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?color=ce5578&amp;label=LeonidaSub"></a>
-  <a href="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml"><img alt="Windows CI" src="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases"><img alt="最新发行版" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?color=ce5578&amp;label=LeonidaSub"></a>
+  <a href="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml"><img alt="构建状态" src="https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5466a4"></a>
+  <img alt="GTA VI 1.0.2.1" src="https://img.shields.io/badge/GTA%20VI-1.0.2.1-3c3c3c">
 </p>
 
-**LeonidaSub** puts Chinese subtitles above the people talking on the streets of Grand Theft Auto VI. Follow a conversation as the speakers walk past, even when another group starts talking nearby. Car radio, police dispatch and song lyrics have separate controls. All four channels work offline once installed.
+<p align="center">
+  <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>下载 Windows 安装器</b></a> ·
+  <a href="#安装">安装</a> · <a href="#默认按键">按键</a> · <a href="#欢迎提-issue-和-pr">参与</a> · <a href="#来源与致谢">致谢</a>
+</p>
 
-## Gameplay
+**LeonidaSub** 是 GTA VI PC 版（`1.0.2.1`）的游戏内字幕 `.asi` 模组，同时显示四路字幕：车载电台对白、右侧滚动的双语歌词、跟着路人走的头顶字幕，以及警用无线电配左上角战术情报卡。它直接读取游戏音频状态，用本地 DirectComposition 分层覆盖层绘制，不开外置窗口抢焦点，也不靠语音识别，所以没有识别延迟。
 
-**Full walkthrough · 2:04**　00:00 Pedestrians · 00:09 Radio · 00:21 Lyrics · 00:25 Dispatch · 00:43 Preview · 00:59 Settings · 01:43 Setup
+![夜店门口四人聊天，坐在台阶上的路人头顶显示“你平时都是怎么举铁的？”](docs/assets/pedestrians.jpg)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/crowd.jpg" alt="两组路人同时交谈，字幕分别出现在各自头顶"></td>
+    <td width="50%"><img src="docs/assets/dispatch.png" alt="左侧战术情报卡，右侧车台与警频字幕"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>街角和露台两拨人同时说话</sub></td>
+    <td align="center"><sub>战术情报卡、车台与警频</sub></td>
+  </tr>
+</table>
 
 https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
-*Single-player footage with close-ups of street conversations. All four channels use live captions. The lyrics clip uses replacement music. Settings were recorded on a development build, followed by the v0.2.0 installer windows.*
-
-![Four pedestrians outside a club, with a question about lifting weights above the seated speaker](docs/assets/pedestrians.jpg)
-
-<details>
-<summary><b>Street conversations · 16-second teaser</b></summary>
-
-https://github.com/user-attachments/assets/3d227ced-ae4c-4da7-a8ce-b843048562b3
-
-*Cropped from 4K gameplay with `npc.scale_multiplier = 1.32`.*
-
-</details>
-
-<details>
-<summary><b>Two groups talking at once · radio and dispatch layout</b></summary>
-
-![Two conversations outside a club, each with its own captions](docs/assets/crowd.jpg)
-
-*The couple on the left and the group on the terrace are talking at the same time.*
-
-![Dispatch board, car radio above a clear dialogue band and police radio below it](docs/assets/dispatch.png)
-
-*Two crops from the in-game preview renderer. The space between the two broadcasts belongs to the game's own dialogue.*
-
-</details>
-
-The subtitle libraries come from [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus). The layouts build on [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay). [Project origins and credits](#project-origins-and-credits)
-
-| Channel | Where it appears |
+| 频道 | 显示方式 |
 | --- | --- |
-| Pedestrians | Short lines follow the person speaking, with distance fading and overlap handling. |
-| Car radio | News, ads and presenters above the game's dialogue. |
-| Police radio | Centered below dialogue, with the same type, outline and speaker treatment as the car radio. |
-| Music | Lyrics scroll on the right. The current line can show both languages. |
+| 路人对话 | 跟随说话人，随距离淡出，多人同时开口时错开排列 |
+| 汽车电台 | 主持人、新闻、广告字幕居中，位于原生对白上方 |
+| 警用电台 | 居中位于原生对白下方；追捕中的目击位置、车辆、衣着和增援汇总到战术情报卡，消星时清空 |
+| 歌词 | 在画面右侧滚动，当前句可同时显示原文和译文 |
 
-**Dispatch board.** Sightings, locations, vehicle descriptions, clothing and unit reports stay on screen during a pursuit, even when the radio goes quiet. A clock marks older reports. Corrections and withdrawals update the relevant details. The board clears when the pursuit ends. A change in wanted level alone leaves it hidden, and the game draws the stars.
+## 兼容环境
 
-## Installation
+- 游戏：GTA VI PC 单人游戏 `1.0.2.1`（PE 时间戳 `1794606036`），Windows x64
+- 兼容层：`VODKA`（`0.8` / `0.9+`）、`VISE`（`0.9+`）、`Larp`、`Darner`、`VIctory`
+- 插件加载：[ViceHook](https://github.com/0x000NULL/vicehook)，推荐 `0.28+`，游戏内按 `Insert` 热重载
 
-Tested in single-player on Windows x64 with GTA VI build `1.0.2.1` (PE timestamp `1794606036`), Larp and ViceHook `0.3.4`. Other builds and compatibility layers need separate testing.
+## 安装
 
-### Windows installer
+### 推荐：图形安装器
 
-1. Close the game. Download and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe). [Release notes and checksums](https://github.com/Rakanrkk/LeonidaSub/releases/latest)
-2. Setup looks for the game and ViceHook. Check the plugin directory and click **Install** (一键安装). If you have multiple copies, choose the one you launch the game with.
-3. During single-player gameplay, press **End** to preview the layout and again to return to live captions. From v0.2.0, press `\` for [in-game settings](docs/settings.md).
+1. 退出游戏，下载并运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[更新记录与校验值](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
+2. 安装器会找到游戏和 `ViceHook.dll` 所在目录，点 **一键安装**。它会复用已有的四路字幕库，找不到时自动从 [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus/releases) 拉取并校验，下载约 165 MiB，请预留 3 GiB。
+3. 进游戏按 `End` 预览排布，再按一次回到实况；按 `\` 打开毛玻璃设置面板。
 
-Setup reuses a working four-channel library. To point it to GSO’s `db/GameSub`, click **选择已有字幕库** (Choose existing library). If no complete library is available, setup automatically downloads and verifies all four channels from [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). Allow about 165 MiB of network traffic and 3 GiB of free space.
-
-**Slow or offline connection?** With Setup v0.2.0 or later, place the original subtitle ZIPs beside the EXE without renaming them. Setup downloads only the missing parts. Run it again after an interruption to reuse verified downloads. [Download and recovery details](docs/installer.md#slow-or-interrupted-connections)
-
-**ViceHook not found?** Select the game or plugin folder containing `ViceHook.dll`. If ViceHook is missing, [install it for your compatibility layer](https://github.com/0x000NULL/vicehook#install), then run setup again.
-
-Music and radio include Simplified and Traditional Chinese. Pedestrians and police use Simplified Chinese when Traditional Chinese is selected. Source text is available where the database provides it. [Credits and data terms](NOTICE.md#english)
+升级时再次运行最新安装器，选原来的目录即可，设置和字幕库会保留。安装器还提供离线修复和卸载。网络不好时，把字幕 ZIP 保留原文件名放在安装器旁边，它只补缺的部分（[说明](docs/installer.md#slow-or-interrupted-connections)）。
 
 <details>
-<summary><b>Manual ZIP installation</b></summary>
+<summary><b>手动安装：ZIP + 命令行</b></summary>
 
-1. Set up [ViceHook](https://github.com/0x000NULL/vicehook#install) for your compatibility layer. Find the active plugin directory containing `ViceHook.dll`. Install LeonidaSub in that directory only.
-2. Download [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip). Extract to a temporary folder. For a first install, copy these files into the plugin directory.
+1. 下载 [LeonidaSub-windows-x64.zip](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip)，把里面的文件复制到 `ViceHook.dll` 所在目录：
    ```text
    LeonidaSub.asi
    LeonidaSub.toml
@@ -90,95 +70,67 @@ Music and radio include Simplified and Traditional Chinese. Pedestrians and poli
    install-subtitles.bat
    update-leonidasub.bat
    ```
-3. Run `install-subtitles.bat` in that directory. Choose **1** for all channels (about 165 MiB to download, reserve 3 GiB) or **2** to skip police (about 30 MiB, reserve 200 MiB). The installer creates `LeonidaSub/db/`. To reuse a compatible GameSub library, set `general.db_dir` to its absolute path instead. For GSO, choose the prepared `db/GameSub` folder.
-4. Start the game and return to gameplay. Press **End** to check the layout. Press it again to leave the sample and listen for a broadcast.
+2. 双击 `install-subtitles.bat`：选 **1** 装四路字幕，选 **2** 跳过警频（约 30 MiB）。字幕库保存在 `LeonidaSub/db/`，已有兼容库时把 `general.db_dir` 指过去即可。
+3. 以后更新运行 `update-leonidasub.bat`，或直接用 `leonidasub-pack.exe` 命令行。
 
-</details>
-
-<details>
-<summary><b>Optional fix for missing radio programs</b></summary>
-
-If you hear news, ads or presenters but see no captions, run this once in PowerShell from the plugin directory after installing the databases. Replace the example paths with your local `audio.rpf` and the database root containing `radio`.
+电台节目听得到却没字幕时，可以生成录音索引，重启游戏生效（[匹配原理](docs/m0-analysis.md)）：
 
 ```powershell
 .\leonidasub-pack.exe index-radio "D:\Games\Example\audio.rpf" ".\LeonidaSub\db"
 ```
 
-Restart the game. The command reads metadata offline for the supported 1.0.2.1 layout and writes only `radio/recordings.v1.json` in the database folder. It leaves an existing index alone if the layout is unsupported. Rerun after an audio revision change. Move the JSON file out of that folder to return to the usual lookup. [How matching works](docs/m0-analysis.en.md#playback-position-and-track-lookup)
-
 </details>
 
-## Controls
+## 默认按键
 
-Press `\` to open or close [in-game settings](docs/settings.md). **End** changes pages, **PgUp / PgDn** select a row and **− / =** adjust it. Changes are saved automatically. With the panel closed, use these shortcuts.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/settings-zh-Hans-subtitles.png" alt="字幕设置页"></td>
+    <td width="50%"><img src="docs/assets/settings-zh-Hans-appearance.png" alt="外观设置页"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/settings-zh-Hans-shortcuts.png" alt="快捷键设置页"></td>
+    <td width="50%"><img src="docs/assets/settings-zh-Hans-conflict.png" alt="按键冲突设置页"></td>
+  </tr>
+</table>
 
-![Settings showing the preferred subtitle language and the translation available for each channel](docs/assets/settings-en-subtitles.png)
-
-| Key | Effect |
+| 按键 | 功能 |
 | --- | --- |
-| Semicolon `;` | Cycle through installed subtitle languages. |
-| **Page Up** | Show or hide the overlay. |
-| **Page Down** | Switch radio, pedestrian and police text between translation and bilingual. Leaves lyrics, source-only and disabled channels alone. |
-| **End** | Toggle the layout preview with original sample text. |
-| **Pause** | Write diagnostics to `LeonidaSub.probe.log` during gameplay. |
-| **Insert** | Reload **all** ViceHook plugins with the default ViceHook binding. |
+| `\` | 打开或关闭[游戏内设置](docs/settings.zh-CN.md)，面板内 `End` 换页、`PgUp` / `PgDn` 选行、`-` / `=` 调整 |
+| `End` | 开关排布预览 |
+| `;` | 切换已安装的字幕语言 |
+| `Page Up` | 显示或隐藏全部字幕 |
+| `Page Down` | 车台、路人、警频在译文和双语之间切换 |
+| `Pause` | 把诊断信息写入 `LeonidaSub.probe.log` |
+| `Insert` | ViceHook 热重载全部插件 |
 
-You can also edit [LeonidaSub.toml](LeonidaSub.example.toml). Most changes apply within a second. Reload the plugin after changing fonts or replacing database files in place. Versions through v0.1.6 use the file to save preferences.
+设置自动保存，也可以直接改 [LeonidaSub.toml](LeonidaSub.example.toml)，多数项约一秒生效。
 
-<details>
-<summary><b>Languages, placement and independent switches</b></summary>
+## 欢迎提 Issue 和 PR
 
-Each of `music`, `radio`, `npc` and `police` has a `display` option. Choose `target_only`, `source_only`, `bilingual` or `off`. Missing text falls back to the other available line.
+这个模组是边玩边修出来的，很多问题只有在你的机器、你的兼容层上才会冒出来，所以特别需要大家帮忙。
 
-From v0.1.6, calls that start at zero stars are hidden by default. If you hear dispatch outside a pursuit, set `show_ambient_captions = true` under `[police]`. The game can advance a call's timer even when you cannot hear it.
+**遇到问题就直接[开个 Issue](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose)。** 漏字、时间轴对不上、换了兼容层或新版本后窗口不对、崩溃，都算。顺手附上 `mods/LeonidaSub.probe.log`（游戏里按 `Pause` 能写一份）和兼容层版本号，我查起来会快很多。
 
-The board keeps the latest reports until the pursuit ends. For the previous timeout behavior, set `keep_intel_until_clear = false` in `[police]`.
+**有想法也欢迎直接发 PR。** 改匹配规则、调 HUD 的视觉、补一门界面语言，或者顺手修个小毛病都很好。Windows 上 MSVC 构建和从其他系统用 `x86_64-pc-windows-gnu` 交叉编译都已经跑通，环境搭起来不麻烦，步骤见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 
-To keep police speech alone, edit the existing section.
+译文本身的错字和用词，请提到[社区翻译仓库](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues)。
 
-```toml
-[police]
-display = "bilingual"
-show_caption = true
-show_status_card = false
-show_major_event_banner = false
-```
+## 来源与致谢
 
-Set the board's `anchor` to `top_left`, `top_right`, `bottom_left`, `bottom_right`, `above_minimap` or `below_wanted`. Right-side positions move left while lyrics occupy that space. Placement uses reserved screen areas. Custom HUDs and safe-zone settings can change the fit.
+LeonidaSub 建立在社区已有的工作之上，四部分来源和许可各自独立：
 
-`general.language` defaults to `zh-Hans`. Use `zh-Hant` for Traditional Chinese. Match `npc.native_subtitle_size` to your game setting manually. Set `music.show_header_card = true` for track and artist names. If another mod uses the same keys, close its menu or adjust `[hotkeys]`.
+| 部分 | 作者 | 许可 |
+| --- | --- | --- |
+| 早期电台与播客字幕数据 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) | Richard Lew（`@liusihang`） | 见原仓库 |
+| 四路字幕数据库发行 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) | LocalizationPlus 团队，基于 Likely7 与社区的 [Veyra](https://github.com/Likely7/Veyra-NRVideo) | GPL-3.0，数据不随本仓库分发，安装时按需拉取 |
+| 独立四路浮层方案 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) | `@jimokulou2-ops` | 见原仓库 |
+| 原生 Rust / ViceHook / DirectComposition 实现 | LeonidaSub | [MIT](LICENSE) |
 
-</details>
+LeonidaSub 从 GSO 的数据库准备方式、双语显示和警情面板起步，界面布局沿用了 GSO 的设计。上游版本、改动和许可细节见 [NOTICE.md](NOTICE.md#简体中文)。
 
-## Updating and removal
+也谢谢 [ViceHook](https://github.com/0x000NULL/vicehook) 的 Ethan Aldrich、整理 [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) 的 ScriptHook VI 贡献者，参与歌词排版的 `@zeke-chin`，以及社区翻译项目的译者和校对者。
 
-Close the game, run the [latest installer](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) and select your existing plugin directory. Setup v0.2.0 and later offer three actions.
+最近几个版本离不开这些朋友：`@life2015` 修好了等长广播的电台匹配，`@rimu2222` 修好了主 HUD 静止时路人头顶字幕不刷新的问题，`@3035444613a-cmyk`、`@macjasontk`、`@hl1944059072-stack` 帮忙在不同版本上复现并抓日志。谢谢你们。
 
-- **Install or update** keeps your preferences, reuses working libraries and checks for missing channels.
-- **Repair offline** restores program files from the EXE. If you have local edits, review the list before choosing **Save changes and repair**.
-- **Uninstall** removes verified program files and the installation record. Your settings, subtitles, logs and other mods stay in place. If you modified the ASI and it remains installed, move it outside the plugin folder to stop it loading.
-
-**Upgraded with an old BAT or extracted the ZIP?** Run the latest EXE once and choose **Install or update** to create `LeonidaSub.install.json`. Without this record, the v0.2.0 updater can mistake original files for local edits and stop at the next update. Use the EXE for ASI-only installations too.
-
-With an unmodified full installation and a record, you can also run `update-leonidasub.bat` beside the ASI. Older batch updaters may overwrite local edits. Through v0.2.0, updating the tool while it runs can leave an unused `.exe.old_*` file.
-
-## Troubleshooting
-
-| Symptom | First check |
-| --- | --- |
-| `\` does nothing | Return to gameplay and close text input or other menus. Check for v0.2.0 or later and review `[hotkeys]`. |
-| **End** shows nothing | Return to gameplay, press **Page Up** once and try **End**. Look for `InlineDComp OK` in the log beside the ASI. Check that ViceHook loaded only one copy. |
-| Preview works, live captions do not | Exit preview. Find `DB Ready` and the affected channel counts in the log. Verify `db_dir` points to the folder **containing** the channel directories. |
-| Police captions appear without a board | A star change or a general call does not open the board. Check [dispatch matching and visibility](docs/police.en.md). |
-| Download stopped | Run the EXE again to retry. The ZIP’s `install-subtitles.bat` can reuse completed files and keeps the police library when you choose option 2. |
-
-[Report a problem](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) · [Contribute and build](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
-
-## Project origins and credits
-
-- **Subtitles and interface.** Thank you to Richard Lew (`@liusihang`) for the early [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) radio and podcast subtitles and for [LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus), built on [Veyra](https://github.com/Likely7/Veyra-NRVideo) by Likely7 and contributors. The LocalizationPlus team created the four libraries, timed lyrics and dispatch data. `@zeke-chin` contributed to the lyrics layout.
-- **Standalone overlay.** Thank you to `@jimokulou2-ops` for [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay). GSO brought the four channels together in a standalone Windows overlay. Its database setup, bilingual display and police panel gave us a working starting point.
-- **Translation.** The LocalizationPlus team maintains Simplified Chinese and selected Traditional Chinese subtitles. Thanks to the [translation community](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) for translations, terminology and review. [Suggest a wording correction](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues).
-- **In-game playback.** Ethan Aldrich’s [ViceHook](https://github.com/0x000NULL/vicehook) loads the plugin. Thanks to the [GTA VI NativeDB contributors at ScriptHook VI](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) for the function names and IDs.
-
-[Upstream versions, adaptations and licenses](NOTICE.md#english) · [MIT license for LeonidaSub’s own code](LICENSE)
+[构建与贡献](CONTRIBUTING.zh-CN.md) · [项目设计](docs/design.zh-CN.md) · [后续方向](ROADMAP.md) · [安全报告](SECURITY.md#中文)

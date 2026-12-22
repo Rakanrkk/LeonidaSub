@@ -1,6 +1,6 @@
 # 参与 LeonidaSub
 
-[English](CONTRIBUTING.md) · 简体中文
+简体中文 · [English](CONTRIBUTING.md) · [项目主页](README.md)
 
 欢迎用中文或英文提交问题和拉取请求。
 
@@ -23,6 +23,13 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 独立预览使用自拟台词。去掉 `--smoke` 即可交互预览，按 **S** 调整字号、**B** 切换双语、**H** 调整纸白亮度、**Esc** 退出。ASI 加载测试需要可用的 Windows 图形会话。脚本会在独立桌面编译模拟 ViceHook 接口，创建临时 SQLite 库，检查播放、暂停、重载和卸载。
 
 实机测试时，复制 `target/release/LeonidaSub.dll`，将副本命名为 `LeonidaSub.asi`。只保留一份生效的插件。备份命令见[本机部署和回退](docs/releasing.zh-CN.md)。
+
+也可以在 Linux 或 macOS 上用 `x86_64-pc-windows-gnu` 目标交叉编译，`leonida-setup` 安装器同样支持这个目标：
+
+```text
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --locked --workspace --target x86_64-pc-windows-gnu
+```
 
 ## 验证改动
 

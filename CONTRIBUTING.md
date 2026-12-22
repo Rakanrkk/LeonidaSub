@@ -1,6 +1,6 @@
 # Contributing to LeonidaSub
 
-English · [简体中文](CONTRIBUTING.zh-CN.md)
+English · [简体中文](CONTRIBUTING.zh-CN.md) · [README](README.en.md)
 
 We welcome issues and pull requests in English and Chinese.
 
@@ -23,6 +23,13 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 The standalone preview uses sample lines. Omit `--smoke` to explore it. Use **S** for text size, **B** for bilingual captions, **H** for paper white and **Esc** to exit. The ASI smoke test runs on a private Windows desktop. It compiles a ViceHook fixture, creates a small SQLite pack and checks playback, pause, reload and teardown. It requires a working Windows graphics session.
 
 For an in-game build, use a copy of `target/release/LeonidaSub.dll` named `LeonidaSub.asi`. Keep only one active copy. See [local deployment and rollback](docs/releasing.md) for backup commands.
+
+You can also cross-compile from Linux or macOS with the `x86_64-pc-windows-gnu` target; the `leonida-setup` installer builds for it too:
+
+```text
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --locked --workspace --target x86_64-pc-windows-gnu
+```
 
 ## Check a change
 

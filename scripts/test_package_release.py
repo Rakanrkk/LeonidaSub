@@ -66,8 +66,8 @@ class ReleaseTests(unittest.TestCase):
             (release.ROOT / "CHANGELOG.md").read_text("utf-8"), publishing=False
         )
         for guide, heading in (
-            ("README.md", "English"),
-            ("README.zh-CN.md", "简体中文"),
+            ("README.md", "简体中文"),
+            ("README.en.md", "English"),
         ):
             with self.subTest(guide=guide):
                 body = release.payload(guide).decode("utf-8")
@@ -98,7 +98,7 @@ class ReleaseTests(unittest.TestCase):
             )
 
         for en, zh in (
-            ("README.md", "README.zh-CN.md"),
+            ("README.md", "README.en.md"),
             ("CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md"),
             ("docs/design.md", "docs/design.zh-CN.md"),
             ("docs/releasing.md", "docs/releasing.zh-CN.md"),

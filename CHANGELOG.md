@@ -1,5 +1,21 @@
 # Changelog · 更新记录
 
+## v0.2.9 (2026-12-24)
+
+**警频自动可听性判断、单发警员回复与附近执勤警员字幕补齐，以及 5 页全量游戏内设置面板（#13）。**
+- **警频接收端可听性判断（默认 `caption_trigger = "auto"`）**：直接核验游戏警频车辆/行人接收器归属、玩家所乘车辆与监听距离，无星身处安全屋或安静街道听不见警频时自动保持静默；无星坐进警车或走近可听范围的警车/警员时自动出字幕（支持半句中途接上、离开即隐藏）；通缉及闪星逃脱阶段全量保底不漏。可选 `auto`、`wanted_only`、`always`，并完整兼容旧版 `show_ambient_captions` 配置。
+- **修复警频单发语音漏扫与误报（#13）**：移除对紧邻扫描器的共享全局语音实体（`+0x55C0`）的直接扫描，避免街头路人环境语音进入警频路径或误报 `[M3_MISS]`；改为安全读取游戏警频单发登记表（`g_PoliceScanner + 0x53A8`，记为 `via=OneShot`），放行警员无线电回复并结合容器、声优与录音时长精准消歧。
+- **补齐附近执勤警员头顶字幕**：附近角色语音在 NPC 闲聊库未命中时安全回退查警员字幕库，按活动语音实例与警频严格去重，避免同一台词重复显示。
+- **5 页全量游戏内设置面板（按 `\` 打开）**：由 3 页扩展为「字幕 / 样式 / 警务 / 高级 / 快捷键」5 页共 39 项，纳入警频触发模式、战术板/事件横幅/保留情报/锚点位置与时效、渲染后端热切换（`dcomp`/`single_swapchain`/`layered`）、失焦隐藏、路人视线与距离联动、歌词信息卡及诊断日志开关，修改即热生效并原子保注释写回 `LeonidaSub.toml`。另恢复覆盖层实际绘制反馈（`[M3_DRAW]` / `[OVERLAY_ERR]`）。
+
+**Live police scanner audibility gating, one-shot and nearby officer captions, and an expanded 5-page in-game settings panel (#13).**
+- **Live receiver-based police audibility (`caption_trigger = "auto"` by default)**: Inspects active police vehicle and ped scanner receivers, player vehicle occupancy, and audio listener distance so inaudible zero-star background broadcasts stay hidden indoors or on quiet streets, while audible scanner traffic inside a police vehicle or near a responding unit appears automatically (including mid-line pickup and exit hiding). Pursuits and flashing-star escapes always remain fully covered. Supports `auto`, `wanted_only`, and `always` with full backward compatibility for `show_ambient_captions`.
+- **Fixes missed police one-shot transmissions and false `Auxiliary` misses (#13)**: Stops scanning the adjacent shared global speech entity (`+0x55C0`) directly so unrelated street chatter no longer enters the police probe or logs false `[M3_MISS]` entries. Instead reads the scanner's own one-shot registration list (`g_PoliceScanner + 0x53A8`, logged as `via=OneShot`), stops rejecting registered officer replies under `is_dispatch()`, and disambiguates colliding waves by container, voice, and duration.
+- **Nearby officer overhead captions**: Nearby ped lines absent from the NPC chat database fall back safely to the police officer database while deduplicating live active speech against the police channel.
+- **Expanded 5-page in-game settings panel (`\`)**: Expands to **Subtitles / Appearance / Police / Advanced / Shortcuts** (39 rows), exposing caption trigger mode, tactical board/banner/retention/anchor/timing controls, hot-swappable render backends (`dcomp` / `single_swapchain` / `layered`), hide-when-unfocused, pedestrian line-of-sight and linked fade distances, lyric header card, and diagnostic logging with live reload and comment-preserving atomic saves. Also restores live overlay presentation feedback (`[M3_DRAW]` / `[OVERLAY_ERR]`).
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.8 (2026-12-23)
 
 **修复 DirectComposition 透明覆盖层在部分 Windows 11 24H2 / NVIDIA 环境下出现白色块与整屏泛白的问题，并新增可热切换的兼容渲染后端（#11）。** 移除 `WS_EX_NOREDIRECTIONBITMAP` 窗口上非法的 `SetLayeredWindowAttributes` 调用；修复三处 `IDCompositionSurface::BeginDraw` 缺失 `PushAxisAlignedClip` 导致的共享图集越界清屏；改为按目标窗口所在显示器匹配 `IDXGIAdapter1` 创建 D3D11 设备（避免双显卡笔记本跨卡合成），并在 SDR 模式下显式声明 `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` 以规避自动颜色管理（ACM）导致的画面泛白。同时在 `LeonidaSub.toml` 的 `[render]` 新增 `backend` 选项（支持 `"dcomp"`、`"single_swapchain"`、`"layered"`，保存即热切换无需重启游戏），其中 `"layered"` 走经典 Win32 `UpdateLayeredWindow` 路径，彻底绕开 DirectComposition 与 DWM MPO/Flip 管线。

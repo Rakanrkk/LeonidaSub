@@ -16,7 +16,7 @@
 
 新键优先。只有旧键 `show_ambient_captions` 时，`true` 对应 `always`，`false` 对应 `wanted_only`。两个键都没有时使用 `auto`。
 
-即使身处安全屋，后台录音也可能继续播放，前台混音计数也可能一直为正。自动模式会核对接收器、声音请求和车辆归属。只有行人的前台声音时，无星字幕保持隐藏。通缉星闪烁时，附近没有接收器也能更新字幕和战术板。
+即使身处安全屋，后台录音也可能继续播放，前台混音计数也可能一直为正。无星时，自动模式只接受能确认来自所乘车辆的前台警频。仅知道玩家在车里，或只有行人的前台声音，都不足以显示字幕。附近的空间接收器单独判断。通缉星闪烁时，附近没有接收器也能更新字幕和战术板。
 
 附近警员直接说的话走 `[npc]` 头顶字幕，受距离、屏幕位置、视线选项和人数上限约束。远处或被遮挡的警员只有通过警频播报时才可能出现在警频栏。警频与头顶字幕各自开关，已由警频接管的同一段语音即使被无星设置或警频开关隐藏，也不会转到头顶。
 
@@ -39,7 +39,8 @@
 
 在步行、上车和远离警车时各按一次 **Pause**，对照同一时间的 `[M3]` 和 `[M3_RX]`。
 
-- 先看 `reason`。`vehicle_fe` 表示车内接收，`vehicle_pos` 和 `ped_pos` 表示附近车辆或行人的空间接收器。`vehicle=native` 表示插件只能确认玩家在车内，无法核对具体车辆。
+- 先看 `reason`。`vehicle_fe` 表示前台声音来自所乘车辆。`vehicle_pos` 和 `ped_pos` 分别表示附近车辆和行人的空间接收器。
+- 缺少玩家对象（`vehicle=no_player`）或无法读取所乘车辆（`vehicle=unavailable`）时，只排除前台接收。若因此过滤通报，日志会显示 `reason=no_player` 或 `reason=vehicle_unavailable`。
 - `fe` 和 `pos` 是混音绑定数。即使 `fe=1`，`ped_fe_only`、`other_vehicle` 或 `stopping` 也可能让字幕保持隐藏。`raw_local_fe` 统计主角身上可解析的前台句柄，`local_fe` 只统计通过声音状态检查的句柄。
 - `path` 是抽样路径，可能与 `reason` 不同。`listener_m` 是该接收器到最近有效监听点的距离，按米取整。空间接收超出 `max_m` 时会被排除（`out_of_range`），没有有效监听点时记为 `no_listener`。`db` 是配置音量，`request` 是请求标志。日志无法测量最终输出音量。
 
@@ -87,7 +88,9 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 12 个音频地址（`anchors=12/25`），覆盖步行与乘车切换、常驻前台绑定、停止中的声音请求、进出空间接收范围、配置保存、渲染后端热切换、未登记的共享语音、无报告的独立警频、排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。用 `python scripts/audit_officers.py <原版库目录> 38495C41 F1AFCF0F` 可检查警员录音来源和指定编号在两库中的候选数。
+额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 12 个音频地址（`anchors=12/25`）。缺少玩家对象时，模拟乘车也无法触发前台字幕，范围内的有效空间警频仍可显示。Rust 测试验证声源与所乘车辆精确匹配时允许前台接收。
+
+其余测试覆盖常驻前台绑定、停止中的声音请求、进出空间接收范围、配置保存、渲染后端热切换、未登记的共享语音、无报告的独立警频、排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。用 `python scripts/audit_officers.py <原版库目录> 38495C41 F1AFCF0F` 可检查警员录音来源和指定编号在两库中的候选数。
 
 `python scripts/probe_rvas.py --exe <game-exe> verify-all` 使用 Capstone 检查 22 组运行时特征码、5 组诊断特征码和 17 处音频引用。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 25 个定位点。有播报后加 `--require-dispatch`，检查最近一次启动后的语音进度、同一音频的字幕匹配和非预览字幕图层。日志无法衡量扬声器的延迟，声画同步和位置还需在游戏里核对。
 

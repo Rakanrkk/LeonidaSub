@@ -221,11 +221,11 @@ The ID at player offset `+0x9C` selects the vehicle component. When component of
 
 | Log reason | Owner |
 | --- | --- |
-| `vehicle_fe` | Foreground sound on the occupied vehicle. If the player pointer is missing, a native can confirm vehicle occupancy without identifying the vehicle. |
+| `vehicle_fe` | The foreground sound owner must match the vehicle pointer obtained from the player’s `CPed`. |
 | `vehicle_pos` | Spatial sound on a vehicle. |
 | `ped_pos` | Spatial sound on a pedestrian other than the player. |
 
-A pedestrian foreground sound or a submix count alone cannot establish reception. With the player pointer available, a foreground vehicle sound must belong to the occupied vehicle.
+Spatial receivers remain eligible if the player or vehicle pointer is unavailable. Occupancy alone, a pedestrian foreground sound or a submix count cannot establish foreground reception.
 
 For spatial sounds, `0x4EA5F40` checks both listeners at `0xAB73C10 + 0x30 + i × 0x10B0`. The weight at `+0x1080` must exceed the constant at `0x5FC6F14` (`1e-5`). The routine at `0x4DAF1A0` reads the point count at `+0x280` and world positions at `+0x1A0 + j × 0x90`. The minimum squared distance from the sound owner must be within the squared range. Without a valid listener, spatial sounds do not qualify. The log rounds `listener_m` to metres.
 

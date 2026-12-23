@@ -16,7 +16,7 @@ Press `\` to open [settings](settings.md) and choose a caption trigger on the Po
 
 The new key takes precedence. If only the old `show_ambient_captions` key is present, `true` selects `always` and `false` selects `wanted_only`. With neither key present, the default is `auto`.
 
-Even in a safehouse, background playback can advance and the foreground mix can stay bound. Auto checks the receiver, its sound request and which vehicle you occupy. A pedestrian foreground sound alone leaves zero-star captions hidden. While wanted stars flash, captions and the board still update without a nearby receiver.
+Even in a safehouse, background playback can advance and the foreground mix can stay bound. At zero stars, Auto accepts foreground radio audio only when it can confirm the source is your vehicle. Occupancy alone or a pedestrian foreground sound is insufficient. Nearby spatial receivers qualify independently. While wanted stars flash, captions and the board still update without a nearby receiver.
 
 Nearby officers speaking in person use the overhead captions under `[npc]`. Distance, screen position, the optional line-of-sight check and the speaker limit apply. A distant or obscured officer can still appear in the police channel over the radio. The two channels have separate controls. Speech already handled by the scanner stays off the overhead channel even if you hide police captions or filter zero-star calls.
 
@@ -39,7 +39,8 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 
 Press **Pause** on foot, inside a vehicle and away from police vehicles. Compare `[M3]` and `[M3_RX]` at each timestamp.
 
-- Start with `reason`. `vehicle_fe` means in-car reception. `vehicle_pos` and `ped_pos` indicate a spatial receiver on a nearby vehicle or pedestrian. With `vehicle=native`, the plugin can confirm you are in a vehicle but cannot identify which one.
+- Start with `reason`. `vehicle_fe` identifies foreground sound from your vehicle. `vehicle_pos` and `ped_pos` identify spatial receivers on a nearby vehicle and pedestrian, respectively.
+- A missing player object (`vehicle=no_player`) or unresolved vehicle (`vehicle=unavailable`) rules out foreground reception only. If this blocks a call, the log shows `reason=no_player` or `reason=vehicle_unavailable`, respectively.
 - `fe` and `pos` count mix bindings. Even with `fe=1`, `ped_fe_only`, `other_vehicle` or `stopping` can keep captions hidden. `raw_local_fe` counts decodable foreground handles on your character. `local_fe` counts those that pass the sound checks.
 - `path` identifies one sample and can differ from `reason`. `listener_m` gives the distance to the nearest active listener, rounded to metres. Spatial receivers beyond `max_m` are excluded (`out_of_range`). `no_listener` means no valid listener was found. `db` gives the configured volume and `request` the request flags. The log cannot measure final output volume.
 
@@ -87,7 +88,9 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 12 audio addresses (`anchors=12/25`) and covers entering and leaving vehicles, persistent foreground bindings, stopping sound requests, moving out of and back into radio range, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
+For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 12 audio addresses (`anchors=12/25`). Without a player object, simulated occupancy alone must leave foreground captions hidden. An active spatial receiver in range still qualifies. Rust tests verify foreground reception when the sound owner matches the occupied vehicle exactly.
+
+Other tests cover persistent foreground bindings, stopping sound requests, moving out of and back into radio range, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
 
 Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` to check 22 runtime signatures, 5 diagnostic signatures and 17 audio references with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 25 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
 

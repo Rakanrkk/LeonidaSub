@@ -24,7 +24,7 @@ On [Police](assets/settings-en-police.png), switch dispatch captions, the tactic
 
 | Mode | When captions appear |
 | --- | --- |
-| Auto `auto` | All recognized calls while wanted. At zero stars, captions require an active scanner in your vehicle or a nearby spatial receiver on another person or vehicle. A foreground sound on your character alone leaves captions hidden. |
+| Auto `auto` | All recognized calls while wanted. At zero stars, foreground radio audio must come from the vehicle you occupy. Getting in a vehicle alone is insufficient. A nearby spatial receiver on another person or vehicle can trigger captions independently. |
 | When wanted `wanted_only` | Only while you have wanted stars. |
 | Always `always` | All recognized calls, including background calls you may not hear. |
 

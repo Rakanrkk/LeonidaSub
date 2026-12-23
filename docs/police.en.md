@@ -16,7 +16,7 @@ Press `\` to open [settings](settings.md) and choose a caption trigger on the Po
 
 The new key takes precedence. If only the old `show_ambient_captions` key is present, `true` selects `always` and `false` selects `wanted_only`. With neither key present, the default is `auto`.
 
-Playback can advance in a safehouse far from any officer. Auto checks whether the game has bound a receiver sound. It cannot measure headphone volume, fades or mute settings. While wanted stars flash, captions and the board still update even without a nearby receiver.
+Even in a safehouse, background playback can advance and the foreground mix can stay bound. Auto checks the receiver, its sound request and which vehicle you occupy. A pedestrian foreground sound alone leaves zero-star captions hidden. While wanted stars flash, captions and the board still update without a nearby receiver.
 
 Nearby officers speaking in person use the overhead captions under `[npc]`. Distance, screen position, the optional line-of-sight check and the speaker limit apply. A distant or obscured officer can still appear in the police channel over the radio. The two channels have separate controls. Speech already handled by the scanner stays off the overhead channel even if you hide police captions or filter zero-star calls.
 
@@ -26,14 +26,22 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 
 | Symptom | What to check in `LeonidaSub.probe.log` beside the plugin |
 | --- | --- |
-| Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=21/21` and the plugin version. |
+| Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=25/25` and the plugin version. |
 | Preview or captions missing | Look for `Overlay: host OK backend=` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
 | Police speech has no captions | Check `DB Ready` for `police=true`, `[M3]` for active speech and `[M3_HIT]` for a match. Check `police.display` and `show_caption`. |
-| Checking calls at zero stars | Enable `probe_mode` or press **Pause**. In `[M3]`, `audible=fe` means foreground, `pos` means spatial, `none` means neither has a receiver sound, and `unavailable` indicates a missing signature or failed read. `[M3_AMBIENT]` records calls filtered by the current mode. |
+| Checking calls at zero stars | Press **Pause** or enable `probe_mode`. In `[M3]`, `audible=fe` means in-car reception, `pos` means a nearby spatial receiver, `none` means no receiver qualifies, and `unavailable` indicates a missing signature or failed read. `[M3_AMBIENT]` records filtered calls. |
 | A brief officer reply is missing | Enable `probe_mode`. Record the time, wanted level, `via`, `wave`, duration and words you heard. Check `[M3_START]`, `[M3_HIT]` or `[M3_MISS]` for radio calls and `[M2_NPC_EXACT]`, `[M2_NPC_OFFICER]` or `[M2_NPC_MISS]` for nearby speakers. |
 | Captions appear at the wrong time | `[M3_WAIT]` means playback is pending. Check `clock`, `elapsed_ms` and `wait_s` in `[M3_START]`, then compare `[M3_HIT]` for the same `wave` with `[M3_DRAW]`. `sound_ms` is the recording length. |
 | A call plays without a board | `W` is the game’s wanted level. A phase change or a routine call can produce `card=false`. If a report adds information during an active pursuit, check `show_status_card`. |
 | The log and screen seem to disagree | `[M3_DRAW]` records changes to the set of visible layers and manual snapshots. The preview sets `preview=true`. Leave the preview before checking live calls. |
+
+### Reading `[M3_RX]`
+
+Press **Pause** on foot, inside a vehicle and away from police vehicles. Compare `[M3]` and `[M3_RX]` at each timestamp.
+
+- Start with `reason`. `vehicle_fe` means in-car reception. `vehicle_pos` and `ped_pos` indicate a spatial receiver on a nearby vehicle or pedestrian. With `vehicle=native`, the plugin can confirm you are in a vehicle but cannot identify which one.
+- `fe` and `pos` count mix bindings. Even with `fe=1`, `ped_fe_only`, `other_vehicle` or `stopping` can keep captions hidden. `raw_local_fe` counts decodable foreground handles on your character. `local_fe` counts those that pass the sound checks.
+- `path` identifies one sample and can differ from `reason`. `listener_m` gives the distance to the nearest active listener, rounded to metres. Spatial receivers beyond `max_m` are excluded (`out_of_range`). `no_listener` means no valid listener was found. `db` gives the configured volume and `request` the request flags. The log cannot measure final output volume.
 
 ## What appears and when
 
@@ -79,8 +87,8 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 9 audio addresses and covers receiver changes, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
+For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 12 audio addresses (`anchors=12/25`) and covers entering and leaving vehicles, persistent foreground bindings, stopping sound requests, moving out of and back into radio range, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
 
-Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` for static checks with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 21 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
+Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` to check 22 runtime signatures, 5 diagnostic signatures and 17 audio references with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 25 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
 
 [Playback observations and fields](m0-analysis.en.md) · [Backup, installation and rollback](releasing.md)

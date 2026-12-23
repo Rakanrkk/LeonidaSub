@@ -16,7 +16,7 @@
 
 新键优先。只有旧键 `show_ambient_captions` 时，`true` 对应 `always`，`false` 对应 `wanted_only`。两个键都没有时使用 `auto`。
 
-游戏在安全屋等远离警员的地方也会推进后台录音。自动模式检查警频接收声音的绑定状态，无法测量耳机音量、淡出或静音。通缉星闪烁时，即使附近没有接收器，字幕和战术板仍会更新。
+即使身处安全屋，后台录音也可能继续播放，前台混音计数也可能一直为正。自动模式会核对接收器、声音请求和车辆归属。只有行人的前台声音时，无星字幕保持隐藏。通缉星闪烁时，附近没有接收器也能更新字幕和战术板。
 
 附近警员直接说的话走 `[npc]` 头顶字幕，受距离、屏幕位置、视线选项和人数上限约束。远处或被遮挡的警员只有通过警频播报时才可能出现在警频栏。警频与头顶字幕各自开关，已由警频接管的同一段语音即使被无星设置或警频开关隐藏，也不会转到头顶。
 
@@ -26,14 +26,22 @@
 
 | 现象 | 查看插件目录里的 `LeonidaSub.probe.log` |
 | --- | --- |
-| 切换插件后没有反应 | 看最新的 `ViceHook: hook=` 启动行。1.0.2.1 完整匹配时有 `anchors=21/21` 和插件版本。 |
+| 切换插件后没有反应 | 看最新的 `ViceHook: hook=` 启动行。1.0.2.1 完整匹配时有 `anchors=25/25` 和插件版本。 |
 | 预览或字幕不可见 | 找 `Overlay: host OK backend=` 和 `[OVERLAY_ERR]`。确认游戏在前台，`render.opacity` 大于 0.01。 |
 | 警频无字幕 | 看 `DB Ready` 是否有 `police=true`，`[M3]` 是否有活动语音，`[M3_HIT]` 是否命中。检查 `police.display` 和 `show_caption`。 |
-| 无星时排查警频 | 开启 `probe_mode` 或按 **Pause**。`[M3]` 的 `audible=fe` 表示前台，`pos` 表示空间，`none` 表示两者都没有接收声音，`unavailable` 表示定位或读取失败。`[M3_AMBIENT]` 记录被当前模式过滤的通报。 |
+| 无星时排查警频 | 按 **Pause** 或开启 `probe_mode`。`[M3]` 中的 `audible=fe` 表示车内接收，`pos` 表示附近的空间接收器，`none` 表示没有符合条件的接收器，`unavailable` 表示定位或读取失败。`[M3_AMBIENT]` 记录被过滤的通报。 |
 | 漏掉警员的简短回应 | 开启 `probe_mode`，记录时间、星级、`via`、`wave`、时长和当时听到的内容。无线电看 `[M3_START]`、`[M3_HIT]` 或 `[M3_MISS]`。当面说话看 `[M2_NPC_EXACT]`、`[M2_NPC_OFFICER]` 或 `[M2_NPC_MISS]`。 |
 | 字幕时机异常 | `[M3_WAIT]` 表示等待起播。看 `[M3_START]` 里的 `clock`、`elapsed_ms` 和 `wait_s`，再比对同一 `wave` 的 `[M3_HIT]` 和 `[M3_DRAW]`。`sound_ms` 是录音总长。 |
 | 听到播报却没有战术板 | `W` 表示原生通缉等级。仅阶段变化或普通呼叫时，`card=false` 正常。收到额外情报且仍在通缉时检查 `show_status_card`。 |
 | 画面和日志看似对不上 | `[M3_DRAW]` 在图层组合变化或手动诊断时记录。预览带 `preview=true`，退出后再核实实况。 |
+
+### 怎样读 `[M3_RX]`
+
+在步行、上车和远离警车时各按一次 **Pause**，对照同一时间的 `[M3]` 和 `[M3_RX]`。
+
+- 先看 `reason`。`vehicle_fe` 表示车内接收，`vehicle_pos` 和 `ped_pos` 表示附近车辆或行人的空间接收器。`vehicle=native` 表示插件只能确认玩家在车内，无法核对具体车辆。
+- `fe` 和 `pos` 是混音绑定数。即使 `fe=1`，`ped_fe_only`、`other_vehicle` 或 `stopping` 也可能让字幕保持隐藏。`raw_local_fe` 统计主角身上可解析的前台句柄，`local_fe` 只统计通过声音状态检查的句柄。
+- `path` 是抽样路径，可能与 `reason` 不同。`listener_m` 是该接收器到最近有效监听点的距离，按米取整。空间接收超出 `max_m` 时会被排除（`out_of_range`），没有有效监听点时记为 `no_listener`。`db` 是配置音量，`request` 是请求标志。日志无法测量最终输出音量。
 
 ## 信息何时出现
 
@@ -79,8 +87,8 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 9 个音频地址，覆盖接收器切换、配置保存、渲染后端热切换、未登记的共享语音、无报告的独立警频、排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。用 `python scripts/audit_officers.py <原版库目录> 38495C41 F1AFCF0F` 可检查警员录音来源和指定编号在两库中的候选数。
+额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 12 个音频地址（`anchors=12/25`），覆盖步行与乘车切换、常驻前台绑定、停止中的声音请求、进出空间接收范围、配置保存、渲染后端热切换、未登记的共享语音、无报告的独立警频、排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。用 `python scripts/audit_officers.py <原版库目录> 38495C41 F1AFCF0F` 可检查警员录音来源和指定编号在两库中的候选数。
 
-`python scripts/probe_rvas.py --exe <game-exe> verify-all` 用于静态检查，依赖 Capstone。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 21 个定位点。有播报后加 `--require-dispatch`，检查最近一次启动后的语音进度、同一音频的字幕匹配和非预览字幕图层。日志无法衡量扬声器的延迟，声画同步和位置还需在游戏里核对。
+`python scripts/probe_rvas.py --exe <game-exe> verify-all` 使用 Capstone 检查 22 组运行时特征码、5 组诊断特征码和 17 处音频引用。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 25 个定位点。有播报后加 `--require-dispatch`，检查最近一次启动后的语音进度、同一音频的字幕匹配和非预览字幕图层。日志无法衡量扬声器的延迟，声画同步和位置还需在游戏里核对。
 
 [原始采集与字段说明](m0-analysis.md) · [备份、安装和回退](releasing.zh-CN.md)

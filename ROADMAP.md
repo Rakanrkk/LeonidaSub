@@ -10,7 +10,7 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 | --- | --- |
 | Display compatibility | Check native dialogue margins at different safe-zone settings, on HDR and ultrawide displays and when switching monitors. |
 | Ambient speech | Compare speaker placement and visibility in crowds, indoors and behind obstacles. The current line-of-sight check needs a native entity handle. |
-| Radio and dispatch | Record the timing and channel of missed or ambiguous calls. Add test cases before changing match priority. |
+| Radio and dispatch | Compare `[M3_RX]` with audible calls on foot, in vehicles and near officers. Record the time and channel of missed calls. |
 | Languages | [Internationalization plan](#internationalization-i18n) |
 | Game builds | Check signatures on each new build and repeat in-game tests before listing support. |
 
@@ -24,7 +24,7 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 
 - **Dual rendering backends**: keep Windows 11 zero-copy `DirectComposition` as the primary path, and add an automatic fallback backend driven by `ViceHook` native draw exports (`drawRect`/`drawText`/`drawImage` or host-embedded D2D) for Linux (`Proton` / `vkd3d-proton` / `PengVIn`), macOS (`WinMac`), exclusive fullscreen, AMD RDNA / Intel Arc, and OBS or in-game capture.
 - **Compatibility layer & framework auto-adaptation**: upgrade window discovery to same-PID visible main-window enumeration (handling custom window classes and multiple instances). Expand `LeonidaSub-Setup` and CLI discovery to recognize `VODKA`, `vodka-rdna`, `VISE` (its ViceHook-compatible export ABI and 45+ runner layouts), `Larp`, `DILIH`, `Darner`, and `Foxhound`. Add a Linux/macOS prefix installer script (`install.sh`).
-- **Cross-build & Series X/S anchor resilience**: verify all 21 resolved addresses across game builds and keep the other channels active when a signature fails.
+- Check all **25 resolved addresses** across game builds and Series X/S. Keep other channels active when one signature fails.
 
 ### Internationalization (i18n)
 
@@ -42,7 +42,7 @@ The [v0.2.0 settings panel](docs/settings.md) offers English and Simplified Chin
 | --- | --- |
 | 显示兼容 | 检查不同安全区设置、HDR、超宽屏和切换显示器时，原生对白区域的留白是否足够。 |
 | 路人语音 | 对比人群、室内和有遮挡时的字幕位置与可见性。当前视线检查需要游戏提供原生实体句柄。 |
-| 电台与警频 | 记录未匹配或有歧义的语音出现时间及频道。调整匹配优先级前，先补上相应的测试样本。 |
+| 电台与警频 | 在步行、乘车和靠近警员时对照 `[M3_RX]` 与实际听到的播报。记录漏报的时间和频道。 |
 | 多语言 | [国际化计划](#国际化计划i18n) |
 | 游戏版本 | 在每个新版本上核对特征匹配结果，实机复测后再列为支持版本。 |
 
@@ -56,7 +56,7 @@ The [v0.2.0 settings panel](docs/settings.md) offers English and Simplified Chin
 
 - **双渲染后端架构**：保留 Windows 11 原生零拷贝 `DirectComposition` 首选通道；新增基于 `ViceHook` 原生绘制接口（`drawRect`/`drawText`/`drawImage` 或兼容层内嵌 D2D）的跨环境自动回退后端，覆盖 Linux（`Proton` / `vkd3d-proton` / `PengVIn`）、macOS（`WinMac`）、独占全屏、AMD RDNA / Intel Arc 及 OBS 与游戏内截图捕获场景。
 - **全系列 Scarlett 兼容层与扩展框架自动适配**：窗口探测升级为同 PID 可见主窗口优先枚举（兼容自定义窗口类名与多开）；`LeonidaSub-Setup` 与命令行工具扩展识别 `VODKA`、`vodka-rdna`、`VISE`（兼容其 ViceHook 导出 ABI 与 45+ runners 目录布局）、`Larp`、`DILIH`、`Darner`、`Foxhound` 等，并配套提供 Linux/macOS prefix 安装脚本 `install.sh`。
-- **跨 Build / Series X·S 锚点韧性**：跨游戏版本复核 21 个解析地址，单路特征码失效时保留其他频道。
+- 在不同游戏版本和 Series X/S 上复核全部 **25 个解析地址**，单路特征码失效时保留其他频道。
 
 ### 国际化计划（i18n）
 

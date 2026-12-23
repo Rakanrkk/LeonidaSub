@@ -26,6 +26,8 @@ flowchart LR
 | [Ambient speech](../crates/leonida-asi/src/probe/npc.rs) | Match the active sound instance and its audio identifiers. Ignore ambiguous tracks. | Time the cue and project the speaker each frame. The nearby-pedestrian fallback can check line of sight when a native entity handle exists. The spatial grid alone cannot. |
 | [Dispatch](../crates/leonida-asi/src/probe/police.rs) | Match the scanner phrase and sound instance, then wait for playback to advance. Use duration to resolve shared IDs. | Audio progress selects the caption. A report updates [pursuit details](../crates/leonida-db/src/police_fsm.rs) once. Major events have their own timer. |
 
+At zero stars, Auto [checks scanner receivers](../crates/leonida-asi/src/probe/police/receiver.rs) in the vehicle and pedestrian pools. Mix bindings identify candidate paths. Each sound must have a current handle, an active owner and a running request. Foreground reception requires the player’s vehicle. For a spatial receiver on a vehicle or another pedestrian, the nearest active listener must be within its configured range (`distance² ≤ max²`). If the player pointer is missing, the native fallback can establish vehicle occupancy only.
+
 ## Display rules
 
 The [radio renderer](../crates/leonida-render/src/radio.rs) measures both channels with DirectWrite. It uses the same outlines, line spacing and speaker tint above and below the game's dialogue. Long captions wrap, then scale to the available height. At a reference height of 1080 pixels the plugin leaves rows 942 through 1009 untouched by both broadcasts. It does not read the game's dialogue text or its exact bounding rectangle.
@@ -36,7 +38,7 @@ The [board](../crates/leonida-render/src/police.rs) measures each row before pla
 
 ## Lifetime and compatibility
 
-The script resolves ViceHook exports dynamically. There are 19 required exports. `gameInView` is optional. In its absence the overlay can still check its owner window and foreground state. This ABI check is separate from the 18 signatures used to resolve **21 game addresses** on the tested game build. See the [build notes](m0-offsets.en.md) for addresses and test commands.
+The script resolves ViceHook exports dynamically. There are 19 required exports. `gameInView` is optional. In its absence the overlay can still check its owner window and foreground state. This ABI check is separate from the 22 runtime signatures used to resolve **25 game addresses** on the tested game build. See the [build notes](m0-offsets.en.md) for addresses and test commands.
 
 - The [loader](../crates/leonida-asi/src/loader.rs) builds indexes on a worker with a retained module reference. It accepts the latest requested source. A failed replacement leaves the active database in use. Language selection is per channel.
 - The [overlay host](../crates/leonida-render/src/host.rs) binds to the game window and reacts to visibility, resize and owner replacement. Menus and a false `gameInView` result hide the overlay. The focus setting controls the separate Windows foreground check. A heartbeat also hides it if script ticks stop.
@@ -50,6 +52,6 @@ The [configuration watcher](../crates/leonida-core/src/config.rs) validates edit
 
 ## Verification
 
-[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise 9 audio addresses. Live startup and [dispatch checks](police.en.md) cover the game itself.
+[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise 12 audio addresses (`anchors=12/25`). Live startup and [dispatch checks](police.en.md) cover the game itself.
 
 [From playback to captions](m0-analysis.en.md) · [Dispatch and display checks](police.en.md) · [Release process](releasing.md) · [GameSub / LocalizationPlus and GameSub Overlay credits](../NOTICE.md#english)

@@ -24,7 +24,7 @@ On [Police](assets/settings-en-police.png), switch dispatch captions, the tactic
 
 | Mode | When captions appear |
 | --- | --- |
-| Auto `auto` | All recognized calls while wanted. At zero stars, the in-car scanner must be in the foreground or a nearby officer or police vehicle must be receiving the call over a spatial radio. If no receiver can be identified, captions appear only while wanted. |
+| Auto `auto` | All recognized calls while wanted. At zero stars, captions require an active scanner in your vehicle or a nearby spatial receiver on another person or vehicle. A foreground sound on your character alone leaves captions hidden. |
 | When wanted `wanted_only` | Only while you have wanted stars. |
 | Always `always` | All recognized calls, including background calls you may not hear. |
 
@@ -34,7 +34,7 @@ Choose the board position, banner duration and intel lifetime. **Keep until purs
 
 On [Advanced](assets/settings-en-advanced.png), switch immediately between DirectComposition (`dcomp`), Single swap chain (`single_swapchain`) and Layered window (`layered`). You can also hide subtitles when the game loses focus and adjust pedestrian visibility checks, distance, fade start and speaker count. Reducing the maximum distance brings the fade start within that range.
 
-**Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`.
+**Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`. To check reception, press **Pause** and look for `reason` in [`[M3_RX]`](police.en.md#reading-m3_rx).
 
 With **Require Alt** enabled, hold Alt to use shortcuts, including the settings key. Navigation and adjustment keys inside the panel stay the same. If shortcuts conflict, rebind them on the Shortcuts page first.
 

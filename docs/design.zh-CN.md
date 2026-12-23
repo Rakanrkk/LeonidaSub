@@ -26,6 +26,8 @@ flowchart LR
 | [路人语音](../crates/leonida-asi/src/probe/npc.rs) | 根据正在播放的声音实例及音频标识查找音轨。无法区分多条候选时跳过。 | 按时间显示字幕，逐帧将说话人的位置投影到屏幕上。回退到附近行人查询时，若能取得游戏原生实体句柄，还可检查视线遮挡。仅凭空间网格无法做这项检查。 |
 | [警用电台](../crates/leonida-asi/src/probe/police.rs) | 核对当前短语和声音实例，等待已播时长大于零。多条音频共用 ID 时按时长区分。 | 按语音进度选择字幕。[本轮追捕的情报](../crates/leonida-db/src/police_fsm.rs)只在通报生效时更新，重大事件单独计时。 |
 
+无星时，自动模式会从车辆池和行人池[检查警频接收器](../crates/leonida-asi/src/probe/police/receiver.rs)。混音绑定用于筛选候选路径，再检查声音句柄是否有效、所属实体是否活动、播放请求是否运行。前台接收要求玩家乘坐对应车辆，空间接收要求车辆或其他行人身上的接收器与最近有效监听点之间的距离在配置范围内（`distance² ≤ max²`）。缺少玩家指针时，回退使用游戏原生接口，只能确认玩家是否乘车。
+
 ## 显示规则
 
 [电台渲染器](../crates/leonida-render/src/radio.rs) 用 DirectWrite 测量两路字幕。汽车电台在游戏对白上方，警频在下方，两者使用相同的描边、行距和说话人配色。长句先换行，再按可用高度缩放。以画面高度 1080 像素为例，两路字幕都会避开第 942 至 1009 行。插件不读取游戏对白文本或其精确的显示边界。
@@ -36,7 +38,7 @@ flowchart LR
 
 ## 生命周期与兼容性
 
-脚本在运行时解析 ViceHook 的导出函数，其中 19 个为必需项。`gameInView` 是可选项。缺少它时，叠加层仍可检查所属窗口和前台状态。除这项 ABI 检查外，插件还会单独定位游戏地址。在已测试的游戏版本上，18 组特征码可解析出 **21 个游戏地址**。地址及测试命令见[音频锚点和偏移](m0-offsets.md)。
+脚本在运行时解析 ViceHook 的导出函数，其中 19 个为必需项。`gameInView` 是可选项。缺少它时，叠加层仍可检查所属窗口和前台状态。除这项 ABI 检查外，插件还会单独定位游戏地址。在已测试的游戏版本上，22 组特征码可解析出 **25 个游戏地址**。地址及测试命令见[音频锚点和偏移](m0-offsets.md)。
 
 - [数据库加载器](../crates/leonida-asi/src/loader.rs) 在后台线程上建立索引，工作期间保留模块引用。只有最近一次请求的数据源会生效。新库加载失败时继续使用当前库。各频道独立选择语言。
 - [叠加层宿主](../crates/leonida-render/src/host.rs) 绑定游戏窗口，跟随窗口显隐、尺寸变化和窗口替换。进入菜单或 `gameInView` 返回假时叠加层隐藏。失焦选项单独控制 Windows 前台窗口检查。心跳检测发现脚本停止运行时也会隐藏叠加层。
@@ -50,6 +52,6 @@ flowchart LR
 
 ## 验证
 
-[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 9 个音频地址。游戏内另行检查启动情况和[警频显示](police.md)。
+[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 12 个音频地址（`anchors=12/25`）。游戏内另行检查启动情况和[警频显示](police.md)。
 
 [从播放实例到字幕](m0-analysis.md) · [警频与显示验证](police.md) · [发版指南](releasing.zh-CN.md) · [GameSub / LocalizationPlus 与 GameSub Overlay 署名](../NOTICE.md#简体中文)

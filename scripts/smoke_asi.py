@@ -927,17 +927,15 @@ def host(with_view: bool, quiet_seconds: int):
                 and overlay_visible(ui, replacement, 1920, 1080)
             ),
         )
-        hook.set_in_vehicle(1)
-        receivers(fe="car")
+        receivers(pos="ped")
         hook.set_wanted(0)
         yield checkpoint(
             "pursuit ends while the current line finishes on the radio",
             caption,
-            signal="audible=fe",
+            signal="audible=pos fe=0 pos=1",
         )
         play(2169258, VEHICLE, VEHICLE.duration_ms)
         yield checkpoint("finished call leaves no pursuit intel", hidden)
-        hook.set_in_vehicle(0)
         receivers(fe="unbound")
         play(2169268, VEHICLE, 400)
         yield checkpoint(
@@ -969,7 +967,7 @@ def host(with_view: bool, quiet_seconds: int):
         yield checkpoint(
             "active spatial receiver beyond its 40 m range stays silent",
             hidden,
-            signal="audible=none fe=1 pos=1",
+            signal="audible=none fe=1 pos=1 reason=out_of_range",
         )
         receivers(**spatial)
         play(2169268, VEHICLE)
@@ -988,12 +986,21 @@ def host(with_view: bool, quiet_seconds: int):
         yield checkpoint(
             "active vehicle frontend stays hidden on foot",
             hidden,
-            signal="audible=none fe=1 pos=0",
+            signal="audible=none fe=1 pos=0 reason=no_player",
         )
         hook.set_in_vehicle(1)
         play(2169268, VEHICLE, 1100)
+        yield checkpoint(
+            "vehicle occupancy alone cannot identify the receiver",
+            hidden,
+            signal="audible=none fe=1 pos=0 reason=no_player",
+        )
+        receivers(pos="car")
+        play(2169268, VEHICLE, 1150)
         yield presented(caption)
-        yield checkpoint("same call continues in the car", caption, signal="audible=fe")
+        yield checkpoint(
+            "same call resumes in spatial range", caption, signal="audible=pos"
+        )
         if log.read_text(encoding="utf-8").count("[M3_HIT] W=0") != 1:
             raise RuntimeError("Changing receivers matched the same call twice")
         receivers(available=False)
@@ -1011,13 +1018,11 @@ def host(with_view: bool, quiet_seconds: int):
 
         stop()
         yield trigger("wanted_only")
-        hook.set_in_vehicle(1)
-        receivers(fe="car")
+        receivers(pos="car")
         play(2169269, PHASE)
         yield checkpoint("wanted only ignores an active radio at zero stars", hidden)
         stop()
         yield trigger("always")
-        hook.set_in_vehicle(0)
         receivers()
         play(2169270, VEHICLE)
         yield checkpoint(

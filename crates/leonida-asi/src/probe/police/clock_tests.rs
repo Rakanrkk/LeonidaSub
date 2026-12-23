@@ -8,13 +8,18 @@ const WAVE: u32 = 0xda40_09f9;
 const DURATION: u32 = 1859;
 const GENERATION: u32 = 100;
 const STRIDE: usize = 608;
+const REQUEST: usize = 1600;
+const PED: usize = 0x200;
+const CAR: usize = 0x700;
+const FRONT: u64 = (2u64 << 32) | 300;
+const SPATIAL: u64 = (3u64 << 32) | 301;
 
 extern "C" fn resolve_ped(ped: *const Entity) -> *mut c_void {
-    ped.cast_mut().cast()
+    unsafe { (*ped).b as *mut c_void }
 }
 
 unsafe extern "C" fn wanted_level(ped: *mut c_void) -> i32 {
-    (*ped.cast::<Entity>()).a as i32
+    ped.cast::<u64>().read_unaligned() as i32
 }
 
 fn put<const N: usize>(bytes: &mut [u8], offset: usize, value: [u8; N]) {
@@ -33,6 +38,7 @@ fn cue(text: &str, start_sec: f32, end_sec: f32) -> SubtitleCue {
 
 struct Rig {
     engine: LiveProbeEngine,
+    ped: Vec<u8>,
     db: SubtitleDatabase,
     cfg: LeonidaConfig,
     scanner: Vec<u8>,
@@ -52,7 +58,7 @@ struct Mixer {
 
 impl Mixer {
     fn attach(r: &mut Rig) -> Self {
-        let mut globals = vec![0; 12];
+        let mut globals = vec![0; 0x4500];
         let mut manager = vec![0; 32];
         let mut records = vec![0; 3 * 0x820];
         put(&mut globals, 0, (manager.as_ptr() as usize).to_le_bytes());
@@ -71,6 +77,58 @@ impl Mixer {
         r.engine.anchors.g_radio_clock_mgr_slot = Some(p);
         r.engine.anchors.g_scanner_fe = Some(p + 8);
         r.engine.anchors.g_scanner_pos = Some(p + 10);
+        r.engine.anchors.g_scanner_ped_pool_slot = Some(p + 16);
+        r.engine.anchors.g_scanner_vehicle_pool_slot = Some(p + 24);
+        r.engine.anchors.g_ped_components = Some(p + 32);
+        r.engine.anchors.g_scanner_listeners = Some(p + 0x2000);
+        put(&mut globals, 0x2030 + 0x1080, 1f32.to_le_bytes());
+        put(&mut globals, 0x2030 + 0x280, 1u32.to_le_bytes());
+        put(&mut r.ped, 0x9c, 0x60000u32.to_le_bytes());
+        put(&mut globals, 32, 0x48u32.to_le_bytes());
+        put(&mut globals, 32 + 0xc, (p + 0xc00).to_le_bytes());
+        put(&mut globals, 32 + 0x1c, (p + 0xd00).to_le_bytes());
+        put(&mut globals, 0xd00 + 0x470, (p + 0x1300).to_le_bytes());
+        put(&mut globals, 0xd00 + 0x478, 0x900usize.to_le_bytes());
+        globals[0x1310] = 0x20;
+        put(&mut globals, 0x1b98, (p + CAR + 0x200).to_le_bytes());
+        for (slot, member) in [(16, PED), (24, CAR)] {
+            let pool = member - 0x80;
+            put(&mut globals, slot, (p + pool).to_le_bytes());
+            put(&mut globals, pool, (p + member).to_le_bytes());
+            put(&mut globals, pool + 8, 0xa8u32.to_le_bytes());
+            put(&mut globals, pool + 12, 1u32.to_le_bytes());
+            put(&mut globals, pool + 16, 1u32.to_le_bytes());
+            put(&mut globals, pool + 0x28, (p + pool + 0x40).to_le_bytes());
+            put(&mut globals, pool + 0x30, 0xffffffu32.to_le_bytes());
+            put(&mut globals, pool + 0x40, 0x1ffffffu32.to_le_bytes());
+            put(
+                &mut globals,
+                member + 0x40,
+                (p + member + 0x100).to_le_bytes(),
+            );
+            put(
+                &mut globals,
+                member + 0x48,
+                (p + member + 0x180).to_le_bytes(),
+            );
+            put(
+                &mut globals,
+                member + 0x70,
+                (p + member + 0x200).to_le_bytes(),
+            );
+            put(
+                &mut globals,
+                member + 0x88,
+                (p + member + 0x300).to_le_bytes(),
+            );
+            globals[member + 0x19e] = 8;
+            put(&mut globals, member + 0x314, 40f32.to_le_bytes());
+        }
+        for (i, handle) in [(2, FRONT), (3, SPATIAL)] {
+            put(&mut r.bucket, 0x6208 + i * 4, (handle as u32).to_le_bytes());
+            put(&mut r.sounds, STRIDE * i + 0xd4, (i as u16).to_le_bytes());
+            r.requests[REQUEST * i + 0x63a] = 1;
+        }
         Self {
             globals,
             manager,
@@ -79,9 +137,146 @@ impl Mixer {
     }
 
     fn receivers(&mut self, fe: i32, pos: i32) {
+        put(
+            &mut self.globals,
+            CAR + 0x80,
+            (if fe > 0 { FRONT } else { 0 }).to_le_bytes(),
+        );
+        put(
+            &mut self.globals,
+            PED + 0x78,
+            (if pos > 0 { SPATIAL } else { 0 }).to_le_bytes(),
+        );
         put(&mut self.records, 2 * 0x820 + 0x7e0, fe.to_le_bytes());
         put(&mut self.records, 0x820 + 0x7e0, pos.to_le_bytes());
     }
+}
+
+#[test]
+fn a_permanent_frontend_reference_on_foot_never_admits_background_dispatch() {
+    let mut r = Rig::new();
+    let mut m = Mixer::attach(&mut r);
+    m.receivers(1, 0);
+    m.globals[0x1310] = 0;
+    for (index, ms) in [50, 30, 54].into_iter().enumerate() {
+        let generation = GENERATION + index as u32;
+        put(&mut r.players, 0x1c8, generation.to_le_bytes());
+        put(&mut r.bucket, 0x6208, generation.to_le_bytes());
+        put(
+            &mut m.globals,
+            CAR + 0x80,
+            (if index == 2 { FRONT } else { 0 }).to_le_bytes(),
+        );
+        if index == 1 {
+            put(
+                &mut m.globals,
+                PED + 0x70,
+                (r.ped.as_ptr() as usize).to_le_bytes(),
+            );
+            put(&mut m.globals, PED + 0x80, FRONT.to_le_bytes());
+        }
+        assert!(!r.tick(0, ms, 0.08).visible);
+        let rx = r
+            .engine
+            .police_playback
+            .last_status
+            .as_ref()
+            .unwrap()
+            .reception;
+        assert_eq!(rx.receiver, Receiver::Silent);
+        assert_eq!(
+            rx.reason,
+            ["no_emitter", "ped_fe_only", "other_vehicle"][index]
+        );
+        if index == 1 {
+            assert!(rx.diagnostics().contains("local_fe=1 raw_local_fe=1"));
+        }
+        for pos in (100..1800).step_by(80) {
+            assert!(!r.tick(0, pos, 0.08).visible);
+        }
+    }
+    m.globals[0x1310] = 0x20;
+    put(&mut m.globals, 0x1b98, 1usize.to_le_bytes());
+    assert!(!r.tick(0, 1750, 0.08).visible);
+    let car = m.globals.as_ptr() as usize + CAR + 0x200;
+    put(&mut m.globals, 0x1b98, car.to_le_bytes());
+    assert!(r.tick(0, 1800, 0.08).caption_visible);
+}
+
+#[test]
+fn spatial_scanner_uses_the_closest_active_listener_and_the_emitters_own_range() {
+    let mut r = Rig::new();
+    let mut m = Mixer::attach(&mut r);
+    m.receivers(1, 1);
+    m.globals[0x1310] = 0;
+    put(&mut m.globals, PED + 0x27c, 1i16.to_le_bytes());
+    put(&mut m.globals, PED + 0x270, 8f32.to_le_bytes());
+    assert!(r.tick(0, 100, 0.08).caption_visible);
+    put(&mut m.globals, PED + 0x270, 8.1f32.to_le_bytes());
+    assert!(!r.tick(0, 200, 0.08).caption_visible);
+    let rx = r
+        .engine
+        .police_playback
+        .last_status
+        .as_ref()
+        .unwrap()
+        .reception;
+    assert!(rx.diagnostics().contains("reason=out_of_range"));
+    put(&mut m.globals, 0x2030 + 0x10b0 + 0x280, 2u32.to_le_bytes());
+    put(&mut m.globals, 0x2030 + 0x10b0 + 0x230, 30f32.to_le_bytes());
+    assert!(!r.tick(0, 300, 0.08).caption_visible);
+    put(&mut m.globals, 0x2030 + 0x10b0 + 0x1080, 1f32.to_le_bytes());
+    assert!(r.tick(0, 400, 0.08).caption_visible);
+    put(&mut m.globals, PED + 0x78, 0u64.to_le_bytes());
+    put(&mut m.globals, CAR + 0x78, SPATIAL.to_le_bytes());
+    assert!(r.tick(0, 450, 0.08).caption_visible);
+    r.engine.anchors.g_scanner_listeners = None;
+    assert!(!r.tick(0, 500, 0.08).caption_visible);
+}
+
+#[test]
+fn a_released_muted_or_unreadable_emitter_cannot_open_auto_or_block_a_new_pursuit() {
+    for case in 0..14 {
+        let mut r = Rig::new();
+        let mut m = Mixer::attach(&mut r);
+        m.receivers(1, 0);
+        let req = REQUEST * 2 + 0x63a;
+        match case {
+            0 => r.requests[req] = 5,
+            1 => r.requests[req] = 0x21,
+            2 => r.requests[req] = 0,
+            3 => put(&mut m.globals, CAR + 0x304, (-300f32).to_le_bytes()),
+            4 => put(&mut m.globals, CAR + 0x304, f32::NAN.to_le_bytes()),
+            5 => m.globals[CAR + 0x19e] = 0,
+            6 => put(&mut r.bucket, 0x6210, 0u32.to_le_bytes()),
+            7 => put(&mut m.globals, CAR - 0x40, 0u32.to_le_bytes()),
+            8 => put(&mut m.globals, CAR + 0x88, usize::MAX.to_le_bytes()),
+            9 => r.engine.anchors.g_scanner_vehicle_pool_slot = None,
+            10 => r.engine.anchors.g_ped_components = None,
+            11 => put(&mut r.sounds, STRIDE * 2 + 0xd4, u16::MAX.to_le_bytes()),
+            12 => r.sounds[STRIDE * 2 + 0x7e] = 0xff,
+            _ => put(&mut m.globals, CAR - 0x80 + 8, 0x90u32.to_le_bytes()),
+        }
+        assert!(!r.tick(0, 100, 0.08).visible, "case {case}");
+        put(&mut r.players, 0x1c8, (GENERATION + 1).to_le_bytes());
+        put(&mut r.bucket, 0x6208, (GENERATION + 1).to_le_bytes());
+        let pursuit = r.tick(2, 300, 0.08);
+        assert!(
+            pursuit.caption_visible && pursuit.has_dispatch_facts(),
+            "case {case}"
+        );
+    }
+    let mut r = Rig::new();
+    let mut m = Mixer::attach(&mut r);
+    m.receivers(1, 0);
+    put(
+        &mut m.globals,
+        CAR + 0x80,
+        (FRONT | (1 << 52)).to_le_bytes(),
+    );
+    assert!(!r.tick(0, 100, 0.08).caption_visible);
+    put(&mut r.bucket, 0x7610, (FRONT as u32).to_le_bytes());
+    assert!(r.tick(0, 200, 0.08).caption_visible);
 }
 
 #[test]
@@ -167,16 +362,16 @@ impl Rig {
         let mut scanner = vec![0; 0x5600];
         let mut active = vec![0; 2 * 0x2c0];
         let mut players = vec![0; 2 * 0xa48];
-        let mut sounds = vec![0; 2 * STRIDE];
-        let mut requests = vec![0; 2 * 12];
+        let mut sounds = vec![0; 4 * STRIDE];
+        let mut requests = vec![0; 4 * REQUEST];
         let mut bucket = vec![0; 0x8ad0];
         let mut header = vec![0; 32];
         put(&mut header, 0, (bucket.as_ptr() as usize).to_le_bytes());
         put(&mut header, 8, (STRIDE as u32).to_le_bytes());
-        put(&mut header, 12, 12u32.to_le_bytes());
+        put(&mut header, 12, (REQUEST as u32).to_le_bytes());
         put(&mut header, 16, 1u32.to_le_bytes());
-        put(&mut bucket, 0x8aa8, 2u16.to_le_bytes());
-        put(&mut bucket, 0x8aae, 2u16.to_le_bytes());
+        put(&mut bucket, 0x8aa8, 4u16.to_le_bytes());
+        put(&mut bucket, 0x8aae, 4u16.to_le_bytes());
         put(
             &mut bucket,
             0x8ab8,
@@ -225,7 +420,7 @@ impl Rig {
             sounds[slot + 0xfe] = 0x1a;
             put(&mut sounds, slot + 0x118, DURATION.to_le_bytes());
             put(&mut sounds, slot + 0x128, (i as u16).to_le_bytes());
-            put(&mut requests, i * 12, wave.to_le_bytes());
+            put(&mut requests, i * REQUEST, wave.to_le_bytes());
         }
         put(&mut scanner, 0x258, (scanner_base + 0x1000).to_le_bytes());
         put(&mut scanner, 0x260, 1u16.to_le_bytes());
@@ -241,6 +436,7 @@ impl Rig {
         };
         Self {
             engine: LiveProbeEngine::new(anchors, PathBuf::new()),
+            ped: vec![0; 0xa0],
             db,
             cfg: LeonidaConfig::default(),
             scanner,
@@ -255,9 +451,13 @@ impl Rig {
 
     fn tick(&mut self, wanted: u64, ms: u32, delta: f32) -> PoliceHudState {
         put(&mut self.sounds, 0x114, ms.to_le_bytes());
+        put(&mut self.ped, 0, wanted.to_le_bytes());
         let mut snap = HudSnapshot::default();
         self.engine.poll_police_scanner(
-            Ped { a: wanted, b: 1 },
+            Ped {
+                a: wanted,
+                b: self.ped.as_ptr() as u64,
+            },
             Some(&self.db),
             &self.cfg,
             &mut snap,
@@ -289,7 +489,6 @@ fn scanner_poll_cost() {
     use std::hint::black_box;
     let mut r = Rig::new();
     let mut mixer = Mixer::attach(&mut r);
-    r.engine.anchors.g_sound_pool_buckets_slot = Some(usize::MAX);
     for (fe, pos, expected) in [
         (0, 0, Receiver::Silent),
         (0, 3, Receiver::Positional),
@@ -298,8 +497,13 @@ fn scanner_poll_cost() {
         mixer.receivers(fe, pos);
         measure_poll(&format!("receiver={}", expected.label()), || {
             assert_eq!(
-                scanner_receiver(black_box(&r.engine.anchors)),
-                Some(expected)
+                scanner_receiver(
+                    black_box(&r.engine.anchors),
+                    r.ped.as_ptr() as usize,
+                    || false
+                )
+                .receiver,
+                expected
             );
         });
     }
@@ -331,6 +535,37 @@ fn scanner_poll_cost() {
         });
         black_box((mixer, entries));
     }
+    let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    mixer.receivers(1, 1);
+    mixer.globals[0x1310] = 0;
+    let mut members = vec![0u8; 128 * 0xa8];
+    let mut flags = [0u32; 128];
+    for i in (7..128).step_by(8) {
+        flags[i] = 0x1ffffff;
+        members[i * 0xa8..(i + 1) * 0xa8].copy_from_slice(&mixer.globals[PED..PED + 0xa8]);
+        if i != 127 {
+            put(&mut members, i * 0xa8 + 0x78, 0u64.to_le_bytes());
+        }
+    }
+    let pool = PED - 0x80;
+    put(
+        &mut mixer.globals,
+        pool,
+        (members.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut mixer.globals, pool + 12, 128u32.to_le_bytes());
+    put(&mut mixer.globals, pool + 16, 16u32.to_le_bytes());
+    put(
+        &mut mixer.globals,
+        pool + 0x28,
+        (flags.as_ptr() as usize).to_le_bytes(),
+    );
+    assert!(r.tick(0, 150, 0.08).caption_visible);
+    measure_poll("scanner 16 peds + other car", || {
+        black_box(r.tick(0, 150, 0.08));
+    });
+    black_box((mixer, members, flags));
 }
 
 #[test]
@@ -590,7 +825,7 @@ fn one_voice_appearing_through_two_wrappers_never_replays_its_report() {
 fn secondary(r: &mut Rig, offset: usize, ms: u32) {
     let handle = (1u64 << 32) | u64::from(GENERATION);
     put(&mut r.players, offset, handle.to_le_bytes());
-    put(&mut r.requests, 12, WAVE.to_le_bytes());
+    put(&mut r.requests, REQUEST, WAVE.to_le_bytes());
     put(&mut r.sounds, STRIDE + 0x114, ms.to_le_bytes());
 }
 
@@ -644,10 +879,10 @@ fn invalid_secondary_cannot_start_a_waiting_primary() {
     let mut r = Rig::new();
     secondary(&mut r, 8, 230);
     for request in [0, WAVE + 1, u32::MAX] {
-        put(&mut r.requests, 12, request.to_le_bytes());
+        put(&mut r.requests, REQUEST, request.to_le_bytes());
         assert!(!r.tick(2, 0, 0.08).caption_visible);
     }
-    put(&mut r.requests, 12, WAVE.to_le_bytes());
+    put(&mut r.requests, REQUEST, WAVE.to_le_bytes());
     put(&mut r.bucket, 0x620c, (GENERATION - 1).to_le_bytes());
     assert!(!r.tick(2, 0, 0.08).caption_visible);
 }

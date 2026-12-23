@@ -1,12 +1,38 @@
 use super::{is_readable, read_copy, read_ptr, LiveProbeEngine};
 use crate::anchors::ResolvedAnchors;
 
-const BUCKET_BYTES: usize = 0x8AD0;
+pub(super) const BUCKET_BYTES: usize = 0x8AD0;
 const GENERATIONS: usize = 0x6208;
 const LIVE_GENERATIONS: usize = 0x7608;
-const SOUND_SLOTS: usize = (LIVE_GENERATIONS - GENERATIONS) / 4;
+pub(super) const SOUND_SLOTS: usize = (LIVE_GENERATIONS - GENERATIONS) / 4;
 pub(super) const MAX_SOUNDS: usize = SOUND_SLOTS * 0xF;
-const REQUEST_SLOTS: usize = (GENERATIONS - 0x60A0) / 2;
+pub(super) const REQUEST_SLOTS: usize = (GENERATIONS - 0x60A0) / 2;
+
+pub(super) struct SoundSlot {
+    pub bucket_id: usize,
+    pub slot: usize,
+    pub generation: u32,
+    pub generation_offset: usize,
+}
+
+impl SoundSlot {
+    pub(super) fn decode(handle: u64) -> Option<Self> {
+        let generation = handle as u32;
+        let slot = (handle >> 32) as usize & 0x7FF;
+        let bucket_id = (handle >> 48) as usize & 0xF;
+        let table = if handle & (1 << 52) != 0 {
+            LIVE_GENERATIONS
+        } else {
+            GENERATIONS
+        };
+        (generation != 0 && slot < SOUND_SLOTS && bucket_id != 0xF).then_some(Self {
+            bucket_id,
+            slot,
+            generation,
+            generation_offset: table + slot * 4,
+        })
+    }
+}
 
 pub(super) struct SpeechSound {
     pub handle: u64,
@@ -33,13 +59,12 @@ impl LiveProbeEngine {
         anchors: &ResolvedAnchors,
         handle: u64,
     ) -> Option<SpeechSound> {
-        let generation = handle as u32;
-        let slot = (handle >> 32) as usize & 0x7FF;
-        let bucket_id = (handle >> 48) as usize & 0xF;
-        let high = handle & (1 << 52) != 0;
-        if generation == 0 || slot >= SOUND_SLOTS || bucket_id == 0xF {
-            return None;
-        }
+        let SoundSlot {
+            generation,
+            slot,
+            bucket_id,
+            generation_offset,
+        } = SoundSlot::decode(handle)?;
 
         let stride_addr = anchors.g_sound_slot_stride?;
         let [stride, request_stride, count] = read_copy::<[u32; 3]>(stride_addr)?;
@@ -56,8 +81,7 @@ impl LiveProbeEngine {
             return None;
         }
 
-        let table = if high { LIVE_GENERATIONS } else { GENERATIONS };
-        let generation_addr = bucket + table + slot * 4;
+        let generation_addr = bucket + generation_offset;
         if read_copy::<u32>(generation_addr)? != generation {
             return None;
         }

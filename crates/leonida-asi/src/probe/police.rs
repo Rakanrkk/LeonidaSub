@@ -12,6 +12,8 @@ use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::G
 
 #[cfg(test)]
 mod clock_tests;
+mod receiver;
+use receiver::{scanner_receiver, Reception};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
@@ -162,7 +164,7 @@ struct Status {
     banner: bool,
     caption: bool,
     mode: ChannelDisplayMode,
-    receiver: Receiver,
+    reception: Reception,
     trigger: PoliceCaptionTrigger,
 }
 
@@ -191,55 +193,6 @@ impl Receiver {
             PoliceCaptionTrigger::Always => true,
         }
     }
-}
-
-// Mixer storage can disappear during audio teardown, even after a successful VirtualQuery.
-fn mixer_words<const N: usize>(address: usize) -> Option<[u32; N]> {
-    let mut words = [0u32; N];
-    let bytes = size_of_val(&words);
-    let mut copied = 0;
-    unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address as *const c_void,
-            words.as_mut_ptr().cast(),
-            bytes,
-            Some(&mut copied),
-        )
-    }
-    .ok()?;
-    (copied == bytes).then_some(words)
-}
-
-fn scanner_receiver(anchors: &crate::anchors::ResolvedAnchors) -> Option<Receiver> {
-    let slot = anchors.g_radio_clock_mgr_slot?;
-    let manager = read_ptr(slot)?;
-    let fe = read_copy::<u16>(anchors.g_scanner_fe?)? as usize;
-    let pos = read_copy::<u16>(anchors.g_scanner_pos?)? as usize;
-    if manager == 0 || fe == pos || fe.max(pos) > i8::MAX as usize {
-        return None;
-    }
-    let [count, lo, hi] = mixer_words(manager.checked_add(0x14)?)?;
-    let table = lo as usize | ((hi as usize) << 32);
-    if table == 0 || fe.max(pos) >= count as usize {
-        return None;
-    }
-    let bound = |index: usize| {
-        let record = table.checked_add(index * 0x820 + 0x7d4)?;
-        let [id, _, _, refs] = mixer_words(record)?;
-        (id as usize == index && refs as usize <= super::audio::MAX_SOUNDS).then_some(refs > 0)
-    };
-    let (frontend, positional) = (bound(fe)?, bound(pos)?);
-    if read_ptr(slot)? != manager {
-        return None;
-    }
-    Some(if frontend {
-        Receiver::Frontend
-    } else if positional {
-        Receiver::Positional
-    } else {
-        Receiver::Silent
-    })
 }
 
 fn pointer_list(header: usize) -> Option<(usize, usize)> {
@@ -297,7 +250,7 @@ impl LiveProbeEngine {
         self.police_playback = Playback::default();
     }
 
-    fn wanted_level(&mut self, player: Ped, force: bool) -> u8 {
+    fn wanted_level(&mut self, player: Ped, force: bool) -> (u8, usize) {
         if let (Some(resolve), Some(wanted)) = (
             self.anchors.fn_resolve_ped_handle,
             self.anchors.fn_get_ped_wanted_level,
@@ -310,7 +263,7 @@ impl LiveProbeEngine {
                 if !ped.is_null() {
                     let level = wanted(ped);
                     if (0..=6).contains(&level) {
-                        return level as u8;
+                        return (level as u8, ped as usize);
                     }
                 }
             }
@@ -320,10 +273,10 @@ impl LiveProbeEngine {
             if let Some(level) =
                 natives::try_get_player_wanted_level(player).filter(|n| (0..=6).contains(n))
             {
-                return level as u8;
+                return (level as u8, 0);
             }
         }
-        self.last_wanted_level as u8
+        (self.last_wanted_level as u8, 0)
     }
 
     fn dispatch_sound(
@@ -580,7 +533,7 @@ impl LiveProbeEngine {
         force_dump: bool,
     ) -> String {
         let previous = self.last_wanted_level;
-        let wanted = self.wanted_level(player, force_dump);
+        let (wanted, player_ptr) = self.wanted_level(player, force_dump);
         self.last_wanted_level = wanted as i32;
         self.police_fsm.set_config(cfg.police.clone());
         self.police_fsm.set_wanted_level(wanted);
@@ -589,11 +542,14 @@ impl LiveProbeEngine {
         let enabled = cfg.police.display != ChannelDisplayMode::Off || force_dump;
         let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
         let trigger = cfg.police.caption_trigger;
-        let receiver = if enabled {
-            scanner_receiver(&self.anchors).unwrap_or(Receiver::Unavailable)
+        let reception = if enabled {
+            scanner_receiver(&self.anchors, player_ptr, || {
+                natives::is_ped_in_any_vehicle(player, false)
+            })
         } else {
-            Receiver::Unavailable
+            Reception::default()
         };
+        let receiver = reception.receiver;
         let ambient = receiver.allows_ambient(trigger);
         let (reports, clips) = if polling {
             self.dispatch_clips(wanted, enabled)
@@ -840,14 +796,18 @@ impl LiveProbeEngine {
             banner: hud.major_event.visible,
             caption: hud.caption_visible,
             mode: cfg.police.display,
-            receiver,
+            reception,
             trigger,
         };
         if force_dump || matched > 0 || last_status.as_ref() != Some(&status) {
             self.logger.line(&format!(
-                "[M3] W={wanted} reports={reports} playing={} db={} card={} banner={} caption={} mode={:?} audible={} trigger={trigger:?}",
-                status.playing, status.ready, status.card, status.banner, status.caption, status.mode, receiver.label()
+                "[M3] W={wanted} reports={reports} playing={} db={} card={} banner={} caption={} mode={:?} audible={} fe={} pos={} reason={} trigger={trigger:?}",
+                status.playing, status.ready, status.card, status.banner, status.caption, status.mode, receiver.label(),
+                reception.fe, reception.pos, reception.reason
             ));
+            if cfg.general.probe_mode || force_dump {
+                self.logger.line(&reception.diagnostics());
+            }
             *last_status = Some(status);
         }
         if force_dump {

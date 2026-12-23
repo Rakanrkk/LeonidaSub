@@ -36,6 +36,14 @@ const PAT_SCANNER_SUBMIXES: &str =
     "48 8B 05 ? ? ? ? 48 89 F2 48 8B 48 18 E8 ? ? ? ? 66 89 05 ? ? ? ? 48 89 F1 41 B0 01 41 B1 01 66 44 89 74 24 28 66 44 89 74 24 20 0F BF 15 ? ? ? ? E8 ? ? ? ?";
 const PAT_SUBMIX_REFCOUNT: &str =
     "48 8B 05 ? ? ? ? 48 69 CB 20 08 00 00 48 8B 40 18 FF 84 08 E0 07 00 00";
+const PAT_SCANNER_PED_POOL: &str =
+    "41 B8 64 7A 68 9D 41 B9 01 00 00 00 48 8B 48 08 8B 50 10 E8 ? ? ? ? 48 89 F1 89 C2 41 B8 A8 00 00 00 48 C7 46 20 00 00 00 00 E8 ? ? ? ? 48 8B 4C 24 28 48 89 35 ? ? ? ?";
+const PAT_SCANNER_VEHICLE_POOL: &str =
+    "41 B8 B6 F9 0C E2 41 B9 01 00 00 00 48 8B 48 08 8B 50 10 E8 ? ? ? ? 48 89 F1 89 C2 41 B8 A8 00 00 00 48 C7 46 20 00 00 00 00 E8 ? ? ? ? 48 8B 4C 24 28 48 89 35 ? ? ? ?";
+const PAT_PED_VEHICLE: &str =
+    "8B 8F 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 40 48 8B 88 98 08 00 00 48 85 C9 74 34 F6 40 10 20 74 2E 8B 89 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 1E";
+const PAT_SCANNER_LISTENERS: &str =
+    "80 F9 02 73 17 0F B6 C1 48 8D 0D ? ? ? ? 48 69 C0 B0 10 00 00 48 8D 44 08 30 C3";
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedAnchors {
@@ -73,6 +81,10 @@ pub struct ResolvedAnchors {
     pub g_police_scanner: Option<usize>,
     pub g_scanner_fe: Option<usize>,
     pub g_scanner_pos: Option<usize>,
+    pub g_scanner_ped_pool_slot: Option<usize>,
+    pub g_scanner_vehicle_pool_slot: Option<usize>,
+    pub g_ped_components: Option<usize>,
+    pub g_scanner_listeners: Option<usize>,
 
     /// Diagnostic audio timing table. Slot timestamps are not police wave IDs.
     pub g_wave_slot_table: Option<usize>,
@@ -225,12 +237,51 @@ impl ResolvedAnchors {
             out.g_scanner_fe = Some(fe);
             out.g_scanner_pos = Some(pos);
         }
+        let emitter_pool = |pattern| {
+            let site = scan_start + find_pattern(text_slice, pattern)?;
+            let slot = resolve_rip_rel32(site + 0x35, 3, 7)?;
+            (slot >= game_base
+                && slot.is_multiple_of(8)
+                && slot.checked_add(8)? <= game_base.checked_add(bounds.image_size)?)
+            .then_some(slot)
+        };
+        out.g_scanner_ped_pool_slot = emitter_pool(PAT_SCANNER_PED_POOL);
+        out.g_scanner_vehicle_pool_slot = emitter_pool(PAT_SCANNER_VEHICLE_POOL);
+        out.g_scanner_listeners = (|| {
+            let site = scan_start + find_pattern(text_slice, PAT_SCANNER_LISTENERS)?;
+            let table = resolve_rip_rel32(site + 8, 3, 7)?;
+            (table >= game_base
+                && table.checked_add(0x30 + 2 * 0x10b0)?
+                    <= game_base.checked_add(bounds.image_size)?)
+            .then_some(table)
+        })();
+        out.g_ped_components = (|| {
+            let caller = scan_start + find_pattern(text_slice, PAT_PED_VEHICLE)?;
+            let site = resolve_rip_rel32(caller + 6, 1, 5)?;
+            let code = text_slice
+                .get(site.checked_sub(scan_start)?..)?
+                .get(..0x48)?;
+            if code[0x22..0x25] != [0x83, 0xc1, 0x47]
+                || code[0x38..0x48]
+                    != [
+                        0x48, 0x0f, 0xaf, 0x81, 0x78, 4, 0, 0, 0x48, 3, 0x81, 0x70, 4, 0, 0, 0xc3,
+                    ]
+            {
+                return None;
+            }
+            let stride = resolve_rip_rel32(site + 0x14, 3, 7)?;
+            (stride >= game_base
+                && stride.checked_add(0x24)? <= game_base.checked_add(bounds.image_size)?
+                && resolve_rip_rel32(site + 0x1b, 3, 7)? == stride + 0xc
+                && resolve_rip_rel32(site + 0x31, 3, 7)? == stride + 0x1c)
+                .then_some(stride)
+        })();
 
         let _ = game_version;
         out
     }
 
-    fn entries(&self) -> [(&'static str, Option<usize>); 21] {
+    fn entries(&self) -> [(&'static str, Option<usize>); 25] {
         [
             ("g_RadioManager_slot", self.g_radio_manager_slot),
             ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
@@ -249,6 +300,10 @@ impl ResolvedAnchors {
             ("g_PoliceScanner", self.g_police_scanner),
             ("ScannerFE", self.g_scanner_fe),
             ("ScannerPos", self.g_scanner_pos),
+            ("ScannerPedPool", self.g_scanner_ped_pool_slot),
+            ("ScannerVehiclePool", self.g_scanner_vehicle_pool_slot),
+            ("PedComponents", self.g_ped_components),
+            ("ScannerListeners", self.g_scanner_listeners),
             ("g_WaveSlotTable", self.g_wave_slot_table),
             ("g_SpeechEventQueue", self.g_speech_event_queue),
             ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
@@ -302,7 +357,7 @@ fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
     let anchors = ResolvedAnchors::resolve(base, 1_794_606_036);
     assert_eq!(
         anchors.coverage(),
-        (21, 21),
+        (25, 25),
         "{:?}",
         anchors.summary_lines()
     );
@@ -311,6 +366,10 @@ fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
         (anchors.g_radio_clock_mgr_slot, 0xa924088),
         (anchors.g_scanner_fe, 0xaa3692e),
         (anchors.g_scanner_pos, 0xaa36930),
+        (anchors.g_scanner_ped_pool_slot, 0x99fb0a0),
+        (anchors.g_scanner_vehicle_pool_slot, 0x9e2f3f0),
+        (anchors.g_ped_components, 0xabbeecc),
+        (anchors.g_scanner_listeners, 0xab73c10),
         (anchors.vt_scanner_speech_phrase, 0x631d310),
         (anchors.vt_speech_sound, 0x65f93a0),
         (anchors.g_active_speech_pool_slot, 0x7bc85c8),
@@ -322,7 +381,7 @@ fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
     for offset in [0x13d554, 0x5cb29b8, 0x5cb29bb] {
         image[offset] ^= 1;
         let degraded = ResolvedAnchors::resolve(base, 1_794_606_036);
-        assert_eq!(degraded.coverage(), (19, 21));
+        assert_eq!(degraded.coverage(), (23, 25));
         assert_eq!(degraded.g_scanner_fe, None);
         assert_eq!(degraded.g_scanner_pos, None);
         assert_eq!(
@@ -330,6 +389,14 @@ fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
             anchors.g_radio_clock_mgr_slot
         );
         assert_eq!(degraded.g_police_scanner, anchors.g_police_scanner);
+        image[offset] ^= 1;
+    }
+    for offset in [0x5b9be24, 0x5ba1af4, 0x4dd755e, 0x4ea6020] {
+        image[offset] ^= 1;
+        let degraded = ResolvedAnchors::resolve(base, 1_794_606_036);
+        assert_eq!(degraded.coverage(), (24, 25));
+        assert_eq!(degraded.g_scanner_fe, anchors.g_scanner_fe);
+        assert_eq!(degraded.g_scanner_pos, anchors.g_scanner_pos);
         image[offset] ^= 1;
     }
 }

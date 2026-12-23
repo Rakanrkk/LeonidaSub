@@ -24,7 +24,7 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 
 - **Dual rendering backends**: keep Windows 11 zero-copy `DirectComposition` as the primary path, and add an automatic fallback backend driven by `ViceHook` native draw exports (`drawRect`/`drawText`/`drawImage` or host-embedded D2D) for Linux (`Proton` / `vkd3d-proton` / `PengVIn`), macOS (`WinMac`), exclusive fullscreen, AMD RDNA / Intel Arc, and OBS or in-game capture.
 - **Compatibility layer & framework auto-adaptation**: upgrade window discovery to same-PID visible main-window enumeration (handling custom window classes and multiple instances). Expand `LeonidaSub-Setup` and CLI discovery to recognize `VODKA`, `vodka-rdna`, `VISE` (its ViceHook-compatible export ABI and 45+ runner layouts), `Larp`, `DILIH`, `Darner`, and `Foxhound`. Add a Linux/macOS prefix installer script (`install.sh`).
-- **Cross-build & Series X/S anchor resilience**: back the 19 fast RVA anchors with dynamic signature-pattern scanning and per-channel graceful degradation so an invalid offset in one channel leaves the other three active.
+- **Cross-build & Series X/S anchor resilience**: verify all 21 resolved addresses across game builds and keep the other channels active when a signature fails.
 
 ### Internationalization (i18n)
 
@@ -56,7 +56,7 @@ The [v0.2.0 settings panel](docs/settings.md) offers English and Simplified Chin
 
 - **双渲染后端架构**：保留 Windows 11 原生零拷贝 `DirectComposition` 首选通道；新增基于 `ViceHook` 原生绘制接口（`drawRect`/`drawText`/`drawImage` 或兼容层内嵌 D2D）的跨环境自动回退后端，覆盖 Linux（`Proton` / `vkd3d-proton` / `PengVIn`）、macOS（`WinMac`）、独占全屏、AMD RDNA / Intel Arc 及 OBS 与游戏内截图捕获场景。
 - **全系列 Scarlett 兼容层与扩展框架自动适配**：窗口探测升级为同 PID 可见主窗口优先枚举（兼容自定义窗口类名与多开）；`LeonidaSub-Setup` 与命令行工具扩展识别 `VODKA`、`vodka-rdna`、`VISE`（兼容其 ViceHook 导出 ABI 与 45+ runners 目录布局）、`Larp`、`DILIH`、`Darner`、`Foxhound` 等，并配套提供 Linux/macOS prefix 安装脚本 `install.sh`。
-- **跨 Build / Series X·S 锚点韧性**：在 19 个 RVA 快速锚点基础上补齐特征码（signature pattern）动态扫描兜底与按通道优雅降级（单路偏移失效不影响其余三路运行）。
+- **跨 Build / Series X·S 锚点韧性**：跨游戏版本复核 21 个解析地址，单路特征码失效时保留其他频道。
 
 ### 国际化计划（i18n）
 

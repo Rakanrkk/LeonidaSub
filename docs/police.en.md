@@ -4,9 +4,19 @@ English · [简体中文](police.md)
 
 [Installation](../README.md#installation) · [Playback and rendering](design.md) · [Sources for the subtitles and dispatch board](../NOTICE.md#english)
 
-By default, police captions follow calls that start while you have a wanted level. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden.
+By default, recognized police calls get captions while you are wanted. At zero stars, captions follow an active in-car scanner or a spatial radio on a nearby officer or police vehicle. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden.
 
-The game can play scanner calls in the background. LeonidaSub can track the recording's progress but cannot tell whether it reaches your speakers or headphones. If you hear police radio at zero stars, set `show_ambient_captions = true` under `[police]` in `LeonidaSub.toml`. This also captions background calls you cannot hear.
+Press `\` to open [settings](settings.md) and choose a caption trigger on the Police page. You can also edit `[police]` in `LeonidaSub.toml`.
+
+| `caption_trigger` | When captions appear |
+| --- | --- |
+| `"auto"` | New calls and short replies qualify throughout a pursuit. At zero stars, entering range shows the current line and leaving range hides it. If the receiver data is unavailable, only wanted calls qualify. |
+| `"wanted_only"` | Only while you have wanted stars. |
+| `"always"` | All recognized calls, including silent background reports. |
+
+The new key takes precedence. If only the old `show_ambient_captions` key is present, `true` selects `always` and `false` selects `wanted_only`. With neither key present, the default is `auto`.
+
+Playback can advance in a safehouse far from any officer. Auto checks whether the game has bound a receiver sound. It cannot measure headphone volume, fades or mute settings. While wanted stars flash, captions and the board still update even without a nearby receiver.
 
 Nearby officers speaking in person use the overhead captions under `[npc]`. Distance, screen position, the optional line-of-sight check and the speaker limit apply. A distant or obscured officer can still appear in the police channel over the radio. The two channels have separate controls. Speech already handled by the scanner stays off the overhead channel even if you hide police captions or filter zero-star calls.
 
@@ -16,9 +26,10 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 
 | Symptom | What to check in `LeonidaSub.probe.log` beside the plugin |
 | --- | --- |
-| Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=19/19` and the plugin version. |
+| Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=21/21` and the plugin version. |
 | Preview or captions missing | Look for `Overlay: host OK backend=` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
 | Police speech has no captions | Check `DB Ready` for `police=true`, `[M3]` for active speech and `[M3_HIT]` for a match. Check `police.display` and `show_caption`. |
+| Checking calls at zero stars | Enable `probe_mode` or press **Pause**. In `[M3]`, `audible=fe` means foreground, `pos` means spatial, `none` means neither has a receiver sound, and `unavailable` indicates a missing signature or failed read. `[M3_AMBIENT]` records calls filtered by the current mode. |
 | A brief officer reply is missing | Enable `probe_mode`. Record the time, wanted level, `via`, `wave`, duration and words you heard. Check `[M3_START]`, `[M3_HIT]` or `[M3_MISS]` for radio calls and `[M2_NPC_EXACT]`, `[M2_NPC_OFFICER]` or `[M2_NPC_MISS]` for nearby speakers. |
 | Captions appear at the wrong time | `[M3_WAIT]` means playback is pending. Check `clock`, `elapsed_ms` and `wait_s` in `[M3_START]`, then compare `[M3_HIT]` for the same `wave` with `[M3_DRAW]`. `sound_ms` is the recording length. |
 | A call plays without a board | `W` is the game’s wanted level. A phase change or a routine call can produce `card=false`. If a report adds information during an active pursuit, check `show_status_card`. |
@@ -32,7 +43,7 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 - `keep_intel_until_clear` defaults to `true` in `[police]`, including for older configurations. Locations, vehicles, people, risks and the latest report from each unit stay until a correction, a withdrawal or the end of the pursuit.
 - By default, a clock replaces the colored indicator 30 seconds after a sighting. New clothing or vehicle details cannot light up an older sighting again. A unit report switches to a clock after 20 seconds. Event banners have their own 6.5-second timer (`major_event_duration_sec`).
 - Set `keep_intel_until_clear = false` to remove individual facts after 45 seconds (`fact_expire_sec`), close the board after 30 seconds without new reports (`status_idle_timeout_sec`) and remove unit reports after 20 seconds (`deployment_duration_sec`). When reports are retained, the shorter of the first two timers controls the sighting highlight. The third controls unit highlights.
-- The board clears as soon as you lose your wanted level. A call already in progress can finish if the game still reports playback time. Filtered background calls stay hidden when a pursuit starts.
+- The board clears as soon as you lose your wanted level. The zero-star trigger applies to the rest of the current call. Queued calls can start during a new pursuit. A silent call that started earlier and still has no receiver stays hidden.
 - `show_caption`, `show_status_card` and `show_major_event_banner` control captions, the board and event banners separately. Set `display = "off"` to disable the entire police channel.
 
 ## Matching a recording
@@ -68,8 +79,8 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 6 audio addresses and covers unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
+For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 9 audio addresses and covers receiver changes, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
 
-Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` for static checks with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 19 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
+Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` for static checks with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 21 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
 
 [Playback observations and fields](m0-analysis.en.md) · [Backup, installation and rollback](releasing.md)

@@ -22,9 +22,9 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 
 | Check | What the count means |
 | --- | --- |
-| `verify-all` | The script checks that each of the 16 runtime signatures and 5 diagnostic signatures matches exactly once at the expected RVA. It also checks 6 audio targets. |
-| Plugin startup log `anchors=19/19` | The plugin resolved 19 addresses from the `.text` section of the loaded image. A single signature can yield several addresses, and two radio signatures share the same manager. |
-| Private desktop test `anchors=6/19` | [smoke_asi.py](../scripts/smoke_asi.py) creates only the 6 targets needed for the police radio test. |
+| `verify-all` | The script checks that each of the 18 runtime signatures and 5 diagnostic signatures matches exactly once at the expected RVA. It also checks 11 audio references. |
+| Plugin startup log `anchors=21/21` | The plugin resolved 21 addresses from the `.text` section of the loaded image. A single signature can yield several addresses, and two radio signatures share the same manager. |
+| Private desktop test `anchors=9/21` | [smoke_asi.py](../scripts/smoke_asi.py) creates only the 9 targets needed for the police radio test. |
 
 The startup count shows how many addresses the plugin resolved. Check the playback logs for subtitle matches on each channel.
 
@@ -61,8 +61,10 @@ The table below omits the `PAT_` prefix used in [anchors.rs](../crates/leonida-a
 | `SCANNER_SPEECH_PHRASE` | `0x172C20D` | `ScannerSpeechPhrase_vtable` `0x631D310` |
 | `SPEECH_SOUND` | `0x20D7D0D` | `SpeechSound_vtable` `0x65F93A0` |
 | `ACTIVE_SPEECH_POOL` | `0x5213461` | `g_ActiveSpeechPool_slot` `0x7BC85C8` |
+| `SCANNER_SUBMIXES` | `0x5CB29B8` | `g_RadioClockMgr_slot` `0xA924088`, `ScannerFE` `0xAA3692E`, `ScannerPos` `0xAA36930` |
+| `SUBMIX_REFCOUNT` | `0x13D554` | `g_RadioClockMgr_slot` `0xA924088` |
 
-See `ResolvedAnchors::resolve` for the full byte patterns and relative displacement calculations. The script reads the signatures from the same file. `verify-all` also checks 6 resolved targets against their expected addresses. These are the police scanner instance, sound pool pointer, slot stride, phrase vtable, speech sound vtable and active speech pool pointer.
+See `ResolvedAnchors::resolve` for the full byte patterns and relative displacement calculations. The script reads the signatures from the same file. `verify-all` also checks the scanner instance, sound pool, slot stride, vtables, active speech pool, mixer and receiver indices.
 
 The next 5 signatures appear only in `DIAGNOSTIC_AOBS` in the static analysis script. They do not count toward the startup total. The plugin uses a reference near the report cancellation function to locate the police scanner instance. It does not cancel reports while collecting subtitles.
 
@@ -147,7 +149,7 @@ Early analysis showed that some `AUDIO` handlers acquired and released `g_AudioS
 
 The plugin reads the field at `CPed + 0x9C` as `u32 audioId` and passes it to `GetSpeechAudioEntity`. In the returned object, `+0x10` points to the array of active speech instances and `+0x18` holds the `u16` count. The bitfield at `+0x58` must satisfy `(flags & 0x6) == 0x2`, which means ambient speech is active and scripted speech is inactive. Scripts can query the value at `+0x94` after `0x5E8FF40` applies the JOAAT finalization step. The plugin uses this value only for diagnostics.
 
-`GET_PED_NEARBY_PEDS` (handler `0x4BCB640` → inner function `0x4BEAD50`) uses a managed script array. The native writes the array object pointer into the first output cell. The object stores the count at qword 2 and 16-byte entity references inline from qword 5. The released implementation validates those ranges before reading each candidate. It does not fall back to the unstable `GET_CLOSEST_PED` or `FindPedsInSphere` path.
+`GET_PED_NEARBY_PEDS` (handler `0x4BCB640` → inner function `0x4BEAD50`) uses a managed script array. The native writes the array object pointer into the first output cell. The count is at qword 2. Inline references start at qword 5 and occupy 16 bytes each. The released implementation validates those ranges before reading each candidate. It does not fall back to the unstable `GET_CLOSEST_PED` or `FindPedsInSphere` path.
 
 ## M3 Police radio and wanted levels
 
@@ -175,11 +177,11 @@ At `0x23FC484`, the deleting destructor supplies an object size of `0x5428`. The
 
 | Scanner offset | Contents |
 | --- | --- |
-| `+0x5390` | Report pointer array, with the `u16` count and capacity at `+0x5398/+0x539A`. |
-| `+0x53A0/+0x53A4/+0x53A8` | Standalone speech list with `u32` capacity, `u32` count and a pointer to entries of size `0x18`. Each entry stores an active speech pointer directly at `+0`, the argument `r9d` at `+0x10` and `r9d == 1` at `+0x14`. |
+| `+0x5390` | Report pointer array, with count and capacity at `+0x5398/+0x539A`, both `u16`. |
+| `+0x53A0/+0x53A4/+0x53A8` | Standalone speech list with `u32` capacity, `u32` count and a pointer to entries of size `0x18`. Each entry stores an active speech pointer directly at `+0`, the argument at `+0x10` (`r9d`) and a flag at `+0x14` (`r9d == 1`). |
 | `+0x5408` | Lock used by the game during registration and cleanup. The plugin leaves it alone. |
 
-`0x2437EC0` checks the supplied entity and either switches to `+0x248` or keeps the original entity. Eight direct calls lead here. Registration alone does not establish audibility.
+`0x2437EC0` checks the supplied entity and either switches to `+0x248` or keeps the original entity. The following 8 sites call it directly. Registration alone does not establish audibility.
 
 | Direct call sites | Entity and branch |
 | --- | --- |
@@ -191,6 +193,29 @@ At `0x23FC484`, the deleting destructor supplies an object size of `0x5428`. The
 `0x51DC190` checks for a non-null pointer and `+0x214 != 6` before `0x5BF43A0` registers the instance under the lock. The writer increments the count before filling a slot. Removal can move the last entry into a vacated slot. The probe bounds the count by capacity, addressable sound slots and readable bytes. It compares the header and entries before and after sampling, discarding the list sample if either changes. Captions additionally require active speech state `5`.
 
 The phrase factory at `0x1A20750` constructs speech (vtable `0x631D310`) or task (`0x631D3B0`) phrases. At `0x127E34` a speech phrase can start playback without registration. Only the speech type exposes an active speech pointer at `+0x260`. For sound requests and subtitle lookup, see [Capturing and verifying police dispatch](police.en.md).
+
+### Scanner receivers and mixing
+
+`audPoliceScanner::Update` (`0x35B910`) tracks reports and speech progress. Playback can advance without a receiver. `0x5CB2CE0` creates `SpchDsp_0` through `SpchDsp_7`. `0x5CB2830` creates `ScannerPos` and `ScannerFE`. `verify-all` scans `.text` for direct RIP-relative references to both indices.
+
+| Global index | Initialization write | Routing read | Receiver read |
+| --- | --- | --- | --- |
+| `ScannerFE` `0xAA3692E` | `0x5CB29CB` | `0x5CB2D86`, speech to foreground | `0xB9A3B6` |
+| `ScannerPos` `0xAA36930` | `0x5CB288F` | `0x5CB29E7`, foreground to spatial | `0xB9A28C` |
+
+The vehicle path at `0xC034E0` and pedestrian path at `0xB99F40` pass the emitter at audio entity offset `+0x68` to `0xB99F80`. At `0xC03505` the vehicle calls `0x506C6B0`. Both paths use `0x4DA28F0` to check audio entity flags. The foreground handle lives at `+0x18`. Leaving the foreground requests a stop at `0xB9A155`. The spatial path at `0xB99FDE` through `0xB99FEB` compares squared distance with the square of the maximum distance from settings offset `+0x14`. It creates a spatial sound at `+0x10` when in range and requests a stop at `0xB9A25C` when out of range.
+
+The emitter writes the index at initialization parameter offset `+0x382`. `0x467655` takes the low byte. At internal parameter offset `+0x85`, `0x4FF8637` reads the byte for sign extension. `0x13D547` stores the result in the sound subclass with vtable `0x65F7E20` at offset `+0x234`. The field is specific to that subclass. Reading it directly on the shared `audSound` header or on `audSpeechSound` would be invalid.
+
+| Mixer field | Interpretation |
+| --- | --- |
+| `[0xA924088]` | The radio clock, submix setup and counter increment must resolve to the same pointer slot. |
+| `+0x14`, `+0x18` | Submix count and array pointer. Each record spans `0x820` bytes. Its index at `+0x7D4` must match the requested index. |
+| `+0x7E0` | Sound binding count. `0x180E746` initializes it to zero, `0x13D566` increments it on binding and `0x4DE2D31` decrements it on destruction. `0x180E2B0` queues routing commands without increasing this count. |
+
+The probe copies just the relevant fields from the mixer header and both records without taking game locks. Missing signatures, invalid indices, unreadable pointers or invalid counts limit Auto to wanted calls. Each sound pool bucket spans `0x8AD0` bytes. The bitmap at `+0x6000` is set at `0x25A258D` and cleared at `0x4DDE758`. Capacity is at `+0x8AA8` and the sound array pointer at `+0x8AB8`. A bitmap walk still visits active sounds. Reading the counters takes constant work regardless of the number of sounds.
+
+Direct references show no separate foreground receiver activated by wanted stars. Speech has other outputs, so these counts alone cannot establish what players hear while stars flash. A binding can briefly precede playback or outlive a stop request. At `W>0`, new calls and tactical updates qualify regardless of receiver state.
 
 ## Subtitle size and font references
 

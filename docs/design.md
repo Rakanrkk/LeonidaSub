@@ -36,10 +36,10 @@ The [board](../crates/leonida-render/src/police.rs) measures each row before pla
 
 ## Lifetime and compatibility
 
-The script resolves ViceHook exports dynamically. There are 19 required exports. `gameInView` is optional. In its absence the overlay can still check its owner window and foreground state. This ABI check is separate from the **19 game addresses** resolved from 16 signatures on the tested game build. See the [build notes](m0-offsets.en.md) for addresses and test commands.
+The script resolves ViceHook exports dynamically. There are 19 required exports. `gameInView` is optional. In its absence the overlay can still check its owner window and foreground state. This ABI check is separate from the 18 signatures used to resolve **21 game addresses** on the tested game build. See the [build notes](m0-offsets.en.md) for addresses and test commands.
 
 - The [loader](../crates/leonida-asi/src/loader.rs) builds indexes on a worker with a retained module reference. It accepts the latest requested source. A failed replacement leaves the active database in use. Language selection is per channel.
-- The [inline host](../crates/leonida-render/src/inline.rs) binds to the game window and reacts to visibility, resize and owner replacement. Menu and focus transitions hide the overlay. A heartbeat also hides it if script ticks stop.
+- The [overlay host](../crates/leonida-render/src/host.rs) binds to the game window and reacts to visibility, resize and owner replacement. Menus and a false `gameInView` result hide the overlay. The focus setting controls the separate Windows foreground check. A heartbeat also hides it if script ticks stop.
 - [Fiber-local cleanup](../crates/leonida-asi/src/lifetime.rs) releases the active session on script deletion. Workers finish independently. A second loaded copy cannot register a second active session.
 
 ## In-game settings on main
@@ -50,6 +50,6 @@ The [configuration watcher](../crates/leonida-core/src/config.rs) validates edit
 
 ## Verification
 
-[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise six audio addresses. Live startup and [dispatch checks](police.en.md) cover the game itself.
+[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise 9 audio addresses. Live startup and [dispatch checks](police.en.md) cover the game itself.
 
 [From playback to captions](m0-analysis.en.md) · [Dispatch and display checks](police.en.md) · [Release process](releasing.md) · [GameSub / LocalizationPlus and GameSub Overlay credits](../NOTICE.md#english)

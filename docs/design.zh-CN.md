@@ -36,10 +36,10 @@ flowchart LR
 
 ## 生命周期与兼容性
 
-脚本在运行时解析 ViceHook 的导出函数，其中 19 个为必需项。`gameInView` 是可选项。缺少它时，叠加层仍可检查所属窗口和前台状态。除这项 ABI 检查外，插件还会单独定位游戏地址。在已测试的游戏版本上，16 组特征码可解析出 **19 个游戏地址**。地址及测试命令见[音频锚点和偏移](m0-offsets.md)。
+脚本在运行时解析 ViceHook 的导出函数，其中 19 个为必需项。`gameInView` 是可选项。缺少它时，叠加层仍可检查所属窗口和前台状态。除这项 ABI 检查外，插件还会单独定位游戏地址。在已测试的游戏版本上，18 组特征码可解析出 **21 个游戏地址**。地址及测试命令见[音频锚点和偏移](m0-offsets.md)。
 
 - [数据库加载器](../crates/leonida-asi/src/loader.rs) 在后台线程上建立索引，工作期间保留模块引用。只有最近一次请求的数据源会生效。新库加载失败时继续使用当前库。各频道独立选择语言。
-- [叠加层宿主](../crates/leonida-render/src/inline.rs) 绑定游戏窗口，跟随窗口显隐、尺寸变化和窗口替换。进入菜单或游戏失去焦点时，叠加层会隐藏。心跳检测发现脚本停止运行时也会隐藏叠加层。
+- [叠加层宿主](../crates/leonida-render/src/host.rs) 绑定游戏窗口，跟随窗口显隐、尺寸变化和窗口替换。进入菜单或 `gameInView` 返回假时叠加层隐藏。失焦选项单独控制 Windows 前台窗口检查。心跳检测发现脚本停止运行时也会隐藏叠加层。
 - 脚本被删除时，[纤程清理逻辑](../crates/leonida-asi/src/lifetime.rs) 释放当前会话，后台线程各自完成工作。重复加载的插件副本无法再注册一个活动会话。
 
 ## 主分支的游戏内设置
@@ -50,6 +50,6 @@ flowchart LR
 
 ## 验证
 
-[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 6 个音频地址。游戏内另行检查启动情况和[警频显示](police.md)。
+[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 9 个音频地址。游戏内另行检查启动情况和[警频显示](police.md)。
 
 [从播放实例到字幕](m0-analysis.md) · [警频与显示验证](police.md) · [发版指南](releasing.zh-CN.md) · [GameSub / LocalizationPlus 与 GameSub Overlay 署名](../NOTICE.md#简体中文)

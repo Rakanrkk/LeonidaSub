@@ -8,6 +8,7 @@ use leonida_db::PoliceDispatchFsm;
 use rustc_hash::FxHashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
+use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 
 #[cfg(test)]
 mod clock_tests;
@@ -16,7 +17,7 @@ mod clock_tests;
 enum Source {
     Phrase,
     Scanner,
-    Auxiliary,
+    OneShot,
     SpeechPool,
 }
 
@@ -47,6 +48,8 @@ struct Clip {
     source: Source,
     handle: Option<u64>,
     duration_ms: Option<u32>,
+    container: u32,
+    voices: [u32; 2],
     clock: Clock,
 }
 
@@ -67,6 +70,16 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    pub(super) fn owns_speech(&self, active: usize, player: usize, handle: u64, wave: u32) -> bool {
+        self.active.iter().any(|(id, playing)| {
+            id.stream == wave & 0x1fff_ffff
+                && ((id.active == active
+                    && id.player == player
+                    && playing.handle.is_none_or(|h| h == handle))
+                    || (handle as u32 != 0 && playing.handle == Some(handle)))
+        })
+    }
+
     // A single live sound can migrate from a report to another scanner wrapper.
     fn rebind(&mut self, clips: &[Clip]) {
         for clip in clips {
@@ -109,7 +122,7 @@ struct Playing {
 enum Lookup {
     #[default]
     Pending,
-    Miss(Source, Option<u32>),
+    Miss(Source, Option<u32>, u32, [u32; 2]),
     Loaded {
         annotation: Option<String>,
         cues: Vec<SubtitleCue>,
@@ -167,6 +180,41 @@ fn pointer_list(header: usize) -> Option<(usize, usize)> {
 
 fn valid_wave(wave: u32) -> bool {
     wave != 0 && wave != u32::MAX
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct OneShotList {
+    capacity: u32,
+    count: u32,
+    data: usize,
+}
+
+impl OneShotList {
+    fn snapshot(self) -> Option<Vec<[usize; 3]>> {
+        let count = self.count as usize;
+        let bytes = count.checked_mul(0x18)?;
+        if self.count > self.capacity
+            || count > super::audio::MAX_SOUNDS
+            || !is_readable(self.data, bytes)
+        {
+            return None;
+        }
+        // The scanner can reallocate the table after VirtualQuery or swap the last entry into a hole.
+        let mut entries = vec![[0usize; 3]; count];
+        let mut copied = 0;
+        unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                self.data as *const c_void,
+                entries.as_mut_ptr().cast(),
+                bytes,
+                Some(&mut copied),
+            )
+        }
+        .ok()?;
+        (copied == bytes).then_some(entries)
+    }
 }
 
 impl LiveProbeEngine {
@@ -270,7 +318,7 @@ impl LiveProbeEngine {
             return None;
         }
         let primary_handle = read_copy::<u64>(player + 0x1C8)?;
-        let player_wave = read_copy::<u32>(player + 0xA38)?;
+        let [voice0, voice1, player_wave] = read_copy::<[u32; 3]>(player + 0xA30)?;
         let sound = self.dispatch_sound(active, player, player_wave);
         let request_wave = sound.as_ref().map_or(0, |(_, s, _)| s.wave);
         let wave = if valid_wave(player_wave) {
@@ -282,7 +330,7 @@ impl LiveProbeEngine {
             || read_ptr(active + 0x1C8)? != player
             || read_copy::<u32>(active + 0x214)? != 5
             || read_copy::<u64>(player + 0x1C8)? != primary_handle
-            || read_copy::<u32>(player + 0xA38)? != player_wave
+            || read_copy::<[u32; 3]>(player + 0xA30)? != [voice0, voice1, player_wave]
             || sound.as_ref().is_some_and(|(slot, s, _)| {
                 *slot != player + 0x1C8 && read_copy::<u64>(*slot) != Some(s.handle)
             })
@@ -293,6 +341,7 @@ impl LiveProbeEngine {
             .as_ref()
             .map(|(_, s, _)| s.duration_ms)
             .filter(|&d| d != 0 && d != u32::MAX);
+        let container = sound.as_ref().map_or(0, |(_, s, _)| s.container);
         // A scanner phrase can enter state 5 while its sound is still queued.
         // Only builds without sound-pool anchors need the local playback estimate.
         let (handle, clock) = match sound {
@@ -315,6 +364,8 @@ impl LiveProbeEngine {
             source,
             handle,
             duration_ms,
+            container,
+            voices: [voice0, voice1],
             clock,
         })
     }
@@ -350,7 +401,7 @@ impl LiveProbeEngine {
         if let Some(scanner) = self
             .anchors
             .g_police_scanner
-            .filter(|&s| is_readable(s, 0x55E0))
+            .filter(|&s| is_readable(s, 0x53B0))
         {
             if let Some((array, count)) = pointer_list(scanner + 0x5390) {
                 reports = count;
@@ -362,25 +413,39 @@ impl LiveProbeEngine {
                     }
                 }
             }
-            for (offset, source) in [(0x248, Source::Scanner), (0x55C0, Source::Auxiliary)] {
-                if let Some((array, count)) = pointer_list(scanner + offset + 0x10) {
-                    for i in 0..count {
-                        if let Some(active) = read_ptr(array + i * 8) {
-                            self.add_clip(&mut clips, active, source);
-                        }
+            self.collect_one_shots(scanner, &mut clips);
+            if let Some((array, count)) = pointer_list(scanner + 0x248 + 0x10) {
+                for i in 0..count {
+                    if let Some(active) = read_ptr(array + i * 8) {
+                        self.add_clip(&mut clips, active, Source::Scanner);
                     }
                 }
             }
         }
         if allow_pool_scan
             && (wanted > 0 || reports > 0)
-            && !clips.iter().any(|clip| {
-                clip.clock.audible() && matches!(clip.source, Source::Phrase | Source::Scanner)
-            })
+            && !clips.iter().any(|clip| clip.clock.audible())
         {
             self.collect_pool_speech(&mut clips);
         }
         (reports, clips)
+    }
+
+    fn collect_one_shots(&self, scanner: usize, clips: &mut Vec<Clip>) -> Option<()> {
+        let header = scanner + 0x53A0;
+        let list = read_copy::<OneShotList>(header)?;
+        let entries = list.snapshot()?;
+        let before = clips.len();
+        for &[active, ..] in &entries {
+            self.add_clip(clips, active, Source::OneShot);
+        }
+        if read_copy(header) != Some(list)
+            || list.snapshot().as_ref() != Some(&entries)
+            || read_copy(header) != Some(list)
+        {
+            clips.truncate(before);
+        }
+        Some(())
     }
 
     fn add_clip(&self, clips: &mut Vec<Clip>, active: usize, source: Source) {
@@ -398,6 +463,7 @@ impl LiveProbeEngine {
     }
 
     fn collect_pool_speech(&self, clips: &mut Vec<Clip>) -> Option<()> {
+        let scanner_owner = self.anchors.g_police_scanner?.checked_add(0x248)?;
         let pool = read_ptr(self.anchors.g_active_speech_pool_slot?)?;
         if !is_readable(pool, 0x34) {
             return None;
@@ -422,12 +488,7 @@ impl LiveProbeEngine {
                 continue;
             }
             let active = data + i * stride as usize;
-            if let Some(scanner) = self.anchors.g_police_scanner {
-                let owner = read_ptr(active + 0x1A8)?;
-                if matches!(owner.checked_sub(scanner), Some(0x248 | 0x55C0)) {
-                    self.add_clip(clips, active, Source::SpeechPool);
-                }
-            } else {
+            if read_ptr(active + 0x1A8)? == scanner_owner {
                 self.add_clip(clips, active, Source::SpeechPool);
             }
             remaining -= 1;
@@ -453,8 +514,9 @@ impl LiveProbeEngine {
         self.police_fsm.set_config(cfg.police.clone());
         self.police_fsm.set_wanted_level(wanted);
         self.police_fsm.tick(dt_sec);
-        let index = db.map(|db| &db.police).filter(|index| index.loaded);
-        let polling = cfg.police.display != ChannelDisplayMode::Off || force_dump;
+        let library = db.filter(|db| db.police.loaded);
+        let enabled = cfg.police.display != ChannelDisplayMode::Off || force_dump;
+        let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
         let allow_pool_scan = wanted > 0 || cfg.police.show_ambient_captions || force_dump;
         let (reports, clips) = if polling {
             self.dispatch_clips(wanted, allow_pool_scan)
@@ -512,7 +574,7 @@ impl LiveProbeEngine {
                 }
                 playing.handle = Some(handle);
             }
-            if matches!(playing.lookup, Lookup::Suppressed) {
+            if !enabled || matches!(playing.lookup, Lookup::Suppressed) {
                 continue;
             }
             // Scanner time can advance without reaching the player's audio mix.
@@ -534,9 +596,7 @@ impl LiveProbeEngine {
                 continue;
             }
 
-            let trace = matches!(clip.source, Source::Phrase | Source::Scanner)
-                || cfg.general.probe_mode
-                || force_dump;
+            let trace = clip.source != Source::SpeechPool || cfg.general.probe_mode || force_dump;
             let wave = clip.wave;
             let last = playing.elapsed_sec;
             let elapsed = match clip.clock {
@@ -575,39 +635,45 @@ impl LiveProbeEngine {
             playing.elapsed_sec = Some(elapsed);
             let loaded = matches!(playing.lookup, Lookup::Loaded { .. });
             if !loaded {
-                let Some(index) = index else { continue };
+                let Some(db) = library else { continue };
                 if !force_dump
-                    && matches!(playing.lookup, Lookup::Miss(source, ms) if source == clip.source && ms == clip.duration_ms)
+                    && matches!(playing.lookup, Lookup::Miss(source, ms, container, voices)
+                        if source == clip.source && ms == clip.duration_ms && container == clip.container && voices == clip.voices)
                 {
                     continue;
                 }
-                let Some(mut track) =
-                    index
-                        .resolve_dispatch(wave, clip.duration_ms)
-                        .filter(|track| {
-                            matches!(clip.source, Source::Phrase | Source::Scanner)
-                                || track.is_dispatch()
-                        })
-                else {
-                    let scanner_owned = clip.source != Source::SpeechPool
-                        || self.anchors.g_police_scanner.is_some();
+                let track = match clip.source {
+                    Source::Phrase => db.police.resolve_dispatch(wave, clip.duration_ms),
+                    Source::Scanner | Source::OneShot | Source::SpeechPool => db
+                        .police
+                        .resolve_one_shot(
+                            &db.npc,
+                            clip.container,
+                            clip.voices,
+                            wave,
+                            clip.duration_ms,
+                        )
+                        .filter(|track| clip.source != Source::SpeechPool || track.is_dispatch()),
+                };
+                let miss = Lookup::Miss(clip.source, clip.duration_ms, clip.container, clip.voices);
+                let Some(mut track) = track else {
                     if force_dump
                         || cfg.general.probe_mode
-                        || (scanner_owned && matches!(playing.lookup, Lookup::Pending))
+                        || matches!(playing.lookup, Lookup::Pending)
                     {
                         self.logger.line(&format!(
                             "[M3_MISS] W={wanted} via={:?} wave={wave:08X} ms={:?}",
                             clip.source, clip.duration_ms
                         ));
                     }
-                    playing.lookup = Lookup::Miss(clip.source, clip.duration_ms);
+                    playing.lookup = miss;
                     continue;
                 };
                 track
                     .cues
                     .retain(|c| !c.source.trim().is_empty() || !c.translated.trim().is_empty());
                 if track.cues.is_empty() && track.ui_annotation.is_none() {
-                    playing.lookup = Lookup::Miss(clip.source, clip.duration_ms);
+                    playing.lookup = miss;
                     continue;
                 }
                 let duration = clip.duration_ms.map_or_else(
@@ -668,7 +734,7 @@ impl LiveProbeEngine {
             wanted,
             reports,
             playing: playing_count,
-            ready: index.is_some(),
+            ready: library.is_some(),
             card: hud.card_alpha > 0.0,
             banner: hud.major_event.visible,
             caption: hud.caption_visible,

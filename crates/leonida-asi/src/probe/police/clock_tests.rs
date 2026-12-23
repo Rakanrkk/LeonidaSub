@@ -227,6 +227,8 @@ fn joining_and_seeking_use_sound_time_including_gaps_and_short_cues() {
     assert!(!r.tick(2, 1800, 0.02).caption_visible);
     let mut short = Rig::new();
     short.cfg.police.show_ambient_captions = true;
+    short.db.police.tracks[0].duration_sec = 0.045;
+    short.db.police.tracks[0].cues[0].end_sec = 0.045;
     put(&mut short.sounds, 0x118, 45u32.to_le_bytes());
     assert!(short.tick(0, 1, 0.08).caption_visible);
     assert!(!short.tick(0, 45, 0.01).caption_visible);
@@ -311,12 +313,37 @@ fn cue_end_bounds_a_clock_without_sound_or_track_duration() {
 }
 
 #[test]
-fn a_moving_auxiliary_voice_takes_over_from_a_stationary_scanner() {
+fn a_registered_reply_cannot_escape_a_duration_mismatch_through_the_scanner() {
     let mut r = Rig::new();
-    let second = r.scanner.as_ptr() as usize + 0x1008;
-    put(&mut r.scanner, 0x55d0, second.to_le_bytes());
-    put(&mut r.scanner, 0x55d8, 1u16.to_le_bytes());
-    put(&mut r.scanner, 0x55da, 1u16.to_le_bytes());
+    let entries = [[r.active.as_ptr() as usize, 0, 0]];
+    put(&mut r.scanner, 0x53a0, 1u32.to_le_bytes());
+    put(&mut r.scanner, 0x53a4, 1u32.to_le_bytes());
+    put(
+        &mut r.scanner,
+        0x53a8,
+        (entries.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut r.sounds, 0x118, (DURATION + 500).to_le_bytes());
+    assert!(!r.tick(2, 40, 0.08).caption_visible);
+    assert_eq!(r.engine.police_playback.active.len(), 1);
+    put(&mut r.scanner, 0x53a4, 0u32.to_le_bytes());
+    assert!(!r.tick(2, 120, 0.08).caption_visible);
+    put(&mut r.sounds, 0x118, DURATION.to_le_bytes());
+    assert!(r.tick(2, 200, 0.08).caption_visible);
+    std::hint::black_box(entries);
+}
+
+#[test]
+fn a_moving_one_shot_takes_over_from_a_stationary_scanner() {
+    let mut r = Rig::new();
+    let entries = [[r.active.as_ptr() as usize + 0x2c0, 0, 1usize]];
+    put(&mut r.scanner, 0x53a0, 1u32.to_le_bytes());
+    put(&mut r.scanner, 0x53a4, 1u32.to_le_bytes());
+    put(
+        &mut r.scanner,
+        0x53a8,
+        (entries.as_ptr() as usize).to_le_bytes(),
+    );
     assert_eq!(r.tick(2, 150, 0.08).caption_source, "First");
     put(&mut r.sounds, STRIDE + 0x114, 70u32.to_le_bytes());
     assert_eq!(r.tick(2, 150, 0.08).caption_source, "Other");
@@ -325,6 +352,7 @@ fn a_moving_auxiliary_voice_takes_over_from_a_stationary_scanner() {
     put(&mut r.sounds, STRIDE + 0x114, DURATION.to_le_bytes());
     assert!(!r.tick(2, 150, 0.08).caption_visible);
     assert_eq!(r.tick(2, 240, 0.08).caption_source, "First");
+    std::hint::black_box(entries);
 }
 
 #[test]

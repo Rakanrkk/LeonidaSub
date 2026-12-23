@@ -307,12 +307,7 @@ impl LiveProbeEngine {
         };
         let radio_us = t_radio.elapsed().as_micros() as u64;
 
-        // 3. M2 Multi-Ped Speech: 12.5 Hz spatial speaker discovery + 40 Hz every-frame 3D bone projection
-        let t_ped = Instant::now();
-        let speech_summary = self.poll_ped_speech(player, db, cfg, snapshot, slow_due, force_dump);
-        let ped_us = t_ped.elapsed().as_micros() as u64;
-
-        // 4. M3 Police Scanner + PoliceDispatchFsm (12.5 Hz)
+        // Reserve scanner-owned sounds before projecting nearby speakers.
         let t_pol = Instant::now();
         let police_summary = if let Some(slow_dt_sec) = slow_elapsed {
             self.poll_police_scanner(player, db, cfg, snapshot, slow_dt_sec, force_dump)
@@ -320,6 +315,10 @@ impl LiveProbeEngine {
             String::new()
         };
         let pol_us = t_pol.elapsed().as_micros() as u64;
+
+        let t_ped = Instant::now();
+        let speech_summary = self.poll_ped_speech(player, db, cfg, snapshot, slow_due, force_dump);
+        let ped_us = t_ped.elapsed().as_micros() as u64;
 
         let total_us = now.elapsed().as_micros() as u64;
         self.perf_ticks += 1;

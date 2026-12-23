@@ -338,11 +338,56 @@ fn only_a_live_scanner_owned_speech_slot_is_used_as_fallback() {
     flags[1] = 0x39_ffff;
     put(&mut items, 0x2c0 + 0x1a8, 0usize.to_le_bytes());
     assert!(!s.tick(3, Some(&db), 0.08).caption_visible);
+    let shared = s.scanner.as_ptr() as usize + 0x55c0;
+    put(&mut items, 0x2c0 + 0x1a8, shared.to_le_bytes());
+    assert!(!s.tick(3, Some(&db), 0.08).caption_visible);
     put(&mut items, 0x2c0 + 0x1a8, owner.to_le_bytes());
     let live = s.tick(3, Some(&db), 0.08);
     assert_eq!(live.visual_state, PoliceVisualState::VisualLost);
     assert!(live.caption_visible);
     std::hint::black_box(flags);
+}
+
+#[test]
+fn only_a_registered_shared_voice_can_supply_a_zero_star_reply() {
+    let mut s = Scanner::new();
+    s.cfg.police.show_ambient_captions = true;
+    let mut db = database();
+    db.police.tracks[0].ui_annotation = None;
+    assert!(!db.police.tracks[0].is_dispatch());
+    put(&mut s.scanner, 0x260, 0u16.to_le_bytes());
+    put(
+        &mut s.scanner,
+        0x55d0,
+        (s.entries.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut s.scanner, 0x55d8, 1u16.to_le_bytes());
+    put(&mut s.scanner, 0x55da, 1u16.to_le_bytes());
+    assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
+    let entries = [[0usize, 0, 0], [s.entries[0], 0, 0], [s.entries[0], 0, 1]];
+    let data = entries.as_ptr() as usize;
+    for (cap, count, ptr) in [
+        (3u32, 0u32, data),
+        (1, 3, data),
+        (3, 3, 0),
+        (3, 3, usize::MAX),
+        (u32::MAX, u32::MAX, data),
+    ] {
+        put(&mut s.scanner, 0x53a0, cap.to_le_bytes());
+        put(&mut s.scanner, 0x53a4, count.to_le_bytes());
+        put(&mut s.scanner, 0x53a8, ptr.to_le_bytes());
+        assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
+    }
+    put(&mut s.scanner, 0x53a0, 3u32.to_le_bytes());
+    put(&mut s.scanner, 0x53a4, 3u32.to_le_bytes());
+    for state in [4u32, 6, 0] {
+        put(&mut s.active, 0x214, state.to_le_bytes());
+        assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
+    }
+    put(&mut s.active, 0x214, 5u32.to_le_bytes());
+    let hud = s.tick(0, Some(&db), 0.08);
+    assert!(hud.caption_visible && !hud.has_dispatch_facts());
+    std::hint::black_box(entries);
 }
 
 #[test]

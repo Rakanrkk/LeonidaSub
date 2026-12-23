@@ -6,9 +6,10 @@ use super::{
     VERIFIED_SKEL_HEAD_BONE_IDX,
 };
 use leonida_core::{config::NpcOverheadConfig, ChannelDisplayMode, SubtitleCue};
-use leonida_db::NpcIndex;
+use leonida_db::{NpcIndex, PoliceTrack};
 use leonida_vicehook::types::ScrVector3;
 use std::mem::size_of;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -38,17 +39,34 @@ struct LosEntry {
     checked_at: Instant,
 }
 
+#[derive(Debug, Clone)]
+enum Track {
+    Npc(&'static str, usize),
+    Officer(Arc<PoliceTrack>),
+}
+
+impl Track {
+    fn same_recording(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Npc(_, a), Self::Npc(_, b)) => a == b,
+            (Self::Officer(a), Self::Officer(b)) => a.id == b.id,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct LookupCache {
-    entries: FxHashMap<Keys, Option<(&'static str, usize)>>,
+    entries: FxHashMap<Keys, Option<Track>>,
 }
 
 impl LookupCache {
-    fn resolve(&mut self, keys: Keys, index: &NpcIndex) -> Option<(&'static str, usize)> {
-        if let Some(&cached) = self.entries.get(&keys) {
-            return cached;
+    fn resolve(&mut self, keys: Keys, db: &SubtitleDatabase) -> Option<Track> {
+        if let Some(cached) = self.entries.get(&keys) {
+            return cached.clone();
         }
-        let hit = index
+        let hit = db
+            .npc
             .resolve_speech_exact(
                 keys.container,
                 keys.voice0,
@@ -57,11 +75,22 @@ impl LookupCache {
                 keys.context,
                 keys.take,
             )
-            .map(|(kind, idx, _)| (kind, idx));
+            .map(|(kind, idx, _)| Track::Npc(kind, idx))
+            .or_else(|| {
+                let mut officer = db.police.resolve_officer(
+                    &db.npc,
+                    keys.container,
+                    [keys.voice0, keys.voice1],
+                    keys.wave,
+                    keys.duration_ms,
+                )?;
+                officer.ui_annotation = None;
+                Some(Track::Officer(Arc::new(officer)))
+            });
         if self.entries.len() >= MAX_LOOKUP_CACHE_ENTRIES {
             self.entries.clear();
         }
-        self.entries.insert(keys, hit);
+        self.entries.insert(keys, hit.clone());
         hit
     }
 }
@@ -159,6 +188,7 @@ struct Keys {
     wave: u32,
     context: u32,
     take: u32,
+    duration_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -171,7 +201,8 @@ struct Speech {
 struct Playback {
     id: Instance,
     keys: Keys,
-    track: Option<usize>,
+    track: Option<Track>,
+    elapsed_ms: Option<u32>,
     start: Instant,
 }
 
@@ -179,10 +210,10 @@ impl Speaker {
     fn update(
         &mut self,
         speech: Speech,
-        index: &NpcIndex,
+        db: &SubtitleDatabase,
         lookup_cache: &mut LookupCache,
         now: Instant,
-        mut on_lookup: impl FnMut(Option<(&str, usize)>),
+        mut on_lookup: impl FnMut(Option<&Track>),
     ) {
         let Speech {
             id,
@@ -191,12 +222,14 @@ impl Speaker {
         } = speech;
         let old = self.playback.as_ref().filter(|p| p.id.matches(id));
         if old.is_none_or(|p| p.keys != keys) {
-            let hit = lookup_cache.resolve(keys, index);
-            on_lookup(hit);
-            let track = hit.map(|(_, i)| i);
+            let track = lookup_cache.resolve(keys, db);
+            on_lookup(track.as_ref());
             let start = old
                 .filter(|p| {
-                    p.track == track
+                    p.track
+                        .as_ref()
+                        .zip(track.as_ref())
+                        .is_some_and(|(a, b)| a.same_recording(b))
                         || (p.track.is_none() && p.keys.wave == keys.wave && keys.wave != 0)
                         || (p.keys.wave == 0
                             && p.keys.context == keys.context
@@ -207,11 +240,13 @@ impl Speaker {
                 id,
                 keys,
                 track,
+                elapsed_ms,
                 start,
             });
         }
         if let Some(playback) = &mut self.playback {
             playback.id.sound = id.sound.or(playback.id.sound);
+            playback.elapsed_ms = elapsed_ms;
             if let Some(ms) = elapsed_ms {
                 playback.start = now
                     .checked_sub(Duration::from_millis(ms as u64))
@@ -220,13 +255,26 @@ impl Speaker {
         }
     }
 
-    fn cue<'a>(&self, index: &'a NpcIndex, now: Instant) -> Option<&'a SubtitleCue> {
+    fn cue<'a>(&'a self, index: &'a NpcIndex, now: Instant) -> Option<&'a SubtitleCue> {
         let playing = self.playback.as_ref()?;
-        let track = index.tracks.get(playing.track?)?;
-        index.cue_at(
-            track,
-            now.saturating_duration_since(playing.start).as_secs_f32(),
-        )
+        match playing.track.as_ref()? {
+            Track::Npc(_, i) => index.cue_at(
+                index.tracks.get(*i)?,
+                now.saturating_duration_since(playing.start).as_secs_f32(),
+            ),
+            Track::Officer(track) => {
+                let ms = playing.elapsed_ms?;
+                if ms == 0 || ms >= playing.keys.duration_ms? {
+                    return None;
+                }
+                let elapsed = ms as f32 / 1000.0;
+                track
+                    .cues
+                    .iter()
+                    .rev()
+                    .find(|cue| cue.start_sec <= elapsed && elapsed < cue.end_sec)
+            }
+        }
     }
 }
 
@@ -279,13 +327,45 @@ impl LiveProbeEngine {
         if !is_readable(player, 0xa44) {
             return None;
         }
-        let handle = read_copy::<u64>(player + 0x1c8)?;
-        let [voice0, voice1, wave, context, take] = read_copy::<[u32; 5]>(player + 0xa30)?;
-        let sound = self.speech_sound(player);
-        let request = sound.as_ref().map_or(0, |s| s.wave);
-        if valid_wave(wave) && valid_wave(request) && (wave ^ request) & 0x1fff_ffff != 0 {
+        let primary_handle = read_copy::<u64>(player + 0x1c8)?;
+        let fields = read_copy::<[u32; 5]>(player + 0xa30)?;
+        let [voice0, voice1, wave, context, take] = fields;
+        let mut saw_sound = false;
+        let mut selected = None;
+        let mut rank = None;
+        for (slot, candidate) in self.speech_sounds(player) {
+            saw_sound = true;
+            if valid_wave(wave)
+                && valid_wave(candidate.wave)
+                && (candidate.wave ^ wave) & 0x1fff_ffff != 0
+            {
+                continue;
+            }
+            let key = if valid_wave(wave) {
+                wave
+            } else {
+                candidate.wave
+            };
+            if self
+                .police_playback
+                .owns_speech(active, player, candidate.handle, key)
+            {
+                return None;
+            }
+            let playing = !matches!(candidate.elapsed_ms, 0 | u32::MAX)
+                && (candidate.duration_ms == 0 || candidate.elapsed_ms < candidate.duration_ms);
+            let score = (!playing, !valid_wave(candidate.wave));
+            if rank.is_none_or(|best| score < best) {
+                rank = Some(score);
+                selected = Some((slot, candidate));
+            }
+        }
+        if saw_sound && selected.is_none() {
             return None;
         }
+        let sound = selected.as_ref().map(|(_, s)| s);
+        let handle = sound.map_or(primary_handle, |s| s.handle);
+        let request = sound.map_or(0, |s| s.wave);
         let wave = if valid_wave(wave) {
             wave
         } else if valid_wave(request) {
@@ -296,7 +376,15 @@ impl LiveProbeEngine {
         if (wave == 0 && (!valid_wave(context) || take == 0))
             || !is_playing(active)
             || read_ptr(active + 0x1c8)? != player
-            || read_copy::<u64>(player + 0x1c8)? != handle
+            || read_copy::<u64>(player + 0x1c8)? != primary_handle
+            || read_copy::<[u32; 5]>(player + 0xa30)? != fields
+            || selected
+                .as_ref()
+                .is_some_and(|(slot, _)| read_copy::<u64>(*slot) != Some(handle))
+            || (!saw_sound
+                && self
+                    .police_playback
+                    .owns_speech(active, player, handle, wave))
         {
             return None;
         }
@@ -305,7 +393,7 @@ impl LiveProbeEngine {
                 active,
                 player,
                 handle,
-                sound: sound.as_ref().map(|s| s.address),
+                sound: sound.map(|s| s.address),
             },
             keys: Keys {
                 voice0,
@@ -313,7 +401,10 @@ impl LiveProbeEngine {
                 wave,
                 context,
                 take,
-                container: sound.as_ref().map_or(0, |s| s.container),
+                container: sound.map_or(0, |s| s.container),
+                duration_ms: sound
+                    .map(|s| s.duration_ms)
+                    .filter(|&ms| ms != 0 && ms != u32::MAX),
             },
             elapsed_ms: sound.map(|s| s.elapsed_ms).filter(|&ms| ms != u32::MAX),
         })
@@ -513,7 +604,7 @@ impl LiveProbeEngine {
         }
         let settings = &cfg.npc;
         let Some(db) = db.filter(|db| {
-            !db.npc.tracks.is_empty()
+            (!db.npc.tracks.is_empty() || db.police.loaded)
                 && settings.display != ChannelDisplayMode::Off
                 && settings.max_simultaneous > 0
                 && settings.max_distance_m.is_finite()
@@ -587,7 +678,7 @@ impl LiveProbeEngine {
             let Some(speech) = self.read_active_speech_info(speaker.source.speech) else {
                 return false;
             };
-            speaker.update(speech, &db.npc, &mut lookup_cache, now, |hit| {
+            speaker.update(speech, db, &mut lookup_cache, now, |hit| {
                 self.log_match(speech, &db.npc, hit, diagnostic)
             });
             if let Some(cue) = speaker.cue(&db.npc, now) {
@@ -617,13 +708,7 @@ impl LiveProbeEngine {
         }
     }
 
-    fn log_match(
-        &mut self,
-        speech: Speech,
-        db: &NpcIndex,
-        hit: Option<(&str, usize)>,
-        diagnostic: bool,
-    ) {
+    fn log_match(&mut self, speech: Speech, db: &NpcIndex, hit: Option<&Track>, diagnostic: bool) {
         if !diagnostic && self.npc.logged >= 15 {
             return;
         }
@@ -635,20 +720,30 @@ impl LiveProbeEngine {
             context,
             take,
             container,
+            duration_ms,
         } = speech.keys;
         let v = if valid_wave(voice1) { voice1 } else { voice0 };
         let clock = speech
             .elapsed_ms
             .map_or_else(|| "local".into(), |ms| format!("{ms}ms"));
         let fields=format!("v=0x{v:08X} ctx=0x{context:08X} var={take} wave=0x{wave:08X} ch=0x{container:08X} t={clock}");
-        if let Some((kind, i)) = hit {
-            let track = &db.tracks[i];
-            self.logger.line(&format!(
-                "[M2_NPC_EXACT] kind={kind} {fields} -> {} ({})",
-                track.audio_id, track.original_name
-            ));
-        } else {
-            self.logger.line(&format!("[M2_NPC_MISS] {fields}"));
+        match hit {
+            Some(Track::Npc(kind, i)) => {
+                let track = &db.tracks[*i];
+                self.logger.line(&format!(
+                    "[M2_NPC_EXACT] kind={kind} {fields} -> {} ({})",
+                    track.audio_id, track.original_name
+                ));
+            }
+            Some(Track::Officer(track)) => self.logger.line(&format!(
+                "[M2_NPC_OFFICER] {fields} sound_ms={} -> {}",
+                duration_ms.unwrap_or_default(),
+                track.id
+            )),
+            None => self.logger.line(&format!(
+                "[M2_NPC_MISS] {fields} sound_ms={}",
+                duration_ms.unwrap_or_default()
+            )),
         }
     }
 

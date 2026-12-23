@@ -386,6 +386,94 @@ DIAGNOSTIC_AOBS = [
 ]
 
 
+def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
+    """Check the 1.0.2.1 scanner layout against its constructors, writers and readers."""
+    callers = (0x35E635, 0x2D5C7FC, 0x2F54C44, 0x2F55001, 0x4C0D844, 0x4C0DF33, 0x59196E6, 0x5919C5C)
+    checks = {
+        "Scanner and adjacent speech entities": [
+            (0x23FC484, "mov edx, 0x5428"),
+            (0x5BA7534, f"lea rcx, [{scanner + 0x160:#x}]"),
+            (0x5BA753B, "call 0x5ba75e0"),
+            (0x1E78867, f"lea rsi, [{scanner + 0x5428:#x}]"),
+            (0x1E7887D, f"lea rcx, [{scanner + 0x5428 + 0xB0:#x}]"),
+            (0x1E7888B, "call 0x5ba75e0"),
+            (0x5BA75F4, "lea rcx, [rsi + 0xe8]"),
+            (0x5BA7604, "call 0x4ce240"),
+        ],
+        "Scanner speech registration": [
+            *((rva, "call 0x2437ec0") for rva in callers),
+            (0x2437FF5, f"lea rcx, [{scanner + 0x248:#x}]"),
+            (0x2438004, "mov rcx, rbx"),
+            (0x243800D, "call 0x3da4b0"),
+            (0x2438015, "call 0x51dc190"),
+            (0x243802B, f"lea rbx, [{scanner + 0x5408:#x}]"),
+            (0x2438035, "call 0x4b40"),
+            (0x243803A, "cmp ebp, 1"),
+            (0x243804A, "sete byte ptr [r8]"),
+            (0x243804E, "call 0x5bf43a0"),
+            (0x2438056, "call 0x4d9dab0"),
+        ],
+        "Scanner speech list writer": [
+            (0x5BA7564, f"vmovups ymmword ptr [{scanner + 0x53A0:#x}], ymm0"),
+            (0x5BF43AA, f"mov eax, dword ptr [{scanner + 0x53A4:#x}]"),
+            (0x5BF43B3, f"cmp eax, dword ptr [{scanner + 0x53A0:#x}]"),
+            (0x5BF43B9, "je 0x5bf4419"),
+            (0x5BF43BB, f"mov rcx, qword ptr [{scanner + 0x53A8:#x}]"),
+            (0x5BF43C6, f"mov dword ptr [{scanner + 0x53A4:#x}], r9d"),
+            (0x5BF43E2, "lea rax, [rax + rax*2]"),
+            (0x5BF43E6, "lea rdi, [rcx + rax*8]"),
+            (0x5BF43F8, "call 0x195b660"),
+            (0x195B668, "jmp 0x195b690"),
+            (0x195B6A9, "mov rdx, qword ptr [rdi]"),
+            (0x195B6AF, "call 0x3222b0"),
+            (0x3222B0, "mov qword ptr [rcx], rdx"),
+            (0x5BF4400, "mov dword ptr [rdi + 0x10], r14d"),
+            (0x5BF4404, "mov byte ptr [rdi + 0x14], bpl"),
+            (0x5BF441C, "mov ecx, 1"),
+            (0x5BF4427, "shr r9d, 1"),
+            (0x5BF442A, "cmp eax, 2"),
+            (0x5BF442D, "cmovae ecx, r9d"),
+            (0x5BF4431, "add ecx, eax"),
+            (0x5BF4433, "call 0x5bf4450"),
+        ],
+        "Scanner speech list reader": [
+            (0x35B93A, f"mov eax, dword ptr [{scanner + 0x53A4:#x}]"),
+            (0x35BAAF, f"mov rsi, qword ptr [{scanner + 0x53A8:#x}]"),
+            (0x35BAC4, "mov rcx, qword ptr [rsi + rbx]"),
+            (0x35BAC8, "call 0x51dc190"),
+            (0x35BAD2, "add rbx, -0x18"),
+            (0x51DC198, "cmp dword ptr [rcx + 0x214], 6"),
+            (0x51DC19F, "cmovne rax, rcx"),
+        ],
+        "Scanner task and speech phrases": [
+            (0x1A20789, "call 0x2aa4b90"),
+            (0x2AA4B9D, "lea rax, [0x631d3b0]"),
+            (0x1A20798, "call 0x172c200"),
+            (0x127E23, "lea rdx, [rdi + 0x260]"),
+            (0x127E34, "call 0x3da4b0"),
+        ],
+    }
+    failures = 0
+    for label, sites in checks.items():
+        errors = []
+        for rva, expected in sites:
+            insns = pe.disasm_func(rva, max_insns=1, max_bytes=15)
+            actual = "<unreadable>"
+            if insns:
+                ins = insns[0]
+                actual = f"{ins.mnemonic} {ins.op_str}"
+                _, _, rip = pe.format_insn(ins)
+                if rip is not None:
+                    actual = re.sub(r"\[rip[^\]]*\]", f"[{rip:#x}]", actual)
+            if actual != expected:
+                errors.append(f"0x{rva:X}: expected {expected}, got {actual}")
+        failures += len(errors)
+        print(f"[{'FAIL' if errors else 'OK'}] {label:<54} sites={len(sites)}")
+        for error in errors:
+            print(f"  {error}")
+    return failures
+
+
 def cmd_verify_all(pe: PEBinary) -> None:
     source = Path(__file__).resolve().parents[1] / "crates/leonida-asi/src/anchors.rs"
     patterns = dict(re.findall(r'const (PAT_\w+): &str =\s*"([^"]+)"', source.read_text(encoding="utf-8")))
@@ -417,9 +505,11 @@ def cmd_verify_all(pe: PEBinary) -> None:
         failures += resolved != expected
         status = "OK" if resolved == expected else f"FAIL expected=0x{expected:X}"
         print(f"[{status}] {label:<54} resolved=0x{resolved:08X}")
+    failures += verify_scanner_layout(pe, target(scanner))
     if failures:
         sys.exit(f"Failed {failures} checks.")
-    print(f"Verified {len(patterns)} runtime signatures, {len(DIAGNOSTIC_AOBS)} diagnostic signatures and 6 audio targets.")
+    print(f"Verified {len(patterns)} runtime signatures, {len(DIAGNOSTIC_AOBS)} diagnostic signatures, "
+          "6 audio targets and the 1.0.2.1 scanner layout.")
 
 
 def main() -> None:

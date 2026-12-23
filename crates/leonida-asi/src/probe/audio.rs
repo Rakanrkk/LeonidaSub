@@ -5,6 +5,7 @@ const BUCKET_BYTES: usize = 0x8AD0;
 const GENERATIONS: usize = 0x6208;
 const LIVE_GENERATIONS: usize = 0x7608;
 const SOUND_SLOTS: usize = (LIVE_GENERATIONS - GENERATIONS) / 4;
+pub(super) const MAX_SOUNDS: usize = SOUND_SLOTS * 0xF;
 const REQUEST_SLOTS: usize = (GENERATIONS - 0x60A0) / 2;
 
 pub(super) struct SpeechSound {
@@ -17,10 +18,6 @@ pub(super) struct SpeechSound {
 }
 
 impl LiveProbeEngine {
-    pub(super) fn speech_sound(&self, player: usize) -> Option<SpeechSound> {
-        self.speech_sounds(player).next().map(|(_, sound)| sound)
-    }
-
     pub(super) fn speech_sounds(
         &self,
         player: usize,

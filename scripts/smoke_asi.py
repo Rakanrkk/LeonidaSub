@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
+ANCHORS = 21
 
 
 class Dispatch(NamedTuple):
@@ -87,7 +88,7 @@ def verify_startup(data: str, resolved: int, *, require_dispatch: bool = False) 
     package = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"][
         "package"
     ]
-    expected = f"anchors={resolved}/19 LeonidaSub={package['version']}"
+    expected = f"anchors={resolved}/{ANCHORS} LeonidaSub={package['version']}"
     _, marker, latest = data.rpartition("ViceHook: hook=")
     startup, _, events = latest.partition("\n")
     if not marker or not startup.rstrip().endswith(" " + expected):
@@ -236,7 +237,7 @@ def overlay_visible(ui, target, width, height):
 
 
 def scanner_fixture():
-    """A non-executable PE buffer with only the six scanner and speech targets."""
+    """A non-executable PE buffer with scanner, speech and mixer targets."""
     image = c.create_string_buffer(0x130000)
     base = c.addressof(image)
     source = (ROOT / "crates/leonida-asi/src/anchors.rs").read_text(encoding="utf-8")
@@ -282,6 +283,27 @@ def scanner_fixture():
         pattern(key, offset)
         relative(offset, target)
     relative(0x1540 + 0x2D, 0x2420)
+
+    manager, submixes = 0x100000, 0x110000
+    pattern("RADIO_CLOCK_MGR", 0x1600)
+    relative(0x1605, 0x2700)
+    pattern("SCANNER_SUBMIXES", 0x1700)
+    relative(0x1700, 0x2700)
+    relative(0x1713, 0x2710)
+    relative(0x172F, 0x2712)
+    pattern("SUBMIX_REFCOUNT", 0x1800)
+    relative(0x1800, 0x2700)
+    ptr(0x2700, manager)
+    put(0x2710, "hh", 2, 1)
+    put(manager + 0x14, "I", 3)
+    ptr(manager + 0x18, submixes)
+    for index in range(3):
+        put(submixes + index * 0x820 + 0x7D4, "i", index)
+
+    def receivers(*, fe=0, pos=0, available=True):
+        put(0x2700, "Q", base + manager if available else 0)
+        put(submixes + 2 * 0x820 + 0x7E0, "i", fe)
+        put(submixes + 0x820 + 0x7E0, "i", pos)
 
     report, sentence, phrase = 0x8800, 0x8A00, 0x9100
     active, player = 0x9800, 0x9C00
@@ -354,7 +376,7 @@ def scanner_fixture():
         put(phrase + 0x54, "I", 6)
         put(0x8D54, "I", 6)
 
-    return image, play, stop
+    return image, play, stop, receivers
 
 
 def host(with_view: bool, quiet_seconds: int):
@@ -362,7 +384,7 @@ def host(with_view: bool, quiet_seconds: int):
     kernel.SetErrorMode(3)
     ui = desktop_ui()
     target = create_test_window(ui)
-    image, play, stop = scanner_fixture()
+    image, play, stop, receivers = scanner_fixture()
     hook = c.CDLL(str(Path("ViceHook.dll").resolve()))
     if hasattr(hook, "gameInView") != with_view:
         raise RuntimeError("Unexpected gameInView binding in fixture")
@@ -474,6 +496,32 @@ def host(with_view: bool, quiet_seconds: int):
         def settings():
             return tomllib.loads(cfg.read_text(encoding="utf-8"))
 
+        def adjust(section, field, expected, *, down=True, key=187):
+            if down:
+                hook.hotkey(34)
+            hook.hotkey(key)
+            return (
+                f"persist {section}.{field}={expected}",
+                lambda _: settings().get(section, {}).get(field) == expected,
+            )
+
+        def backend(name):
+            previous = ui.FindWindowW("LeonidaSubDCompOverlay", None)
+            hook.hotkey(187)
+
+            def switched(_):
+                current = ui.FindWindowW("LeonidaSubDCompOverlay", None)
+                if not current or current == previous:
+                    return False
+                style = ui.GetWindowLongW(w.HWND(current), -20)
+                return (
+                    settings()["render"].get("backend") == name
+                    and bool(style & 0x00200000) == (name != "layered")
+                    and overlay_visible(ui, target, 1920, 1080)
+                )
+
+            return f"switch live backend to {name}", switched
+
         def modified(key, *modifiers):
             state = (c.c_ubyte * 256)()
             if not ui.GetKeyboardState(state):
@@ -528,19 +576,40 @@ def host(with_view: bool, quiet_seconds: int):
             "settings without active captions",
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
-        hook.hotkey(34)
-        hook.hotkey(187)
-        yield (
-            "switch interface language",
-            lambda _: settings()["general"].get("ui_language") == "en",
-        )
+        yield adjust("general", "ui_language", "en")
         hook.hotkey(35)
-        hook.hotkey(34)
-        hook.hotkey(187)
-        yield (
-            "persist scale",
-            lambda _: settings().get("render", {}).get("ui_scale") == 1.1,
-        )
+        yield adjust("npc", "native_subtitle_size", "large", down=False)
+        yield adjust("npc", "follow_native_subtitle_size", False)
+        yield adjust("render", "ui_scale", 1.1)
+        yield adjust("npc", "scale_multiplier", 1.1)
+        yield adjust("render", "outline", False)
+        yield adjust("render", "opacity", 0.9, key=189)
+        yield adjust("music", "max_visible_lines", 6)
+        yield adjust("music", "show_header_card", True)
+        hook.hotkey(35)
+        yield adjust("police", "show_caption", False, down=False)
+        yield adjust("police", "caption_trigger", "wanted_only")
+        yield adjust("police", "caption_trigger", "always", down=False)
+        yield adjust("police", "show_status_card", False)
+        yield adjust("police", "show_major_event_banner", False)
+        yield adjust("police", "keep_intel_until_clear", False)
+        yield adjust("police", "anchor", "top_right")
+        yield adjust("police", "major_event_duration_sec", 7.0)
+        yield adjust("police", "fact_expire_sec", 46.0 if quiet_seconds else 2.5)
+        hook.hotkey(35)
+        for name in ("single_swapchain", "layered", "dcomp"):
+            yield backend(name)
+        yield adjust("general", "hide_when_unfocused", True)
+        yield adjust("general", "hide_when_unfocused", False, down=False)
+        yield adjust("npc", "require_line_of_sight", False)
+        yield adjust("npc", "max_distance_m", 14.0, key=189)
+        if settings()["npc"].get("fade_start_distance_m") != 14.0:
+            raise RuntimeError("Shortening the NPC range left the fade beyond it")
+        yield adjust("npc", "fade_start_distance_m", 13.0, key=189)
+        yield adjust("npc", "max_simultaneous", 3, key=189)
+        yield adjust("hotkeys", "require_alt", True)
+        yield adjust("hotkeys", "require_alt", False, down=False)
+        yield adjust("general", "probe_mode", True)
         hook.hotkey(35)
         hook.hotkey(187)
         hook.hotkey(33)
@@ -571,8 +640,8 @@ def host(with_view: bool, quiet_seconds: int):
             "reopen with new shortcut",
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
-        hook.hotkey(35)
-        hook.hotkey(35)
+        for _ in range(4):
+            hook.hotkey(35)
         hook.hotkey(33)
         hook.hotkey(187)
         yield (
@@ -581,14 +650,31 @@ def host(with_view: bool, quiet_seconds: int):
                 settings()["hotkeys"].get("panel_vk") == 220
                 and settings()["render"].get("ui_scale") == 1.0
                 and settings()["general"].get("ui_language") == "auto"
+                and settings()["police"].get("caption_trigger") == "auto"
+                and settings()["police"].get("show_caption") is True
+                and settings()["npc"].get("fade_start_distance_m") == 15.0
+                and settings()["general"].get("probe_mode") is False
+                and settings()["general"].get("hide_when_unfocused") is True
             ),
         )
+        saved = cfg.read_text(encoding="utf-8")
+        for line in original_config.splitlines():
+            if "#" in line and line not in saved:
+                raise RuntimeError(f"Settings lost a commented line: {line}")
         if settings()["general"].get("db_dir") != tomllib.loads(original_config)[
             "general"
         ].get("db_dir"):
             raise RuntimeError(
                 "Restoring controls replaced the player's database directory"
             )
+        # The private desktop cannot own the foreground window.
+        for _ in range(4):
+            hook.hotkey(35)
+        yield adjust("general", "hide_when_unfocused", False)
+        yield (
+            "settings visible before focus loss",
+            lambda _: overlay_visible(ui, target, 1920, 1080),
+        )
         ui.SetFocus(None)
         yield (
             "focus loss dismisses settings",
@@ -709,7 +795,9 @@ def host(with_view: bool, quiet_seconds: int):
         hook.set_wanted(0)
         yield presented(hidden)
         play(2169257, PHASE)
-        yield checkpoint("zero-star background calls stay hidden", hidden)
+        yield checkpoint(
+            "zero-star background calls stay hidden", hidden, signal="audible=none"
+        )
         hook.set_wanted(2)
         yield checkpoint("old background calls stay out of the pursuit", hidden)
         play(2169267, PHASE)
@@ -724,7 +812,7 @@ def host(with_view: bool, quiet_seconds: int):
         yield presented(caption)
 
         log_data = log.read_text(encoding="utf-8")
-        verify_startup(log_data, 6, require_dispatch=True)
+        verify_startup(log_data, 9, require_dispatch=True)
         if (
             log_data.count(PHASE.hit(2)) != 2
             or PHASE.hit(0) in log_data
@@ -784,10 +872,82 @@ def host(with_view: bool, quiet_seconds: int):
                 and overlay_visible(ui, replacement, 1920, 1080)
             ),
         )
+        receivers(fe=1)
         hook.set_wanted(0)
-        yield checkpoint("pursuit ends while the current line finishes", caption)
+        yield checkpoint(
+            "pursuit ends while the current line finishes on the radio",
+            caption,
+            signal="audible=fe",
+        )
         play(2169258, VEHICLE, VEHICLE.duration_ms)
         yield checkpoint("finished call leaves no pursuit intel", hidden)
+        receivers()
+        play(2169268, VEHICLE, 400)
+        yield checkpoint(
+            "unheard moving playback",
+            hidden,
+            signal=f"[M3_AMBIENT] W=0 via=Phrase wave={VEHICLE.wave:08X} audible=none",
+        )
+        receivers(pos=1)
+        play(2169268, VEHICLE)
+        yield checkpoint(
+            "nearby receiver joins mid-call without pursuit intel",
+            caption,
+            match=VEHICLE.hit(0),
+            signal="audible=pos",
+        )
+        receivers()
+        play(2169268, VEHICLE, 990)
+        yield presented(hidden)
+        yield checkpoint("out of range during speech", hidden, signal="audible=none")
+        receivers(fe=1)
+        play(2169268, VEHICLE, 1100)
+        yield presented(caption)
+        yield checkpoint("same call continues in the car", caption, signal="audible=fe")
+        if log.read_text(encoding="utf-8").count("[M3_HIT] W=0") != 1:
+            raise RuntimeError("Changing receivers matched the same call twice")
+        receivers(available=False)
+        play(2169268, VEHICLE, 1200)
+        yield checkpoint("unavailable mixer", hidden, signal="audible=unavailable")
+
+        def trigger(mode):
+            hook.hotkey(220)
+            hook.hotkey(35)
+            hook.hotkey(35)
+            change = adjust("police", "caption_trigger", mode)
+            hook.hotkey(220)
+            return change
+
+        stop()
+        yield trigger("wanted_only")
+        receivers(fe=1)
+        play(2169269, PHASE)
+        yield checkpoint("wanted only ignores an active radio at zero stars", hidden)
+        stop()
+        yield trigger("always")
+        receivers()
+        play(2169270, VEHICLE)
+        yield checkpoint(
+            "always shows only a caption at zero stars", caption, match=VEHICLE.hit(0)
+        )
+        stop()
+        yield trigger("auto")
+        play(2169271, VEHICLE, 0)
+        yield checkpoint("silent queue before pursuit", hidden)
+        hook.set_wanted(2)
+        play(2169271, VEHICLE)
+        yield checkpoint(
+            "queued pursuit call without a receiver",
+            intel,
+            match=VEHICLE.hit(2),
+        )
+        hook.set_wanted(0)
+        play(2169271, VEHICLE, 990)
+        yield checkpoint(
+            "losing stars without a receiver clears the active line",
+            hidden,
+            signal="db=true card=false banner=false caption=false",
+        )
         hook.set_wanted(2)
         hook.hotkey(19)
         play(2169259, VEHICLE)
@@ -1096,7 +1256,7 @@ def main():
             parser.error("--verify-log only takes a probe log")
         try:
             log = args.verify_log.read_text(encoding="utf-8", errors="replace")
-            verify_startup(log, 19, require_dispatch=args.require_dispatch)
+            verify_startup(log, ANCHORS, require_dispatch=args.require_dispatch)
         except OSError:
             parser.error("Could not read the probe log")
         except RuntimeError as error:
@@ -1125,12 +1285,15 @@ def main():
             timers = (
                 ""
                 if args.quiet_seconds
-                else "[police]\nstatus_idle_timeout_sec = 1.0\nfact_expire_sec = 1.5\n"
+                else "status_idle_timeout_sec = 1.0\nfact_expire_sec = 1.5\n"
                 "deployment_duration_sec = 0.75\n"
             )
             (work / "LeonidaSub.toml").write_text(
                 f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n{explicit}\n'
-                f"[hotkeys]\nreload_config_vk = 117\n{timers}",
+                "[hotkeys]\nreload_config_vk = 117\n"
+                "[npc]\nmax_distance_m = 15.0\n"
+                '[police]\ncaption_trigger = "auto" # listen near police\n'
+                f"show_ambient_captions = false # legacy preference\n{timers}",
                 encoding="utf-8",
             )
             subprocess.run(

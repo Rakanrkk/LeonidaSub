@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-ANCHORS = 21
+ANCHORS = 23
 
 
 class Dispatch(NamedTuple):
@@ -284,7 +284,7 @@ def scanner_fixture():
         relative(offset, target)
     relative(0x1540 + 0x2D, 0x2420)
 
-    manager, submixes = 0x100000, 0x110000
+    manager, submixes = 0x108000, 0x110000
     pattern("RADIO_CLOCK_MGR", 0x1600)
     relative(0x1605, 0x2700)
     pattern("SCANNER_SUBMIXES", 0x1700)
@@ -299,11 +299,6 @@ def scanner_fixture():
     ptr(manager + 0x18, submixes)
     for index in range(3):
         put(submixes + index * 0x820 + 0x7D4, "i", index)
-
-    def receivers(*, fe=0, pos=0, available=True):
-        put(0x2700, "Q", base + manager if available else 0)
-        put(submixes + 2 * 0x820 + 0x7E0, "i", fe)
-        put(submixes + 0x820 + 0x7E0, "i", pos)
 
     report, sentence, phrase = 0x8800, 0x8A00, 0x9100
     active, player = 0x9800, 0x9C00
@@ -339,6 +334,60 @@ def scanner_fixture():
     ptr(sound, 0x2200)
     put(sound + 0xFE, "B", 0x1A)
     put(sound + 0x128, "H", req)
+
+    def emitter(kind, code, pool_slot, header):
+        pattern(f"SCANNER_{kind}_POOL", code)
+        relative(code + 0x35, pool_slot)
+        ptr(pool_slot, header)
+        # The first slot is free. Only the second has an allocated generation.
+        ptr(header, header + 0x100)
+        put(header + 8, "III", 0xA8, 2, 1)
+        ptr(header + 0x28, header + 0x40)
+        put(header + 0x30, "I", 0xFFFFFF)
+        put(header + 0x40, "II", 1, 0x01FFFFFF)
+        member = header + 0x100 + 0xA8
+        ptr(member + 0x40, header + 0x400)
+        ptr(member + 0x48, header + 0x600)
+        put(header + 0x600 + 0x1E, "H", 0x208)
+        put(member + 0x5C, "f", 1.0)
+        ptr(member + 0x70, header + 0x800)
+        ptr(member + 0x88, header + 0xA00)
+        put(header + 0xA00 + 4, "f", 0.0)
+        put(header + 0xA00 + 0x14, "f", 40.0)
+        return member
+
+    ped = emitter("PED", 0x1900, 0x2720, 0x114000)
+    car = emitter("VEHICLE", 0x1A00, 0x2728, 0x118000)
+
+    def bind(handle, index, enabled, stopped=False):
+        sound_slot, req_slot = slot + index, req + index
+        instance = 0x40000 + 608 * sound_slot
+        params = 0xD0000 + 1600 * req_slot
+        generation = 0x12000 + index
+        put(handle, "IHH", generation if enabled else 0, sound_slot, 0)
+        put(bucket + 0x6208 + sound_slot * 4, "I", generation)
+        put(instance + 0x7E, "B", 0)
+        put(instance + 0xD4, "H", req_slot)
+        put(instance + 0xFE, "B", 0x1A)
+        put(params + 0x3AA, "e", 0.0)
+        put(params + 0x63A, "B", 5 if stopped else 1)
+
+    def receivers(*, fe=None, pos=None, available=True):
+        if fe not in (None, "unbound", "ped", "car", "stopped") or pos not in (
+            None,
+            "ped",
+            "car",
+        ):
+            raise ValueError((fe, pos))
+        put(0x2700, "Q", base + manager if available else 0)
+        put(submixes + 2 * 0x820 + 0x7E0, "i", int(fe is not None))
+        put(submixes + 0x820 + 0x7E0, "i", int(pos is not None))
+        bind(ped + 0x80, 1, fe == "ped")
+        bind(car + 0x80, 2, fe in ("car", "stopped"), fe == "stopped")
+        bind(ped + 0x78, 3, pos == "ped")
+        bind(car + 0x78, 4, pos == "car")
+
+    receivers()
 
     def play(
         generation: int,
@@ -812,7 +861,7 @@ def host(with_view: bool, quiet_seconds: int):
         yield presented(caption)
 
         log_data = log.read_text(encoding="utf-8")
-        verify_startup(log_data, 9, require_dispatch=True)
+        verify_startup(log_data, 11, require_dispatch=True)
         if (
             log_data.count(PHASE.hit(2)) != 2
             or PHASE.hit(0) in log_data
@@ -872,7 +921,7 @@ def host(with_view: bool, quiet_seconds: int):
                 and overlay_visible(ui, replacement, 1920, 1080)
             ),
         )
-        receivers(fe=1)
+        receivers(fe="car")
         hook.set_wanted(0)
         yield checkpoint(
             "pursuit ends while the current line finishes on the radio",
@@ -881,26 +930,43 @@ def host(with_view: bool, quiet_seconds: int):
         )
         play(2169258, VEHICLE, VEHICLE.duration_ms)
         yield checkpoint("finished call leaves no pursuit intel", hidden)
-        receivers()
+        receivers(fe="unbound")
         play(2169268, VEHICLE, 400)
         yield checkpoint(
-            "unheard moving playback",
+            "persistent frontend mix without a receiver",
             hidden,
             signal=f"[M3_AMBIENT] W=0 via=Phrase wave={VEHICLE.wave:08X} audible=none",
         )
-        receivers(pos=1)
+        receivers(fe="ped")
+        play(2169268, VEHICLE, 500)
+        yield checkpoint(
+            "pedestrian frontend alone stays silent",
+            hidden,
+            signal="audible=none fe=1 pos=0",
+        )
+        receivers(fe="stopped")
+        play(2169268, VEHICLE, 650)
+        yield checkpoint(
+            "stopping car frontend stays silent",
+            hidden,
+            signal="audible=none fe=1 pos=0",
+        )
+        if with_view:
+            receivers(fe="stopped", pos="ped")
+        else:
+            receivers(fe="ped", pos="car")
         play(2169268, VEHICLE)
         yield checkpoint(
             "nearby receiver joins mid-call without pursuit intel",
             caption,
             match=VEHICLE.hit(0),
-            signal="audible=pos",
+            signal="audible=pos fe=1 pos=1",
         )
-        receivers()
+        receivers(fe="ped")
         play(2169268, VEHICLE, 990)
         yield presented(hidden)
         yield checkpoint("out of range during speech", hidden, signal="audible=none")
-        receivers(fe=1)
+        receivers(fe="car")
         play(2169268, VEHICLE, 1100)
         yield presented(caption)
         yield checkpoint("same call continues in the car", caption, signal="audible=fe")
@@ -920,7 +986,7 @@ def host(with_view: bool, quiet_seconds: int):
 
         stop()
         yield trigger("wanted_only")
-        receivers(fe=1)
+        receivers(fe="car")
         play(2169269, PHASE)
         yield checkpoint("wanted only ignores an active radio at zero stars", hidden)
         stop()

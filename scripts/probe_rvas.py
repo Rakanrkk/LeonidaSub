@@ -377,6 +377,8 @@ RUNTIME_AOBS = {
     "PAT_ACTIVE_SPEECH_POOL": 0x5213461,
     "PAT_SCANNER_SUBMIXES": 0x5CB29B8,
     "PAT_SUBMIX_REFCOUNT": 0x13D554,
+    "PAT_SCANNER_PED_POOL": 0x5B9BE24,
+    "PAT_SCANNER_VEHICLE_POOL": 0x5BA1AF4,
 }
 
 DIAGNOSTIC_AOBS = [
@@ -434,6 +436,23 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
             (0x5CB2D86, "movsx edx, word ptr [0xaa3692e]"),
             (0x5CB2D8D, "call 0x180e2b0"),
         ],
+        "Scanner receiver pools": [
+            (0x5B9BE41, "mov r8d, 0xa8"),
+            (0x5BA1B11, "mov r8d, 0xa8"),
+            *((base + offset, instruction)
+              for base, slot in [(0x5486F90, 0x99FB0A0), (0xC03390, 0x9E2F3F0)]
+              for offset, instruction in [
+                  (0x13, f"mov rdi, qword ptr [{slot:#x}]"),
+                  (0x23, "cmp dword ptr [rdi + 0x10], 0"),
+                  (0x6D, "mov rcx, qword ptr [rdi + 0x28]"),
+                  (0x73, "mov rsi, qword ptr [rdi]"),
+                  (0x7B, "mov ecx, dword ptr [rcx + rax*4]"),
+                  (0x7E, "andn ecx, ecx, dword ptr [rdi + 0x30]"),
+                  (0x93, "cmp ebx, dword ptr [rdi + 0xc]"),
+                  (0x9D, "imul eax, dword ptr [rdi + 8]"),
+                  (0xD6, "call qword ptr [rax + 0x10]"),
+              ]),
+        ],
         "Scanner receiver selection and release": [
             (0xB99F49, "lea rdi, [rcx + 0x68]"),
             (0xB99F5C, "call 0x4da28f0"),
@@ -447,8 +466,10 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
             (0xB99FE7, "vucomiss xmm1, xmm0"),
             (0xB99FEB, "setb r13b"),
             (0xB99FEF, "lea rdi, [rsi + 0x10]"),
+            (0xB99FF6, "call 0x4da31b0"),
             (0xB9A007, "je 0xb9a266"),
             (0xB9A00D, "lea r14, [rsi + 0x18]"),
+            (0xB9A014, "call 0x4da31b0"),
             (0xB9A026, "je 0xb9a383"),
             (0xB9A155, "call 0x9519a0"),
             (0xB9A25C, "call 0x9519a0"),
@@ -456,6 +477,32 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
             (0xB9A2AA, "mov word ptr [r14 + 0x382], cx"),
             (0xB9A3B6, "movzx eax, word ptr [0xaa3692e]"),
             (0xB9A3BD, "mov word ptr [r12 + 0x382], ax"),
+        ],
+        "Scanner sound handles, start, stop and level": [
+            (0x4DA31FE, "cmp dword ptr [r8 + rax*4 + 0x6208], ecx"),
+            (0x4DA3229, "cmp dword ptr [r8 + rax*4 + 0x7608], ecx"),
+            (0x4DA3216, "add rax, qword ptr [r9 + rcx + 0x8ab8]"),
+            (0x4A75E0, "call 0x4a7680"),
+            (0x4A7619, "call 0x4a78e0"),
+            (0x4A7629, "call 0x513ccb0"),
+            (0x4A7932, "movzx r10d, word ptr [rcx + 0xd4]"),
+            (0x4A7947, "movzx r11d, byte ptr [rcx + 0x7e]"),
+            (0x4A7953, "imul r10d, dword ptr [0xab73a8c]"),
+            (0x4A795B, "imul r11, r11, 0x8ad0"),
+            (0x4A7962, "add r10, qword ptr [rsi + r11 + 0x8ac0]"),
+            (0x4A79AC, "or byte ptr [r10 + 0x63a], 1"),
+            (0x4DDA781, "test byte ptr [rcx + rax + 0x63a], 1"),
+            (0x4DDA796, "call 0x4de1410"),
+            (0x951A2F, "or byte ptr [rcx + rax + 0x63a], 4"),
+            (0x951A3A, "call 0x5f2360"),
+            (0x951A92, "or byte ptr [rcx + rax + 0x63a], 0x20"),
+            (0x5F23A5, "mov dword ptr [r8 + rax*4 + 0x6208], 0"),
+            (0xB9A0B2, "vmovss xmm1, dword ptr [r15 + 4]"),
+            (0xB9A0D1, "call 0x4e63040"),
+            (0xB9A1D3, "call 0x4e63040"),
+            (0x4E63050, "vucomiss xmm1, dword ptr [0x615f380]"),
+            (0x4E6305A, "vmovss xmm0, dword ptr [0x615aec0]"),
+            (0x4E6307C, "vpextrw word ptr [rcx + rax + 0x3aa], xmm0, 0"),
         ],
         "Submix table and sound reference count": [
             (0x180E38F, "mov r8d, dword ptr [rcx + 0x14]"),
@@ -468,16 +515,26 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
             (0x46765B, "mov byte ptr [rsp + 0xc5], al"),
             (0x4678B8, "lea r8, [rsp + 0x40]"),
             (0x43D2606, "call 0x50c1380"),
+            (0x43D2613, "call 0x4ed3190"),
+            (0x4ED31C8, "mov word ptr [rcx + rdx*2 + 0xb4], ax"),
+            (0x50C1484, "call 0x203450"),
             (0x50C13B4, "mov ecx, 0x240"),
             (0x50C163F, "call 0x50c1890"),
             (0x50C1644, "lea rax, [0x65f7e20]"),
             (0x50C17CC, "mov word ptr [rsi + 0x234], 0xffff"),
+            (0x20355E, "mov ecx, dword ptr [rcx + rax + 9]"),
+            (0x203582, "cmp dword ptr [rax + rdx + 0x810], ecx"),
+            (0x2035CD, "mov al, byte ptr [rax + rcx + 0x7d4]"),
+            (0x2035D4, "mov byte ptr [rbx + 0x85], al"),
             (0x20363F, "call 0x4ff8080"),
             (0x4FF8637, "mov al, byte ptr [rdi + 0x85]"),
             (0x4FF86D3, "movsx edx, al"),
             (0x4FF86DC, "call 0x13d540"),
             (0x13D547, "mov word ptr [rcx + 0x234], dx"),
             (0x13D566, "inc dword ptr [rax + rcx + 0x7e0]"),
+            (0x13D586, "call 0x4fffa50"),
+            (0x13D58D, "je 0x13d5ec"),
+            (0x13D5D6, "call 0x507bb30"),
             (0x4DE13EB, "call 0x4de2ae0"),
             (0x4DE2AE6, "lea rax, [0x65f7e20]"),
             (0x4DE2BE6, "movsx rax, word ptr [rsi + 0x234]"),
@@ -566,10 +623,14 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
     else:
         print(f"[OK] Scanner submix RIP-relative references: {len(actual_refs)}")
     for rva, expected in [(0x677B993, b"ScannerPos\0"), (0x6787DFD, b"ScannerFE\0"),
-                          (0x67850E4, b"SpchDsp_%d\0"), (0x5FC1614, bytes(4))]:
+                          (0x67850E4, b"SpchDsp_%d\0"), (0x5FC1614, bytes(4)),
+                          (0x65AA3D0 + 0x10, struct.pack("<Q", pe.image_base + 0xB99F40)),
+                          (0x662DC70 + 0x10, struct.pack("<Q", pe.image_base + 0xC034E0)),
+                          (0x615F380, struct.pack("<f", -300.0)),
+                          (0x615AEC0, struct.pack("<f", 24.0))]:
         if pe.read_rva(rva, len(expected)) != expected:
             failures += 1
-            print(f"[FAIL] Scanner submix constant at 0x{rva:X}: expected {expected!r}")
+            print(f"[FAIL] Scanner constant at 0x{rva:X}: expected {expected!r}")
     for label, sites in checks.items():
         errors = []
         for rva, expected in sites:
@@ -622,6 +683,8 @@ def cmd_verify_all(pe: PEBinary) -> None:
         ("SubmixRefcountManager", RUNTIME_AOBS["PAT_SUBMIX_REFCOUNT"], 0xA924088),
         ("ScannerFE", init + 0x13, 0xAA3692E),
         ("ScannerPos", init + 0x2F, 0xAA36930),
+        ("ScannerPedPool", RUNTIME_AOBS["PAT_SCANNER_PED_POOL"] + 0x35, 0x99FB0A0),
+        ("ScannerVehiclePool", RUNTIME_AOBS["PAT_SCANNER_VEHICLE_POOL"] + 0x35, 0x9E2F3F0),
     ]
     for label, address, expected in targets:
         resolved = target(address)

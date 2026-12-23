@@ -3,7 +3,7 @@ use super::{
     is_readable, natives, read_copy, read_ptr, Entity, HudSnapshot, LeonidaConfig, LiveProbeEngine,
     Ped, SubtitleDatabase,
 };
-use leonida_core::{ChannelDisplayMode, SubtitleCue};
+use leonida_core::{ChannelDisplayMode, PoliceCaptionTrigger, SubtitleCue};
 use leonida_db::PoliceDispatchFsm;
 use rustc_hash::FxHashMap;
 use std::ffi::c_void;
@@ -112,6 +112,7 @@ impl Playback {
 struct Playing {
     handle: Option<u64>,
     finishing_pursuit: bool,
+    muted_ambient: bool,
     elapsed_sec: Option<f32>,
     waiting_sec: Option<f32>,
     remaining_sec: f32,
@@ -132,18 +133,10 @@ enum Lookup {
 }
 
 impl Playing {
-    fn publish(&mut self, fsm: &mut PoliceDispatchFsm, wanted: u8) {
-        let Lookup::Loaded {
-            annotation, cues, ..
-        } = &mut self.lookup
-        else {
+    fn publish_caption(&self, fsm: &mut PoliceDispatchFsm) {
+        let Lookup::Loaded { cues, .. } = &self.lookup else {
             return;
         };
-        if wanted > 0 {
-            if let Some(report) = annotation.take() {
-                fsm.apply_annotation(&report, None, None, 0.0);
-            }
-        }
         let Some(elapsed) = self.elapsed_sec else {
             return;
         };
@@ -169,6 +162,84 @@ struct Status {
     banner: bool,
     caption: bool,
     mode: ChannelDisplayMode,
+    receiver: Receiver,
+    trigger: PoliceCaptionTrigger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receiver {
+    Frontend,
+    Positional,
+    Silent,
+    Unavailable,
+}
+
+impl Receiver {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Frontend => "fe",
+            Self::Positional => "pos",
+            Self::Silent => "none",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    fn allows_ambient(self, trigger: PoliceCaptionTrigger) -> bool {
+        match trigger {
+            PoliceCaptionTrigger::Auto => matches!(self, Self::Frontend | Self::Positional),
+            PoliceCaptionTrigger::WantedOnly => false,
+            PoliceCaptionTrigger::Always => true,
+        }
+    }
+}
+
+// Mixer storage can disappear during audio teardown, even after a successful VirtualQuery.
+fn mixer_words<const N: usize>(address: usize) -> Option<[u32; N]> {
+    let mut words = [0u32; N];
+    let bytes = size_of_val(&words);
+    let mut copied = 0;
+    unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            address as *const c_void,
+            words.as_mut_ptr().cast(),
+            bytes,
+            Some(&mut copied),
+        )
+    }
+    .ok()?;
+    (copied == bytes).then_some(words)
+}
+
+fn scanner_receiver(anchors: &crate::anchors::ResolvedAnchors) -> Option<Receiver> {
+    let slot = anchors.g_radio_clock_mgr_slot?;
+    let manager = read_ptr(slot)?;
+    let fe = read_copy::<u16>(anchors.g_scanner_fe?)? as usize;
+    let pos = read_copy::<u16>(anchors.g_scanner_pos?)? as usize;
+    if manager == 0 || fe == pos || fe.max(pos) > i8::MAX as usize {
+        return None;
+    }
+    let [count, lo, hi] = mixer_words(manager.checked_add(0x14)?)?;
+    let table = lo as usize | ((hi as usize) << 32);
+    if table == 0 || fe.max(pos) >= count as usize {
+        return None;
+    }
+    let bound = |index: usize| {
+        let record = table.checked_add(index * 0x820 + 0x7d4)?;
+        let [id, _, _, refs] = mixer_words(record)?;
+        (id as usize == index && refs as usize <= super::audio::MAX_SOUNDS).then_some(refs > 0)
+    };
+    let (frontend, positional) = (bound(fe)?, bound(pos)?);
+    if read_ptr(slot)? != manager {
+        return None;
+    }
+    Some(if frontend {
+        Receiver::Frontend
+    } else if positional {
+        Receiver::Positional
+    } else {
+        Receiver::Silent
+    })
 }
 
 fn pointer_list(header: usize) -> Option<(usize, usize)> {
@@ -517,9 +588,15 @@ impl LiveProbeEngine {
         let library = db.filter(|db| db.police.loaded);
         let enabled = cfg.police.display != ChannelDisplayMode::Off || force_dump;
         let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
-        let allow_pool_scan = wanted > 0 || cfg.police.show_ambient_captions || force_dump;
+        let trigger = cfg.police.caption_trigger;
+        let receiver = if enabled {
+            scanner_receiver(&self.anchors).unwrap_or(Receiver::Unavailable)
+        } else {
+            Receiver::Unavailable
+        };
+        let ambient = receiver.allows_ambient(trigger);
         let (reports, clips) = if polling {
-            self.dispatch_clips(wanted, allow_pool_scan)
+            self.dispatch_clips(wanted, enabled)
         } else {
             (0, Vec::new())
         };
@@ -563,6 +640,10 @@ impl LiveProbeEngine {
                     })
         });
 
+        if wanted == 0 && !ambient {
+            self.police_fsm.clear_caption();
+            *selected = None;
+        }
         let mut matched = 0;
         let mut best = None;
         let mut playing_count = 0;
@@ -577,20 +658,30 @@ impl LiveProbeEngine {
             if !enabled || matches!(playing.lookup, Lookup::Suppressed) {
                 continue;
             }
-            // Scanner time can advance without reaching the player's audio mix.
-            if wanted == 0
-                && !cfg.police.show_ambient_captions
-                && !playing.finishing_pursuit
-                && clip.clock.audible()
-            {
-                playing.lookup = Lookup::Suppressed;
-                if force_dump || cfg.general.probe_mode {
+            if wanted == 0 && !ambient && clip.clock.audible() {
+                if force_dump || (cfg.general.probe_mode && !playing.muted_ambient) {
                     self.logger.line(&format!(
-                        "[M3_AMBIENT] W=0 via={:?} wave={:08X}",
-                        clip.source, clip.wave
+                        "[M3_AMBIENT] W=0 via={:?} wave={:08X} audible={}",
+                        clip.source,
+                        clip.wave,
+                        receiver.label()
                     ));
                 }
+                playing.muted_ambient = true;
+                if matches!(clip.clock, Clock::Local) {
+                    playing.elapsed_sec = Some(playing.elapsed_sec.map_or(0.0, |t| t + dt_sec));
+                }
+                playing_count += 1;
                 continue;
+            }
+            // A silent ambient call that predates this pursuit is not a new report.
+            if wanted > 0 && playing.muted_ambient && !ambient {
+                playing.lookup = Lookup::Suppressed;
+                continue;
+            }
+            let resuming = playing.muted_ambient && ambient && clip.clock.audible();
+            if resuming {
+                playing.muted_ambient = false;
             }
             if clearing && !playing.finishing_pursuit {
                 continue;
@@ -627,8 +718,8 @@ impl LiveProbeEngine {
                     "local"
                 };
                 self.logger.line(&format!(
-                    "[M3_START] W={wanted} via={:?} wave={wave:08X} clock={clock} elapsed_ms={} wait_s={:.2}",
-                    clip.source, (elapsed * 1000.0).round() as u32, playing.waiting_sec.unwrap_or_default()
+                    "[M3_START] W={wanted} via={:?} wave={wave:08X} clock={clock} elapsed_ms={} wait_s={:.2} audible={}",
+                    clip.source, (elapsed * 1000.0).round() as u32, playing.waiting_sec.unwrap_or_default(), receiver.label()
                 ));
             }
             playing_count += 1;
@@ -697,7 +788,12 @@ impl LiveProbeEngine {
                 };
             }
 
-            let Lookup::Loaded { duration_sec, .. } = &mut playing.lookup else {
+            let Lookup::Loaded {
+                duration_sec,
+                annotation,
+                ..
+            } = &mut playing.lookup
+            else {
                 continue;
             };
             if let Some(ms) = clip.duration_ms {
@@ -707,7 +803,12 @@ impl LiveProbeEngine {
             if *duration_sec > 0.0 && playing.remaining_sec == 0.0 {
                 continue;
             }
-            let stopped = loaded && last == Some(elapsed);
+            if wanted > 0 {
+                if let Some(report) = annotation.take() {
+                    self.police_fsm.apply_annotation(&report, None, None, 0.0);
+                }
+            }
+            let stopped = loaded && last == Some(elapsed) && !resuming;
             if stopped && *selected != Some(clip.id) {
                 continue;
             }
@@ -719,8 +820,8 @@ impl LiveProbeEngine {
 
         if let Some((_, id)) = best {
             *selected = Some(id);
-            if let Some(playing) = active.get_mut(&id) {
-                playing.publish(&mut self.police_fsm, wanted);
+            if let Some(playing) = active.get(&id) {
+                playing.publish_caption(&mut self.police_fsm);
             }
         } else if selected.is_some_and(|id| active.get(&id).is_none_or(|p| p.remaining_sec == 0.0))
         {
@@ -739,11 +840,13 @@ impl LiveProbeEngine {
             banner: hud.major_event.visible,
             caption: hud.caption_visible,
             mode: cfg.police.display,
+            receiver,
+            trigger,
         };
         if force_dump || matched > 0 || last_status.as_ref() != Some(&status) {
             self.logger.line(&format!(
-                "[M3] W={wanted} reports={reports} playing={} db={} card={} banner={} caption={} mode={:?}",
-                status.playing, status.ready, status.card, status.banner, status.caption, status.mode
+                "[M3] W={wanted} reports={reports} playing={} db={} card={} banner={} caption={} mode={:?} audible={} trigger={trigger:?}",
+                status.playing, status.ready, status.card, status.banner, status.caption, status.mode, receiver.label()
             ));
             *last_status = Some(status);
         }

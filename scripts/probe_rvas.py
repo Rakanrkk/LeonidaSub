@@ -375,6 +375,8 @@ RUNTIME_AOBS = {
     "PAT_SCANNER_SPEECH_PHRASE": 0x172C20D,
     "PAT_SPEECH_SOUND": 0x20D7D0D,
     "PAT_ACTIVE_SPEECH_POOL": 0x5213461,
+    "PAT_SCANNER_SUBMIXES": 0x5CB29B8,
+    "PAT_SUBMIX_REFCOUNT": 0x13D554,
 }
 
 DIAGNOSTIC_AOBS = [
@@ -386,10 +388,106 @@ DIAGNOSTIC_AOBS = [
 ]
 
 
+def scanner_submix_references(pe: PEBinary) -> dict[int, int]:
+    """Return RIP-relative disp32 sites and the scanner indices they address."""
+    text = next(section for section in pe.sections if section.name == ".text")
+    base = text.virtual_address
+    data = pe.read_rva(base, text.virtual_size)
+    fe, pos = 0xAA3692E, 0xAA36930
+    hits = {}
+    # A disp32 can be followed by an immediate. Filter by its high byte before decoding.
+    for start in range(3, len(data), 1 << 20):
+        end = min(start + (1 << 20), len(data))
+        for high in range((fe - base - end - 9) >> 24, ((pos - base - start) >> 24) + 1):
+            byte = bytes([high])
+            offset = data.find(byte, start, end)
+            while offset >= 0:
+                disp = offset - 3
+                target = base + offset + 1 + struct.unpack_from("<i", data, disp)[0]
+                if fe - 8 <= target <= pos:
+                    for address in range(max(0, offset - 14), disp):
+                        ins = next(pe._md.disasm(data[address:address + 15], base + address, 1), None)
+                        if not ins or address + ins.disp_offset != disp or ins.disp_size != 4:
+                            continue
+                        _, _, rip = pe.format_insn(ins)
+                        if rip in (fe, pos):
+                            hits[base + disp] = rip
+                            break
+                offset = data.find(byte, offset + 1, end)
+    return hits
+
+
 def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
     """Check the 1.0.2.1 scanner layout against its constructors, writers and readers."""
     callers = (0x35E635, 0x2D5C7FC, 0x2F54C44, 0x2F55001, 0x4C0D844, 0x4C0DF33, 0x59196E6, 0x5919C5C)
     checks = {
+        "Scanner submix creation and routes": [
+            (0x5CB2CF0, "lea rdi, [0x67850e4]"),
+            (0x5CB2D6A, "mov word ptr [r12 + rsi*2 + 0xc3b6], ax"),
+            (0x5CB2E9C, "cmp rsi, 8"),
+            (0x5CB2848, "lea rdx, [0x677b993]"),
+            (0x5CB288F, "mov word ptr [0xaa36930], ax"),
+            (0x5CB2994, "lea rdx, [0x6787dfd]"),
+            (0x5CB29CB, "mov word ptr [0xaa3692e], ax"),
+            (0x5CB29E7, "movsx edx, word ptr [0xaa36930]"),
+            (0x5CB29EE, "call 0x180e2b0"),
+            (0x5CB2D86, "movsx edx, word ptr [0xaa3692e]"),
+            (0x5CB2D8D, "call 0x180e2b0"),
+        ],
+        "Scanner receiver selection and release": [
+            (0xB99F49, "lea rdi, [rcx + 0x68]"),
+            (0xB99F5C, "call 0x4da28f0"),
+            (0xB99F74, "jmp 0xb99f80"),
+            (0xC03505, "call 0x506c6b0"),
+            (0x506C6D3, "jmp 0x4da28f0"),
+            (0xC03527, "add rsi, 0x68"),
+            (0xC03534, "jmp 0xb99f80"),
+            (0xB99FDE, "vmovss xmm1, dword ptr [rax + 0x14]"),
+            (0xB99FE3, "vmulss xmm1, xmm1, xmm1"),
+            (0xB99FE7, "vucomiss xmm1, xmm0"),
+            (0xB99FEB, "setb r13b"),
+            (0xB99FEF, "lea rdi, [rsi + 0x10]"),
+            (0xB9A007, "je 0xb9a266"),
+            (0xB9A00D, "lea r14, [rsi + 0x18]"),
+            (0xB9A026, "je 0xb9a383"),
+            (0xB9A155, "call 0x9519a0"),
+            (0xB9A25C, "call 0x9519a0"),
+            (0xB9A28C, "movzx ecx, word ptr [0xaa36930]"),
+            (0xB9A2AA, "mov word ptr [r14 + 0x382], cx"),
+            (0xB9A3B6, "movzx eax, word ptr [0xaa3692e]"),
+            (0xB9A3BD, "mov word ptr [r12 + 0x382], ax"),
+        ],
+        "Submix table and sound reference count": [
+            (0x180E38F, "mov r8d, dword ptr [rcx + 0x14]"),
+            (0x180E396, "mov rdx, qword ptr [rcx + 0x18]"),
+            (0x180E3AC, "imul r14, r8, 0x820"),
+            (0x180E677, "mov dword ptr [rsi + 0x7d4], ebp"),
+            (0x180E71C, "vmovaps xmm1, xmmword ptr [0x5fc1610]"),
+            (0x180E746, "vmovups xmmword ptr [rsi + 0x7dc], xmm1"),
+            (0x467655, "mov al, byte ptr [rsi + 0x382]"),
+            (0x46765B, "mov byte ptr [rsp + 0xc5], al"),
+            (0x4678B8, "lea r8, [rsp + 0x40]"),
+            (0x43D2606, "call 0x50c1380"),
+            (0x50C13B4, "mov ecx, 0x240"),
+            (0x50C163F, "call 0x50c1890"),
+            (0x50C1644, "lea rax, [0x65f7e20]"),
+            (0x50C17CC, "mov word ptr [rsi + 0x234], 0xffff"),
+            (0x20363F, "call 0x4ff8080"),
+            (0x4FF8637, "mov al, byte ptr [rdi + 0x85]"),
+            (0x4FF86D3, "movsx edx, al"),
+            (0x4FF86DC, "call 0x13d540"),
+            (0x13D547, "mov word ptr [rcx + 0x234], dx"),
+            (0x13D566, "inc dword ptr [rax + rcx + 0x7e0]"),
+            (0x4DE13EB, "call 0x4de2ae0"),
+            (0x4DE2AE6, "lea rax, [0x65f7e20]"),
+            (0x4DE2BE6, "movsx rax, word ptr [rsi + 0x234]"),
+            (0x4DE2D1F, "mov rcx, qword ptr [0xa924088]"),
+            (0x4DE2D26, "imul rax, rax, 0x820"),
+            (0x4DE2D2D, "mov rcx, qword ptr [rcx + 0x18]"),
+            (0x4DE2D31, "dec dword ptr [rcx + rax + 0x7e0]"),
+            (0x25A258D, "or dword ptr [rcx + rdx*4 + 0x6000], eax"),
+            (0x4DDE758, "and dword ptr [r14 + r8*4 + 0x6000], r9d"),
+        ],
         "Scanner and adjacent speech entities": [
             (0x23FC484, "mov edx, 0x5428"),
             (0x5BA7534, f"lea rcx, [{scanner + 0x160:#x}]"),
@@ -454,6 +552,24 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
         ],
     }
     failures = 0
+    expected_refs = {
+        site + 3: index
+        for index, sites in [(0xAA3692E, [0x5CB29CB, 0x5CB2D86, 0xB9A3B6]),
+                             (0xAA36930, [0x5CB288F, 0x5CB29E7, 0xB9A28C])]
+        for site in sites
+    }
+    actual_refs = scanner_submix_references(pe)
+    if actual_refs != expected_refs:
+        failures += 1
+        print("[FAIL] Scanner submix references (disp32, index):",
+              [(hex(d), hex(i)) for d, i in actual_refs.items()])
+    else:
+        print(f"[OK] Scanner submix RIP-relative references: {len(actual_refs)}")
+    for rva, expected in [(0x677B993, b"ScannerPos\0"), (0x6787DFD, b"ScannerFE\0"),
+                          (0x67850E4, b"SpchDsp_%d\0"), (0x5FC1614, bytes(4))]:
+        if pe.read_rva(rva, len(expected)) != expected:
+            failures += 1
+            print(f"[FAIL] Scanner submix constant at 0x{rva:X}: expected {expected!r}")
     for label, sites in checks.items():
         errors = []
         for rva, expected in sites:
@@ -493,14 +609,21 @@ def cmd_verify_all(pe: PEBinary) -> None:
 
     scanner = target(RUNTIME_AOBS["PAT_CANCEL_ALL_POLICE_REPORTS_HASH"] - 0x15, 1, 5)
     pool = RUNTIME_AOBS["PAT_SOUND_POOL_BUCKETS"]
-    for label, address, expected in [
+    init = RUNTIME_AOBS["PAT_SCANNER_SUBMIXES"]
+    targets = [
         ("PoliceScanner", scanner, 0xA9F69E0),
         ("SoundPoolBuckets", pool, 0xAB73AA0),
         ("SoundSlotStride", pool + 0x2D, 0xAB73A88),
         ("ScannerSpeechPhrase", RUNTIME_AOBS["PAT_SCANNER_SPEECH_PHRASE"], 0x631D310),
         ("SpeechSound", RUNTIME_AOBS["PAT_SPEECH_SOUND"], 0x65F93A0),
         ("ActiveSpeechPool", RUNTIME_AOBS["PAT_ACTIVE_SPEECH_POOL"], 0x7BC85C8),
-    ]:
+        ("RadioClockManager", RUNTIME_AOBS["PAT_RADIO_CLOCK_MGR"] + 5, 0xA924088),
+        ("ScannerMixer", init, 0xA924088),
+        ("SubmixRefcountManager", RUNTIME_AOBS["PAT_SUBMIX_REFCOUNT"], 0xA924088),
+        ("ScannerFE", init + 0x13, 0xAA3692E),
+        ("ScannerPos", init + 0x2F, 0xAA36930),
+    ]
+    for label, address, expected in targets:
         resolved = target(address)
         failures += resolved != expected
         status = "OK" if resolved == expected else f"FAIL expected=0x{expected:X}"
@@ -509,7 +632,7 @@ def cmd_verify_all(pe: PEBinary) -> None:
     if failures:
         sys.exit(f"Failed {failures} checks.")
     print(f"Verified {len(patterns)} runtime signatures, {len(DIAGNOSTIC_AOBS)} diagnostic signatures, "
-          "6 audio targets and the 1.0.2.1 scanner layout.")
+          f"{len(targets)} audio references and the 1.0.2.1 scanner layout.")
 
 
 def main() -> None:

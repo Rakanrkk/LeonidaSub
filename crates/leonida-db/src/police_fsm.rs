@@ -1,6 +1,6 @@
 use leonida_core::{
-    ChannelDisplayMode, ClothingSnapshot, DeploymentItem, MajorEventBanner, PoliceHudState,
-    PoliceLayoutConfig, PoliceSuspectCard, PoliceVisualState,
+    ChannelDisplayMode, ClothingSnapshot, DeploymentItem, MajorEventBanner, PoliceCaptionTrigger,
+    PoliceHudState, PoliceLayoutConfig, PoliceSuspectCard, PoliceVisualState,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -264,8 +264,14 @@ impl PoliceDispatchFsm {
     }
 
     pub fn set_config(&mut self, cfg: PoliceLayoutConfig) {
-        if self.wanted_level == 0 && self.cfg.show_ambient_captions && !cfg.show_ambient_captions {
+        if self.wanted_level == 0 && self.cfg.caption_trigger != cfg.caption_trigger {
             self.clear_caption();
+        }
+        if self.major_event_remaining_sec > 0.0
+            && self.cfg.major_event_duration_sec != cfg.major_event_duration_sec
+        {
+            let elapsed = self.cfg.major_event_duration_sec - self.major_event_remaining_sec;
+            self.major_event_remaining_sec = (cfg.major_event_duration_sec - elapsed).max(0.0);
         }
         self.cfg = cfg;
     }
@@ -457,7 +463,7 @@ impl PoliceDispatchFsm {
         caption_translated: Option<&str>,
         caption_duration_sec: f32,
     ) {
-        if self.wanted_level == 0 && !self.cfg.show_ambient_captions {
+        if self.wanted_level == 0 && self.cfg.caption_trigger != PoliceCaptionTrigger::Always {
             return;
         }
         self.set_caption(
@@ -2132,7 +2138,7 @@ mod tests {
     #[test]
     fn zero_stars_clear_pursuit_once_and_allow_new_captions_only() {
         let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
-            show_ambient_captions: true,
+            caption_trigger: PoliceCaptionTrigger::Always,
             ..Default::default()
         });
         let report = r#"{"location":"Pier","major_event":{"title":"Report"}}"#;

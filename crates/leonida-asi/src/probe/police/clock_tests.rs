@@ -44,6 +44,122 @@ struct Rig {
     _header: Vec<u8>,
 }
 
+struct Mixer {
+    globals: Vec<u8>,
+    manager: Vec<u8>,
+    records: Vec<u8>,
+}
+
+impl Mixer {
+    fn attach(r: &mut Rig) -> Self {
+        let mut globals = vec![0; 12];
+        let mut manager = vec![0; 32];
+        let mut records = vec![0; 3 * 0x820];
+        put(&mut globals, 0, (manager.as_ptr() as usize).to_le_bytes());
+        put(&mut globals, 8, 2i16.to_le_bytes());
+        put(&mut globals, 10, 1i16.to_le_bytes());
+        put(&mut manager, 0x14, 3u32.to_le_bytes());
+        put(
+            &mut manager,
+            0x18,
+            (records.as_ptr() as usize).to_le_bytes(),
+        );
+        for i in 0..3 {
+            put(&mut records, i * 0x820 + 0x7d4, (i as u32).to_le_bytes());
+        }
+        let p = globals.as_ptr() as usize;
+        r.engine.anchors.g_radio_clock_mgr_slot = Some(p);
+        r.engine.anchors.g_scanner_fe = Some(p + 8);
+        r.engine.anchors.g_scanner_pos = Some(p + 10);
+        Self {
+            globals,
+            manager,
+            records,
+        }
+    }
+
+    fn receivers(&mut self, fe: i32, pos: i32) {
+        put(&mut self.records, 2 * 0x820 + 0x7e0, fe.to_le_bytes());
+        put(&mut self.records, 0x820 + 0x7e0, pos.to_le_bytes());
+    }
+}
+
+#[test]
+fn auto_follows_receivers_during_a_call_and_never_grants_ambient_intel() {
+    let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    r.db.police.tracks[0].cues = vec![cue("First", 0.0, 0.25), cue("Later", 0.45, 1.6)];
+    assert!(!r.tick(0, 130, 0.08).visible);
+    mixer.receivers(0, 2);
+    let near = r.tick(0, 520, 0.08);
+    assert_eq!(near.caption_source, "Later");
+    assert!(near.caption_visible && !near.has_dispatch_facts());
+    mixer.receivers(0, 0);
+    assert!(!r.tick(0, 520, 0.08).visible);
+    mixer.receivers(1, 0);
+    assert_eq!(r.tick(0, 520, 0.08).caption_source, "Later");
+    mixer.receivers(0, 0);
+    assert!(!r.tick(0, 600, 0.08).visible);
+    mixer.receivers(1, 1);
+    assert_eq!(r.tick(0, 740, 0.08).caption_source, "Later");
+    mixer.receivers(1, 0);
+    assert!(r.tick(0, 900, 0.08).caption_visible);
+    r.cfg.police.caption_trigger = PoliceCaptionTrigger::WantedOnly;
+    assert!(!r.tick(0, 970, 0.08).visible);
+    mixer.receivers(0, 0);
+    r.cfg.police.caption_trigger = PoliceCaptionTrigger::Always;
+    assert_eq!(r.tick(0, 1010, 0.08).caption_source, "Later");
+    r.cfg.police.caption_trigger = PoliceCaptionTrigger::Auto;
+    assert!(!r.tick(0, 1190, 0.08).visible);
+    mixer.receivers(1, 0);
+    let wanted = r.tick(1, 1240, 0.08);
+    assert!(wanted.caption_visible && wanted.has_dispatch_facts());
+    mixer.receivers(0, 0);
+    assert!(r.tick(1, 1320, 0.08).caption_visible);
+    assert!(!r.tick(0, 1400, 0.08).visible);
+}
+
+#[test]
+fn a_waiting_sample_with_a_receiver_does_not_promote_old_silent_speech() {
+    let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    assert!(!r.tick(0, 200, 0.08).visible);
+    mixer.receivers(1, 0);
+    assert!(!r.tick(0, 0, 0.08).visible);
+    mixer.receivers(0, 0);
+    assert!(!r.tick(2, 420, 0.08).visible);
+}
+
+#[test]
+fn broken_mixer_or_unrelated_submix_never_enables_zero_star_captions() {
+    for case in 0..10 {
+        let mut r = Rig::new();
+        let mut mixer = Mixer::attach(&mut r);
+        mixer.receivers(1, 1);
+        match case {
+            0 => r.engine.anchors.g_scanner_fe = None,
+            1 => r.engine.anchors.g_scanner_pos = None,
+            2 => put(&mut mixer.globals, 8, (-1i16).to_le_bytes()),
+            3 => put(&mut mixer.globals, 10, 2i16.to_le_bytes()),
+            4 => put(&mut mixer.manager, 0x14, 2u32.to_le_bytes()),
+            5 => put(&mut mixer.manager, 0x18, usize::MAX.to_le_bytes()),
+            6 => put(&mut mixer.globals, 0, 0usize.to_le_bytes()),
+            7 => put(&mut mixer.records, 0x820 + 0x7d4, 0u32.to_le_bytes()),
+            8 => mixer.receivers(-1, 0),
+            _ => {
+                mixer.receivers(0, 0);
+                put(&mut mixer.records, 0x7e0, 1i32.to_le_bytes());
+            }
+        }
+        assert!(!r.tick(0, 0, 0.08).visible);
+        assert!(r.tick(2, 150, 0.08).caption_visible);
+        assert!(!r.tick(0, 300, 0.08).visible, "case {case}");
+        put(&mut r.players, 0x1c8, (GENERATION + 1).to_le_bytes());
+        put(&mut r.bucket, 0x6208, (GENERATION + 1).to_le_bytes());
+        assert!(!r.tick(0, 410, 0.08).visible, "case {case}");
+    }
+}
+
 impl Rig {
     fn new() -> Self {
         let mut db = SubtitleDatabase::default();
@@ -152,6 +268,85 @@ impl Rig {
     }
 }
 
+fn measure_poll(label: &str, mut sample: impl FnMut()) {
+    let mut batches = [0u128; 100];
+    for batch in &mut batches {
+        let start = Instant::now();
+        for _ in 0..100 {
+            sample();
+        }
+        *batch = start.elapsed().as_nanos() / 100;
+    }
+    batches.sort_unstable();
+    println!(
+        "{label} ns/poll median={} p95={} (100 batches of 100)",
+        batches[49], batches[94]
+    );
+}
+
+#[test]
+fn scanner_poll_cost() {
+    use std::hint::black_box;
+    let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    r.engine.anchors.g_sound_pool_buckets_slot = Some(usize::MAX);
+    for (fe, pos, expected) in [
+        (0, 0, Receiver::Silent),
+        (0, 3, Receiver::Positional),
+        (1, 1, Receiver::Frontend),
+    ] {
+        mixer.receivers(fe, pos);
+        measure_poll(&format!("receiver={}", expected.label()), || {
+            assert_eq!(
+                scanner_receiver(black_box(&r.engine.anchors)),
+                Some(expected)
+            );
+        });
+    }
+    for (label, stars, pos, registered) in [
+        ("scanner silent", 0, 0, false),
+        ("scanner pos", 0, 1, false),
+        ("scanner wanted", 2, 0, false),
+        ("one-shot wanted", 2, 0, true),
+    ] {
+        let mut r = Rig::new();
+        let mut mixer = Mixer::attach(&mut r);
+        mixer.receivers(0, pos);
+        let entries = [[r.active.as_ptr() as usize, 0, 0]];
+        if registered {
+            put(&mut r.scanner, 0x260, 0u16.to_le_bytes());
+            put(&mut r.scanner, 0x53a0, 1u32.to_le_bytes());
+            put(&mut r.scanner, 0x53a4, 1u32.to_le_bytes());
+            put(
+                &mut r.scanner,
+                0x53a8,
+                (entries.as_ptr() as usize).to_le_bytes(),
+            );
+        }
+        let first = r.tick(stars, 150, 0.08);
+        assert_eq!(first.caption_visible, stars > 0 || pos > 0);
+        assert_eq!(first.has_dispatch_facts(), stars > 0);
+        measure_poll(label, || {
+            black_box(r.tick(stars, 150, 0.08));
+        });
+        black_box((mixer, entries));
+    }
+}
+
+#[test]
+fn simultaneous_dispatch_metadata_is_independent_of_the_selected_caption() {
+    let mut r = Rig::new();
+    put(&mut r.scanner, 0x260, 2u16.to_le_bytes());
+    put(&mut r.sounds, STRIDE + 0x114, 210u32.to_le_bytes());
+    r.db.police.tracks[1].ui_annotation = Some(r#"{"effects":[{"target":"deployment","values":{"unit":"A","stage":"on_scene","instanceScope":"named_unit"}}]}"#.into());
+    let first = r.tick(2, 110, 0.08);
+    assert_eq!(first.caption_source, "First");
+    assert_eq!(first.location_text.as_deref(), Some("Pier"));
+    assert_eq!(first.deployments.len(), 1);
+    let next = r.tick(2, 350, 0.24);
+    assert!(next.deployments[0].age_sec > 0.2);
+}
+
 #[test]
 fn ambient_dispatch_cannot_enter_a_new_pursuit() {
     let mut r = Rig::new();
@@ -165,6 +360,8 @@ fn ambient_dispatch_cannot_enter_a_new_pursuit() {
 #[test]
 fn clearing_stars_keeps_the_playing_call_but_immediately_drops_the_board() {
     let mut r = Rig::new();
+    let mut mixer = Mixer::attach(&mut r);
+    mixer.receivers(1, 0);
     let active = r.tick(2, 100, 0.08);
     assert!(active.caption_visible && active.has_dispatch_facts());
     for elapsed in [180, 410] {
@@ -188,7 +385,7 @@ fn speech_queued_at_zero_stars_can_start_during_a_pursuit() {
 #[test]
 fn opted_in_ambient_call_waits_for_playback_after_clear() {
     let mut r = Rig::new();
-    r.cfg.police.show_ambient_captions = true;
+    r.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     for elapsed in [0, u32::MAX, 0] {
         let snap = r.tick(2, elapsed, 2.5);
         assert!(!snap.visible && snap.location_text.is_none());
@@ -226,7 +423,7 @@ fn joining_and_seeking_use_sound_time_including_gaps_and_short_cues() {
     assert_eq!(r.tick(2, 1300, 0.02).caption_source, "Three");
     assert!(!r.tick(2, 1800, 0.02).caption_visible);
     let mut short = Rig::new();
-    short.cfg.police.show_ambient_captions = true;
+    short.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     short.db.police.tracks[0].duration_sec = 0.045;
     short.db.police.tracks[0].cues[0].end_sec = 0.045;
     put(&mut short.sounds, 0x118, 45u32.to_le_bytes());
@@ -264,7 +461,7 @@ fn an_audible_second_source_wins_over_a_queued_or_finished_first() {
 #[test]
 fn valid_secondary_handle_reuse_is_a_new_call_even_when_the_primary_is_unchanged() {
     let mut r = Rig::new();
-    r.cfg.police.show_ambient_captions = true;
+    r.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     put(&mut r.players, 0x1c8, 0u64.to_le_bytes());
     put(&mut r.players, 8, GENERATION.to_le_bytes());
     assert!(r.tick(2, 820, 0.08).caption_visible);
@@ -285,7 +482,7 @@ fn invalid_wanted_read_is_not_a_clear_or_a_new_pursuit() {
         assert!(snap.caption_visible);
     }
     let cleared = r.tick(0, 240, 0.08);
-    assert!(cleared.caption_visible && !cleared.has_dispatch_facts());
+    assert!(!cleared.caption_visible && !cleared.has_dispatch_facts());
 }
 
 #[test]
@@ -305,7 +502,7 @@ fn a_recycled_active_slot_drops_the_old_caption_before_the_new_call_starts() {
 #[test]
 fn cue_end_bounds_a_clock_without_sound_or_track_duration() {
     let mut r = Rig::new();
-    r.cfg.police.show_ambient_captions = true;
+    r.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     put(&mut r.sounds, 0x118, u32::MAX.to_le_bytes());
     r.db.police.tracks[0].duration_sec = 0.0;
     assert_eq!(r.tick(0, 140, 0.08).caption_source, "First");
@@ -479,7 +676,7 @@ fn a_conflicting_or_missing_request_cannot_steal_a_live_sound_or_replay_a_report
             let mut r = Rig::new();
             assert_eq!(r.tick(2, 100, 0.08).location_text.as_deref(), Some("Pier"));
             if cleared {
-                assert!(r.tick(0, 130, 0.08).caption_visible);
+                assert!(!r.tick(0, 130, 0.08).caption_visible);
             } else {
                 r.engine
                     .police_fsm

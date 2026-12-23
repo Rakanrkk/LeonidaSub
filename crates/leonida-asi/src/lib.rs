@@ -443,10 +443,10 @@ unsafe extern "C" fn script_main() {
 
 #[test]
 fn startup_identifies_the_build_with_full_and_partial_coverage() {
-    for resolved in [6, 19] {
-        let line = startup_line(0x304, 0x6af783d4, "test", (resolved, 19));
+    for resolved in [9, 21] {
+        let line = startup_line(0x304, 0x6af783d4, "test", (resolved, 21));
         assert!(line.ends_with(&format!(
-            "anchors={resolved}/19 LeonidaSub={}",
+            "anchors={resolved}/21 LeonidaSub={}",
             env!("CARGO_PKG_VERSION")
         )));
     }

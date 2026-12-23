@@ -290,10 +290,12 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
     active[0x2ac] = 2;
     let p = active.as_ptr() as usize;
     let db = index();
-    for (mode, ambient) in [
-        (ChannelDisplayMode::Off, true),
-        (ChannelDisplayMode::TargetOnly, false),
-        (ChannelDisplayMode::TargetOnly, true),
+    use leonida_core::PoliceCaptionTrigger::*;
+    for (mode, trigger) in [
+        (ChannelDisplayMode::Off, Always),
+        (ChannelDisplayMode::TargetOnly, WantedOnly),
+        (ChannelDisplayMode::TargetOnly, Always),
+        (ChannelDisplayMode::TargetOnly, Auto),
     ] {
         let mut engine = LiveProbeEngine::new(
             ResolvedAnchors {
@@ -304,7 +306,7 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
         );
         let mut cfg = LeonidaConfig::default();
         cfg.police.display = mode;
-        cfg.police.show_ambient_captions = ambient;
+        cfg.police.caption_trigger = trigger;
         cfg.npc.display = ChannelDisplayMode::TargetOnly;
         assert!(engine.read_speech(p).is_some());
         engine.poll_police_scanner(

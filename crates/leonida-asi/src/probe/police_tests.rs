@@ -179,7 +179,7 @@ fn preloading_finished_and_unreadable_entries_are_not_subtitles() {
 #[test]
 fn clearing_stars_suppresses_the_old_clip_but_not_a_new_scanner_call() {
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     let db = database();
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
     assert!(!s.tick(0, Some(&db), 0.08).visible);
@@ -213,9 +213,19 @@ fn a_new_pursuit_does_not_restore_a_suppressed_clip() {
 }
 
 #[test]
+fn muted_local_fallback_advances_while_the_trigger_is_off() {
+    let mut s = Scanner::new();
+    let db = database();
+    assert!(!s.tick(0, Some(&db), 0.08).visible);
+    assert!(!s.tick(0, Some(&db), 3.0).visible);
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
+    assert!(!s.tick(0, Some(&db), 0.08).visible);
+}
+
+#[test]
 fn gaining_stars_promotes_the_report_without_restarting_its_caption() {
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     let db = database();
     assert!(s.tick(0, Some(&db), 0.08).caption_visible);
     let live = s.tick(1, Some(&db), 1.6);
@@ -236,7 +246,7 @@ fn a_wave_flag_change_is_not_a_new_line() {
 #[test]
 fn late_loaded_database_does_not_resurrect_pre_clear_audio() {
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     let db = database();
     assert!(!s.tick(2, None, 0.08).visible);
     assert!(!s.tick(0, None, 0.08).visible);
@@ -248,7 +258,7 @@ fn late_loaded_database_does_not_resurrect_pre_clear_audio() {
 #[test]
 fn a_new_dispatch_in_the_clear_frame_waits_for_the_next_poll() {
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     let db = database();
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
     put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
@@ -345,13 +355,26 @@ fn only_a_live_scanner_owned_speech_slot_is_used_as_fallback() {
     let live = s.tick(3, Some(&db), 0.08);
     assert_eq!(live.visual_state, PoliceVisualState::VisualLost);
     assert!(live.caption_visible);
+    let reports = [0usize];
+    put(
+        &mut s.scanner,
+        0x5390,
+        (reports.as_ptr() as usize).to_le_bytes(),
+    );
+    put(&mut s.scanner, 0x5398, 1u16.to_le_bytes());
+    put(&mut s.scanner, 0x539a, 1u16.to_le_bytes());
+    put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
+    assert!(!s.tick(0, Some(&db), 0.08).visible);
+    assert!(!s.tick(0, Some(&db), 0.08).visible);
+    assert!(!s.tick(2, Some(&db), 0.08).visible);
+    std::hint::black_box(reports);
     std::hint::black_box(flags);
 }
 
 #[test]
 fn only_a_registered_shared_voice_can_supply_a_zero_star_reply() {
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     let mut db = database();
     db.police.tracks[0].ui_annotation = None;
     assert!(!db.police.tracks[0].is_dispatch());
@@ -496,7 +519,7 @@ fn real_scanner_wave_lookup_and_hud() {
         "audio_2912f000_0a571a11"
     );
     let mut s = Scanner::new();
-    s.cfg.police.show_ambient_captions = true;
+    s.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     put(&mut s.player, 0xa38, 0x8646_9336u32.to_le_bytes());
     assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
     assert!(s.tick(0, Some(&db), 0.55).caption_visible);

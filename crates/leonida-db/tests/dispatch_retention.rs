@@ -92,7 +92,7 @@ fn quiet_pursuit_keeps_facts_after_the_last_unit_stops_pulsing() {
 #[test]
 fn ambient_captions_are_opt_in_and_disabling_them_clears_the_current_line() {
     let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
-        show_ambient_captions: true,
+        caption_trigger: leonida_core::PoliceCaptionTrigger::Always,
         ..Default::default()
     });
     fsm.apply_annotation(r#"{"location":"Elsewhere"}"#, Some("B"), None, 2.0);
@@ -101,6 +101,25 @@ fn ambient_captions_are_opt_in_and_disabling_them_clears_the_current_line() {
     assert!(!fsm.snapshot().visible);
     fsm.set_wanted_level(1);
     assert!(fsm.snapshot().caption_source.is_empty());
+}
+
+#[test]
+fn changing_banner_duration_respects_elapsed_time_and_never_revives_an_expired_banner() {
+    let mut fsm = PoliceDispatchFsm::default();
+    fsm.set_wanted_level(2);
+    report(
+        &mut fsm,
+        json!([{"target":"majorEvent","values":{"kind":"officer_down"}}]),
+    );
+    fsm.tick(2.0);
+    assert!(fsm.snapshot().major_event.visible);
+    for (duration, visible) in [(12.0, true), (1.5, false), (8.0, false)] {
+        fsm.set_config(PoliceLayoutConfig {
+            major_event_duration_sec: duration,
+            ..Default::default()
+        });
+        assert_eq!(fsm.snapshot().major_event.visible, visible);
+    }
 }
 
 #[test]

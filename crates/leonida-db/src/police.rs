@@ -1,7 +1,8 @@
+use crate::NpcIndex;
 use anyhow::Result;
 use leonida_core::SubtitleCue;
 use rusqlite::{Connection, OpenFlags};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Mutex;
@@ -17,6 +18,30 @@ pub struct PoliceTrack {
 }
 
 impl PoliceTrack {
+    fn is_officer(&self) -> bool {
+        let Some(meta) = self
+            .ui_annotation
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        else {
+            return false;
+        };
+        // Installer packs retain category and event_system but omit speaker_role.
+        meta["category"] == "police_radio"
+            && (meta["event_system"].is_null() || meta["event_system"] == "SpeechContext")
+            && meta["ui_annotation"]
+                .get("speaker_role")
+                .is_none_or(|role| role == "officer")
+            && self
+                .cues
+                .iter()
+                .all(|c| c.speaker.as_deref().is_none_or(|s| s.trim().is_empty()))
+            && self.cues.iter().any(|c| {
+                c.end_sec > c.start_sec
+                    && (!c.source.trim().is_empty() || !c.translated.trim().is_empty())
+            })
+    }
+
     pub fn is_dispatch(&self) -> bool {
         if self.cues.iter().any(|cue| {
             matches!(
@@ -56,6 +81,7 @@ impl Variant {
 }
 
 const DURATION_MATCH_TOLERANCE_MS: u32 = 150;
+const SAMPLE_ROUNDING_MS: u32 = 1;
 const SOURCE_CACHE_CAP: usize = 256;
 
 #[derive(Default)]
@@ -72,6 +98,7 @@ pub struct PoliceIndex {
     /// Reconstructs `audio_<bank:x>_<wave:08x>` in O(1) without holding 3 GB of SQLite rows in RAM.
     wave_to_bank: FxHashMap<u32, u64>,
     alternate_sources: FxHashMap<u32, Vec<Variant>>,
+    legacy_collisions: FxHashSet<u32>,
     sub_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
     source_cache: Mutex<FxHashMap<String, Option<PoliceTrack>>>,
@@ -254,14 +281,18 @@ impl PoliceIndex {
                                 .and_then(|x| x.as_str())
                                 .and_then(crate::parse_hex_u32)
                             {
-                                index.by_stream_id.entry(sid).or_insert(idx);
+                                if *index.by_stream_id.entry(sid).or_insert(idx) != idx {
+                                    index.legacy_collisions.insert(sid);
+                                }
                             }
                             if let Some(wh) = v
                                 .get("wave_hash")
                                 .and_then(|x| x.as_str())
                                 .and_then(crate::parse_hex_u32)
                             {
-                                index.by_wave_hash.entry(wh).or_insert(idx);
+                                if *index.by_wave_hash.entry(wh).or_insert(idx) != idx {
+                                    index.legacy_collisions.insert(wh);
+                                }
                             }
                         }
                     }
@@ -350,6 +381,110 @@ impl PoliceIndex {
         self.load_source(unique.id.to_string())
     }
 
+    /// Nearby speech only. An ambiguous NPC match must not turn into a police caption.
+    pub fn resolve_officer(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        let expected = duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX)?;
+        if npc.by_stream_id.contains_key(&(wave & 0x1fff_ffff))
+            || npc.by_name_joaat.contains_key(&wave)
+        {
+            return None;
+        }
+        let bank = npc.speech_bank(container, voices).ok()?;
+        let track = self.resolve_recording(wave, Some(expected), bank)?;
+        if npc.by_audio_id.contains_key(&track.id) || !track.is_officer() {
+            return None;
+        }
+        if bank.is_none() && track_ms(&track).abs_diff(expected) > SAMPLE_ROUNDING_MS {
+            return None;
+        }
+        Some(track)
+    }
+
+    pub fn resolve_one_shot(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        let bank = npc.speech_bank(container, voices).ok()?;
+        self.resolve_recording(
+            wave,
+            duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX),
+            bank,
+        )
+    }
+
+    fn resolve_recording(
+        &self,
+        wave: u32,
+        duration_ms: Option<u32>,
+        bank: Option<u64>,
+    ) -> Option<PoliceTrack> {
+        let stream = wave & 0x1fff_ffff;
+        if stream == 0 || wave == u32::MAX {
+            return None;
+        }
+        if let Some(variants) = self.alternate_sources.get(&stream).filter(|v| v.len() > 1) {
+            let expected = duration_ms?;
+            let mut selected = None;
+            for candidate in variants {
+                if bank.is_some_and(|b| source_bank(&candidate.id) != Some(b)) {
+                    continue;
+                }
+                // An unmeasured sibling or a second plausible length makes the choice unsafe.
+                if candidate.duration_ms == 0 {
+                    return None;
+                }
+                if candidate.duration_ms.abs_diff(expected) <= DURATION_MATCH_TOLERANCE_MS
+                    && selected.replace(candidate).is_some()
+                {
+                    return None;
+                }
+            }
+            let winner = selected?;
+            if bank.is_none() && winner.duration_ms.abs_diff(expected) > SAMPLE_ROUNDING_MS {
+                return None;
+            }
+            return self.load_source(winner.id.to_string());
+        }
+        let track = if self.tracks.is_empty() {
+            self.resolve_dispatch(stream, None)?
+        } else {
+            let mut selected = None;
+            for key in [wave, stream] {
+                if self.legacy_collisions.contains(&key) {
+                    return None;
+                }
+                for id in [self.by_wave_hash.get(&key), self.by_stream_id.get(&key)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if selected.replace(id).is_some_and(|prev| prev != id) {
+                        return None;
+                    }
+                }
+            }
+            self.tracks.get(*selected?)?.clone()
+        };
+        let actual = track_ms(&track);
+        if bank.is_some_and(|b| source_bank(&track.id) != Some(b))
+            || duration_ms
+                .is_some_and(|ms| actual == 0 || actual.abs_diff(ms) > DURATION_MATCH_TOLERANCE_MS)
+        {
+            return None;
+        }
+        Some(track)
+    }
+
     fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
         if let Ok(cache) = self.source_cache.lock() {
             if let Some(cached) = cache.get(&audio_id) {
@@ -424,6 +559,15 @@ impl PoliceIndex {
         }
         result
     }
+}
+
+fn source_bank(id: &str) -> Option<u64> {
+    let base = id.split_once("_s").map_or(id, |(base, _)| base);
+    parse_audio_bank_wave(base).map(|(bank, _)| bank)
+}
+
+fn track_ms(track: &PoliceTrack) -> u32 {
+    (track.duration_sec * 1000.0).round() as u32
 }
 
 fn select_variant_by_duration(variants: &[Variant], expected: u32) -> Option<&Variant> {

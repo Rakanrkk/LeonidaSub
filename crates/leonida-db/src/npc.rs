@@ -28,6 +28,15 @@ fn index_unique<K: Eq + Hash>(index: &mut FxHashMap<K, usize>, key: K, id: usize
     }
 }
 
+fn index_bank(index: &mut FxHashMap<u32, Option<u64>>, hash: u32, bank: Option<u64>) {
+    if valid_hash(hash) && bank.is_some() {
+        let slot = index.entry(hash).or_insert(bank);
+        if *slot != bank {
+            *slot = None;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NpcTrack {
     pub n: i64,
@@ -57,6 +66,8 @@ pub struct NpcIndex {
     pub by_name_joaat: FxHashMap<u32, usize>,
     pub by_unique_name_joaat: FxHashMap<u32, Option<usize>>,
     pub by_audio_id: FxHashMap<String, usize>,
+    pub bank_by_container: FxHashMap<u32, Option<u64>>,
+    pub bank_by_voice: FxHashMap<u32, Option<u64>>,
 }
 
 impl NpcIndex {
@@ -123,10 +134,11 @@ impl NpcIndex {
 
             if let Some(ref s) = info_str {
                 if let Ok(v) = serde_json::from_str::<Value>(s) {
+                    let bank = v["bank"].as_str().and_then(crate::parse_bank_key);
                     let parsed_sid = v["stream_id"].as_str().and_then(crate::parse_hex_u32);
                     if let Some(sid) = parsed_sid {
                         index.by_stream_id.entry(sid & STREAM_MASK).or_insert(idx);
-                        if let Some(bk) = v["bank"].as_str().and_then(crate::parse_bank_key) {
+                        if let Some(bk) = bank {
                             index.by_bank_stream.entry((bk, sid)).or_insert(idx);
                         }
                     }
@@ -136,6 +148,7 @@ impl NpcIndex {
                         .and_then(crate::parse_hex_u32)
                     {
                         index.by_container_hash.entry(ch).or_insert(idx);
+                        index_bank(&mut index.bank_by_container, ch, bank);
                         if let Some(sid) = parsed_sid {
                             index_unique(
                                 &mut index.by_container_stream,
@@ -179,6 +192,7 @@ impl NpcIndex {
                         for vh in vhs {
                             if let Some(vh_u32) = vh.as_str().and_then(crate::parse_hex_u32) {
                                 index.by_voice_hash.entry(vh_u32).or_insert(idx);
+                                index_bank(&mut index.bank_by_voice, vh_u32, bank);
                                 if let Some(sid) = parsed_sid {
                                     index_unique(
                                         &mut index.by_voice_stream,
@@ -229,6 +243,28 @@ impl NpcIndex {
         index.by_voice_context.retain(|_, i| *i != COLLISION);
         index.by_voice_ctx_var.retain(|_, i| *i != COLLISION);
         Ok(index)
+    }
+
+    /// An unknown speaker has no bank hint. Ambiguous or conflicting hints veto a fallback.
+    pub(crate) fn speech_bank(&self, container: u32, voices: [u32; 2]) -> Result<Option<u64>, ()> {
+        let mut bank = None;
+        for hint in [
+            self.bank_by_container.get(&container),
+            self.bank_by_voice.get(&voices[0]),
+            self.bank_by_voice.get(&voices[1]),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let candidate = hint.ok_or(())?;
+            if bank
+                .replace(candidate)
+                .is_some_and(|prev| prev != candidate)
+            {
+                return Err(());
+            }
+        }
+        Ok(bank)
     }
 
     #[inline]

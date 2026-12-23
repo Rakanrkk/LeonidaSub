@@ -443,6 +443,143 @@ fn dispatch_streams_require_unique_matches_and_ignore_non_dispatch_speech() {
 }
 
 #[test]
+fn officer_fallback_requires_consistent_identity_duration_and_metadata() {
+    let dir = temp_db_root("officer");
+    Connection::open(dir.join("tracks.sqlite"))
+        .unwrap()
+        .execute_batch(r#"
+            CREATE TABLE tracks(n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+            INSERT INTO tracks VALUES
+              (1,'npc1','',1,'{"bank":"306966000","stream_id":"00000011","container_hash":"aa","voice_hashes":["bb","dd"]}'),
+              (2,'npc2','',1,'{"bank":"222","stream_id":"00000012","container_hash":"cc","voice_hashes":["ee","dd"]}');
+        "#).unwrap();
+    Connection::open(dir.join("unified.subtitles.zh-Hans.sqlite"))
+        .unwrap()
+        .execute_batch("
+            CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+            CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+            INSERT INTO subtitle_cue VALUES
+              ('audio_306966000_00000010',0,1.154,'first','',''),
+              ('audio_222_00000010',0,1.159,'second','',''),
+              ('audio_333_00000010',0,2,'third','',''),
+              ('audio_333_00000011',0,1,'shared with npc','',''),
+              ('audio_306966000_00000013',0,1,'only','',''),
+              ('audio_306966000_00000014_s001',0,1,'close','',''),
+              ('audio_306966000_00000014_s002',0,1.01,'also close','',''),
+              ('audio_306966000_00000015',0,1,'central','','Central/heli dispatch'),
+              ('audio_306966000_00000016',0,1,'other','',''),
+              ('audio_306966000_00000017',0,1,'missing metadata','','');
+            INSERT INTO subtitle_sources SELECT audio_id FROM subtitle_cue;
+        ").unwrap();
+    Connection::open(dir.join("police-metadata.sqlite"))
+        .unwrap()
+        .execute_batch(r#"
+            CREATE TABLE audio_metadata(asset_id TEXT PRIMARY KEY, metadata_json TEXT);
+            INSERT INTO audio_metadata VALUES
+              ('audio_306966000_00000010','{"category":"police_radio","ui_annotation":{"speaker_role":"officer"}}'),
+              ('audio_222_00000010','{"category":"police_radio","event_system":"SpeechContext"}'),
+              ('audio_333_00000010','{"category":"police_radio"}'),
+              ('audio_333_00000011','{"category":"police_radio"}'),
+              ('audio_306966000_00000013','{"category":"police_radio"}'),
+              ('audio_306966000_00000014_s001','{"category":"police_radio"}'),
+              ('audio_306966000_00000014_s002','{"category":"police_radio"}'),
+              ('audio_306966000_00000015','{"category":"police_radio"}'),
+              ('audio_306966000_00000016','{"category":"dispatch_central"}');
+        "#).unwrap();
+    let npc = leonida_db::NpcIndex::load(&dir, "zh-Hans").unwrap();
+    let police = leonida_db::PoliceIndex::load(&dir, "zh-Hans").unwrap();
+    let one_shot = |container, wave, ms| {
+        police
+            .resolve_one_shot(&npc, container, [0, 0], wave, ms)
+            .map(|t| t.cues[0].source.clone())
+    };
+    assert_eq!(one_shot(0, 0x11, None).as_deref(), Some("shared with npc"));
+    assert_eq!(one_shot(0, 0x17, None).as_deref(), Some("missing metadata"));
+    assert_eq!(one_shot(0, 0x10, None), None);
+    assert_eq!(one_shot(0, 0x10, Some(1154)), None);
+    assert_eq!(one_shot(0xaa, 0x10, Some(1154)).as_deref(), Some("first"));
+    assert_eq!(one_shot(0xcc, 0x13, None), None);
+    assert_eq!(one_shot(0, 0x13, Some(2000)), None);
+    let lookup = |container, voices, wave, ms| {
+        police
+            .resolve_officer(&npc, container, voices, wave, ms)
+            .map(|t| t.cues[0].source.clone())
+    };
+    assert_eq!(
+        lookup(0xaa, [0xbb, 0], 0xe0000010, Some(1159)).as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        lookup(0, [0, 0xee], 0x10, Some(1154)).as_deref(),
+        Some("second")
+    );
+    assert_eq!(
+        lookup(0, [0, 0], 0x10, Some(1999)).as_deref(),
+        Some("third")
+    );
+    assert_eq!(
+        lookup(0xaa, [0, 0], 0x13, Some(1150)).as_deref(),
+        Some("only")
+    );
+    for (container, voices, wave, ms) in [
+        (0, [0, 0], 0x10, Some(1154)),
+        (0, [0, 0], 0x10, Some(1998)),
+        (0xaa, [0xee, 0], 0x10, Some(1154)),
+        (0, [0xbb, 0xee], 0x10, Some(1154)),
+        (0, [0xdd, 0], 0x10, Some(2000)),
+        (0, [0, 0], 0x11, Some(1000)),
+        (0xcc, [0, 0], 0x13, Some(1000)),
+        (0xaa, [0, 0], 0x13, Some(1151)),
+        (0xaa, [0, 0], 0x13, None),
+        (0xaa, [0, 0], 0x13, Some(0)),
+        (0xaa, [0, 0], 0x13, Some(u32::MAX)),
+        (0xaa, [0, 0], 0x14, Some(1000)),
+        (0xaa, [0, 0], 0x15, Some(1000)),
+        (0xaa, [0, 0], 0x16, Some(1000)),
+        (0xaa, [0, 0], 0x17, Some(1000)),
+    ] {
+        assert_eq!(
+            lookup(container, voices, wave, ms),
+            None,
+            "{container:x} {voices:x?} {wave:x} {ms:?}"
+        );
+    }
+    drop(police);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_shot_does_not_reuse_the_first_legacy_stream_on_collision() {
+    let dir = temp_db_root("legacy_collision");
+    Connection::open(dir.join("unified.tracks.sqlite"))
+        .unwrap()
+        .execute_batch(
+            r#"
+            CREATE TABLE tracks(n INTEGER, id TEXT, title TEXT, duration REAL, info TEXT);
+            INSERT INTO tracks VALUES
+              (1,'first','',1,'{"stream_id":"10"}'),
+              (2,'second','',1,'{"stream_id":"10"}'),
+              (3,'third','',1,'{"stream_id":"11","wave_hash":"e0000011"}');
+        "#,
+        )
+        .unwrap();
+    let police = leonida_db::PoliceIndex::load(&dir, "zh-Hans").unwrap();
+    let npc = leonida_db::NpcIndex::default();
+    assert!(police
+        .resolve_one_shot(&npc, 0, [0, 0], 0xe0000010, Some(1000))
+        .is_none());
+    assert_eq!(
+        police
+            .resolve_one_shot(&npc, 0, [0, 0], 0xe0000011, None)
+            .unwrap()
+            .id,
+        "third"
+    );
+    drop(police);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn real_dispatch_facts_follow_verified_rules_across_recordings() {
     let Some(dir) = std::env::var_os("LEONIDASUB_TEST_DB_DIR") else {
         return;
@@ -567,6 +704,36 @@ fn real_gamesub_db_benchmark_and_coverage() {
 
     if db.stats.police_loaded {
         assert!(db.stats.police_tracks > 1_000_000);
+        let distinct = db
+            .police
+            .resolve_officer(&db.npc, 0, [0, 0], 0xe00178be, Some(1950))
+            .unwrap();
+        assert_eq!(distinct.id, "audio_30a924000_000178be");
+        assert!(db
+            .police
+            .resolve_officer(&db.npc, 0, [0, 0], 0x008ad557, Some(4633))
+            .is_none());
+        for (wave, ms, id) in [
+            (0xe00178be, 1154, "audio_306966000_000178be"),
+            (0x00006d02, 2067, "audio_306966000_00006d02"),
+        ] {
+            let container = 0xd373d29a;
+            let voice = 0x1464f868;
+            assert!(db
+                .npc
+                .resolve_speech_exact(container, voice, 0, wave, 0, 0)
+                .is_none());
+            let track = db
+                .police
+                .resolve_officer(&db.npc, container, [voice, 0], wave, Some(ms))
+                .unwrap();
+            assert_eq!(track.id, id);
+            assert!(!track.cues.is_empty());
+            assert!(db
+                .police
+                .resolve_officer(&db.npc, 0, [0, 0], wave, Some(ms))
+                .is_none());
+        }
         for (wave, ms, id) in [
             (0xa978ff02, 2940, "audio_68c21000_0978ff02"),
             (0x193af0ca, 5200, "audio_110ea000_193af0ca"),

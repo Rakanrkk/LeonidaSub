@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-ANCHORS = 23
+ANCHORS = 24
 
 
 class Dispatch(NamedTuple):
@@ -921,6 +921,7 @@ def host(with_view: bool, quiet_seconds: int):
                 and overlay_visible(ui, replacement, 1920, 1080)
             ),
         )
+        hook.set_in_vehicle(1)
         receivers(fe="car")
         hook.set_wanted(0)
         yield checkpoint(
@@ -930,6 +931,7 @@ def host(with_view: bool, quiet_seconds: int):
         )
         play(2169258, VEHICLE, VEHICLE.duration_ms)
         yield checkpoint("finished call leaves no pursuit intel", hidden)
+        hook.set_in_vehicle(0)
         receivers(fe="unbound")
         play(2169268, VEHICLE, 400)
         yield checkpoint(
@@ -944,6 +946,7 @@ def host(with_view: bool, quiet_seconds: int):
             hidden,
             signal="audible=none fe=1 pos=0",
         )
+        hook.set_in_vehicle(1)
         receivers(fe="stopped")
         play(2169268, VEHICLE, 650)
         yield checkpoint(
@@ -951,6 +954,7 @@ def host(with_view: bool, quiet_seconds: int):
             hidden,
             signal="audible=none fe=1 pos=0",
         )
+        hook.set_in_vehicle(0)
         if with_view:
             receivers(fe="stopped", pos="ped")
         else:
@@ -967,6 +971,13 @@ def host(with_view: bool, quiet_seconds: int):
         yield presented(hidden)
         yield checkpoint("out of range during speech", hidden, signal="audible=none")
         receivers(fe="car")
+        play(2169268, VEHICLE, 1050)
+        yield checkpoint(
+            "active vehicle frontend stays hidden on foot",
+            hidden,
+            signal="audible=none fe=1 pos=0",
+        )
+        hook.set_in_vehicle(1)
         play(2169268, VEHICLE, 1100)
         yield presented(caption)
         yield checkpoint("same call continues in the car", caption, signal="audible=fe")
@@ -975,6 +986,7 @@ def host(with_view: bool, quiet_seconds: int):
         receivers(available=False)
         play(2169268, VEHICLE, 1200)
         yield checkpoint("unavailable mixer", hidden, signal="audible=unavailable")
+        hook.set_in_vehicle(0)
 
         def trigger(mode):
             hook.hotkey(220)
@@ -986,11 +998,13 @@ def host(with_view: bool, quiet_seconds: int):
 
         stop()
         yield trigger("wanted_only")
+        hook.set_in_vehicle(1)
         receivers(fe="car")
         play(2169269, PHASE)
         yield checkpoint("wanted only ignores an active radio at zero stars", hidden)
         stop()
         yield trigger("always")
+        hook.set_in_vehicle(0)
         receivers()
         play(2169270, VEHICLE)
         yield checkpoint(

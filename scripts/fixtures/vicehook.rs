@@ -34,9 +34,11 @@ extern "system" {
 }
 
 static mut WANTED: u64 = 2;
+static mut IN_VEHICLE: bool = false;
 static mut RES: [u64; 2] = [0, 0];
 const PLAYER: u64 = 0x6471F11FF69D8A77;
 const STARS: u64 = 0xF6740262543ACD06;
+const IS_PED_IN_ANY_VEHICLE: u64 = 0xE2DA35F466854298;
 unsafe extern "system" fn script_entry(module: usize) {
     let main = plugin(module, |p| p.script.unwrap());
     main();
@@ -82,6 +84,11 @@ pub unsafe extern "C" fn set_wanted(n: u64) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn set_in_vehicle(inside: i32) {
+    IN_VEHICLE = inside != 0;
+}
+
+#[no_mangle]
 pub extern "C" fn hotkey(key: u32) {
     key_event(key, 0, 0);
     key_event(key, 1, 1);
@@ -123,6 +130,7 @@ pub unsafe extern "C" fn nativeInit(hash: u64) {
     RES = match hash {
         PLAYER => [1, 1],
         STARS => [WANTED, 0],
+        IS_PED_IN_ANY_VEHICLE => [IN_VEHICLE as u64, 0],
         _ => [0, 0],
     };
 }
@@ -134,7 +142,7 @@ pub extern "C" fn nativeCall() -> *mut u64 {
 }
 #[no_mangle]
 pub extern "C" fn nativeExists(hash: u64) -> i32 {
-    matches!(hash, PLAYER | STARS) as i32
+    matches!(hash, PLAYER | STARS | IS_PED_IN_ANY_VEHICLE) as i32
 }
 #[no_mangle]
 pub extern "C" fn keyboardHandlerRegister(h: Handler) {

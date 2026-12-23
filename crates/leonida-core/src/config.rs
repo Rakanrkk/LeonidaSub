@@ -68,7 +68,7 @@ pub struct GeneralConfig {
     /// Optional explicit directory containing `music/`, `radio/`, `npc/`, `police/`.
     /// When None, auto-discovers relative to ASI directory and sibling `tools/GameSubOverlay/db/GameSub`.
     pub db_dir: Option<PathBuf>,
-    /// Add detailed police diagnostics to the normal startup and event log.
+    /// Log additional details about dispatch, nearby speech, radio and performance.
     pub probe_mode: bool,
     /// Hide overlay when game window is not focused/visible.
     pub hide_when_unfocused: bool,

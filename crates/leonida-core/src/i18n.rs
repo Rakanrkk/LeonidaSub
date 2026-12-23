@@ -105,7 +105,7 @@ messages! {
     Sight: "Require line of sight", "检查路人可见性";
     FadeDistance: "Start fading at", "路人淡出起点";
     RequireAlt: "Require Alt", "快捷键需按 Alt";
-    Probe: "Police diagnostics", "警务诊断日志";
+    Probe: "Diagnostic logging", "诊断日志";
     Panel: "Open settings", "开关面板";
     Bilingual: "Toggle bilingual", "切换双语";
     Cycle: "Next subtitle language", "切换字幕语言";

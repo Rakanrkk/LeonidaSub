@@ -32,7 +32,9 @@
 
 ## 高级
 
-在[高级页](assets/settings-zh-Hans-advanced.png)即时切换渲染后端，可选 DirectComposition（`dcomp`）、单交换链（`single_swapchain`）和分层窗口（`layered`）。也可设置切出游戏时隐藏字幕、路人可见性检查、最远距离、淡出起点、同屏说话人数和警务诊断日志。缩短最远距离时，淡出起点也会限制在这个范围内。
+在[高级页](assets/settings-zh-Hans-advanced.png)即时切换渲染后端，可选 DirectComposition（`dcomp`）、单交换链（`single_swapchain`）和分层窗口（`layered`）。也可设置切出游戏时隐藏字幕、路人可见性检查、最远距离、淡出起点和同屏说话人数。缩短最远距离时，淡出起点也会限制在这个范围内。
+
+开启**诊断日志**后，`LeonidaSub.probe.log` 会记录更多警务通报、附近语音、车载电台和性能数据。
 
 开启**快捷键需按 Alt** 后，开关面板也要按住 Alt。面板内的换页、选行和调整键保持不变。若出现按键冲突，先到快捷键页重新绑定。
 

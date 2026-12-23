@@ -32,7 +32,9 @@ Choose the board position, banner duration and intel lifetime. **Keep until purs
 
 ## Advanced
 
-On [Advanced](assets/settings-en-advanced.png), switch immediately between DirectComposition (`dcomp`), Single swap chain (`single_swapchain`) and Layered window (`layered`). You can also hide subtitles when the game loses focus, adjust pedestrian visibility checks, distance, fade start and speaker count, and enable police diagnostics. Reducing the maximum distance brings the fade start within that range.
+On [Advanced](assets/settings-en-advanced.png), switch immediately between DirectComposition (`dcomp`), Single swap chain (`single_swapchain`) and Layered window (`layered`). You can also hide subtitles when the game loses focus and adjust pedestrian visibility checks, distance, fade start and speaker count. Reducing the maximum distance brings the fade start within that range.
+
+**Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`.
 
 With **Require Alt** enabled, hold Alt to use shortcuts, including the settings key. Navigation and adjustment keys inside the panel stay the same. If shortcuts conflict, rebind them on the Shortcuts page first.
 

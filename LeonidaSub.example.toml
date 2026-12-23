@@ -14,7 +14,7 @@ language = "zh-Hans"
 # LeonidaSub/db, db, ../LeonidaSub/db, ../../tools/GameSubOverlay/db/GameSub
 # db_dir = "C:/Games/GTA6PC/mods/LeonidaSub/db"
 
-# Include additional police diagnostics in LeonidaSub.probe.log.
+# Log dispatch, nearby speech, radio and performance details in LeonidaSub.probe.log.
 probe_mode = false
 hide_when_unfocused = true
 

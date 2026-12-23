@@ -380,6 +380,7 @@ RUNTIME_AOBS = {
     "PAT_SCANNER_PED_POOL": 0x5B9BE24,
     "PAT_SCANNER_VEHICLE_POOL": 0x5BA1AF4,
     "PAT_PED_VEHICLE": 0x587BFF3,
+    "PAT_SCANNER_LISTENERS": 0x4EA6020,
 }
 
 DIAGNOSTIC_AOBS = [
@@ -475,6 +476,33 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
             (0x4DC379D, "vcvtdq2ps xmm1, xmm1"),
             (0x4DC37A1, "vshufpd xmm1, xmm1, xmm1, 3"),
             (0x4DC37A6, "vfmadd132ps xmm1, xmm0, xmmword ptr [0x6159c90]"),
+        ],
+        "Scanner listener positions and minimum squared distance": [
+            (0xB99FD5, "call 0x4ea5f40"),
+            (0x4EA6020, "cmp cl, 2"),
+            (0x4EA602F, "imul rax, rax, 0x10b0"),
+            (0x4EA6036, "lea rax, [rax + rcx + 0x30]"),
+            (0x4EA5F5A, "xor ecx, ecx"),
+            (0x4EA5F5C, "call 0x4ea6020"),
+            (0x4EA5F6E, "vmovss xmm0, dword ptr [rax + 0x1080]"),
+            (0x4EA5F76, "vucomiss xmm0, dword ptr [0x5fc6f14]"),
+            (0x4EA5F7E, "jbe 0x4ea5fac"),
+            (0x4EA5F95, "call 0x4daf1a0"),
+            (0x4EA5FAC, "mov cl, 1"),
+            (0x4EA5FAE, "call 0x4ea6020"),
+            (0x4EA5FB8, "vmovss xmm0, dword ptr [rax + 0x1080]"),
+            (0x4EA5FC0, "vucomiss xmm0, dword ptr [0x5fc6f14]"),
+            (0x4EA5FC8, "jbe 0x4ea5fee"),
+            (0x4EA5FDF, "call 0x4daf1a0"),
+            (0x4DAF1B4, "mov ebp, dword ptr [rcx + 0x280]"),
+            (0x4DAF1E1, "add rdi, 0x160"),
+            (0x4DAF1FB, "lea rax, [rax + rax*8]"),
+            (0x4DAF1FF, "shl rax, 4"),
+            (0x4DAF203, "vmovaps xmm1, xmmword ptr [rdi + rax + 0x40]"),
+            (0x4DAF215, "call 0x4daf250"),
+            (0x4DAF21A, "vminss xmm6, xmm6, xmm0"),
+            (0x4DAF25C, "vmulps xmm0, xmm0, xmm0"),
+            (0x4DAF260, "vblendps xmm0, xmm0, xmm1, 8"),
         ],
         "Scanner receiver selection and release": [
             (0xB99F49, "lea rdi, [rcx + 0x68]"),
@@ -650,6 +678,7 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
                           (0x65AA3D0 + 0x10, struct.pack("<Q", pe.image_base + 0xB99F40)),
                           (0x662DC70 + 0x10, struct.pack("<Q", pe.image_base + 0xC034E0)),
                           (0x6159C90, struct.pack("<4f", 32.0, 32.0, 0.0, 0.0)),
+                          (0x5FC6F14, struct.pack("<f", 1e-5)),
                           (0x615F380, struct.pack("<f", -300.0)),
                           (0x615AEC0, struct.pack("<f", 24.0))]:
         if pe.read_rva(rva, len(expected)) != expected:
@@ -713,6 +742,7 @@ def cmd_verify_all(pe: PEBinary) -> None:
         ("PedComponentStride", vehicle + 0x14, 0xABBEECC),
         ("PedComponentIndices", vehicle + 0x1B, 0xABBEED8),
         ("PedComponentPools", vehicle + 0x31, 0xABBEEE8),
+        ("ScannerListeners", RUNTIME_AOBS["PAT_SCANNER_LISTENERS"] + 8, 0xAB73C10),
     ]
     for label, address, expected in targets:
         resolved = target(address)

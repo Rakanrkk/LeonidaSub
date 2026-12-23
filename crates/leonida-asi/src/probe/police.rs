@@ -250,22 +250,18 @@ impl LiveProbeEngine {
         self.police_playback = Playback::default();
     }
 
-    fn wanted_level(&mut self, player: Ped, force: bool) -> (u8, usize) {
-        if let (Some(resolve), Some(wanted)) = (
-            self.anchors.fn_resolve_ped_handle,
-            self.anchors.fn_get_ped_wanted_level,
-        ) {
-            unsafe {
-                let resolve: extern "C" fn(*const Entity) -> *mut c_void =
-                    std::mem::transmute(resolve);
-                let wanted: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(wanted);
-                let ped = resolve(&player);
-                if !ped.is_null() {
-                    let level = wanted(ped);
-                    if (0..=6).contains(&level) {
-                        return (level as u8, ped as usize);
-                    }
-                }
+    fn scanner_player(&mut self, player: Ped, force: bool) -> (u8, usize) {
+        let ped = self.anchors.fn_resolve_ped_handle.map_or(0, |address| {
+            let resolve: extern "C" fn(*const Entity) -> *mut c_void =
+                unsafe { std::mem::transmute(address) };
+            resolve(&player) as usize
+        });
+        if let Some(address) = self.anchors.fn_get_ped_wanted_level.filter(|_| ped != 0) {
+            let wanted: unsafe extern "C" fn(*mut c_void) -> i32 =
+                unsafe { std::mem::transmute(address) };
+            let level = unsafe { wanted(ped as *mut c_void) };
+            if (0..=6).contains(&level) {
+                return (level as u8, ped);
             }
         }
         if force || self.last_wanted_poll.elapsed() >= Duration::from_millis(250) {
@@ -273,10 +269,10 @@ impl LiveProbeEngine {
             if let Some(level) =
                 natives::try_get_player_wanted_level(player).filter(|n| (0..=6).contains(n))
             {
-                return (level as u8, 0);
+                return (level as u8, ped);
             }
         }
-        (self.last_wanted_level as u8, 0)
+        (self.last_wanted_level as u8, ped)
     }
 
     fn dispatch_sound(
@@ -533,7 +529,7 @@ impl LiveProbeEngine {
         force_dump: bool,
     ) -> String {
         let previous = self.last_wanted_level;
-        let (wanted, player_ptr) = self.wanted_level(player, force_dump);
+        let (wanted, player_ptr) = self.scanner_player(player, force_dump);
         self.last_wanted_level = wanted as i32;
         self.police_fsm.set_config(cfg.police.clone());
         self.police_fsm.set_wanted_level(wanted);
@@ -543,9 +539,7 @@ impl LiveProbeEngine {
         let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
         let trigger = cfg.police.caption_trigger;
         let reception = if enabled {
-            scanner_receiver(&self.anchors, player_ptr, || {
-                natives::is_ped_in_any_vehicle(player, false)
-            })
+            scanner_receiver(&self.anchors, player_ptr)
         } else {
             Reception::default()
         };

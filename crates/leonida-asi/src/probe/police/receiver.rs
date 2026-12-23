@@ -210,7 +210,6 @@ fn listener_distance_sq(a: &ResolvedAnchors, owner: usize) -> Option<f32> {
 struct Listener {
     player: usize,
     vehicle: Option<usize>,
-    native: bool,
 }
 
 impl Reception {
@@ -310,9 +309,7 @@ impl Reception {
                 }
             }
             match (car, front) {
-                (true, true) if listener.vehicle == Some(owner) || listener.native => {
-                    self.car_fe += 1
-                }
+                (true, true) if listener.vehicle == Some(owner) => self.car_fe += 1,
                 (true, true) => self.other_car += 1,
                 (true, false) => self.car_pos += 1,
                 (false, true) => {
@@ -374,11 +371,7 @@ impl Reception {
     }
 }
 
-pub(super) fn scanner_receiver(
-    a: &ResolvedAnchors,
-    player: usize,
-    in_vehicle: impl FnOnce() -> bool,
-) -> Reception {
+pub(super) fn scanner_receiver(a: &ResolvedAnchors, player: usize) -> Reception {
     let Some((fe, pos)) = bindings(a) else {
         return Reception::default();
     };
@@ -398,16 +391,10 @@ pub(super) fn scanner_receiver(
         } else {
             vehicle(a, player)
         };
-        let native = fe != 0 && player == 0 && in_vehicle();
-        let listener = Listener {
-            player,
-            vehicle,
-            native,
-        };
+        let listener = Listener { player, vehicle };
         r.vehicle = match vehicle {
             Some(0) => "on_foot",
             Some(_) => "occupied",
-            None if native => "native",
             None if player == 0 => "no_player",
             None if fe == 0 => "unchecked",
             None => "unavailable",
@@ -434,6 +421,10 @@ pub(super) fn scanner_receiver(
             "no_listener"
         } else if r.far > 0 {
             "out_of_range"
+        } else if r.other_car > 0 && player == 0 {
+            "no_player"
+        } else if r.other_car > 0 && r.vehicle == "unavailable" {
+            "vehicle_unavailable"
         } else if r.other_car > 0 {
             "other_vehicle"
         } else if r.ped_fe > 0 {

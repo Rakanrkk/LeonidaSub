@@ -204,6 +204,40 @@ fn a_permanent_frontend_reference_on_foot_never_admits_background_dispatch() {
 }
 
 #[test]
+fn a_missing_player_blocks_only_frontend_and_wanted_reads_do_not_own_the_pointer() {
+    let mut r = Rig::new();
+    let mut m = Mixer::attach(&mut r);
+    m.receivers(1, 0);
+    let resolver = r.engine.anchors.fn_resolve_ped_handle.take();
+    assert!(!r.tick(0, 100, 0.08).visible);
+    assert_eq!(
+        r.engine
+            .police_playback
+            .last_status
+            .as_ref()
+            .unwrap()
+            .reception
+            .reason,
+        "no_player"
+    );
+    m.receivers(1, 1);
+    assert!(r.tick(0, 200, 0.08).caption_visible);
+    m.receivers(1, 0);
+    assert!(!r.tick(0, 300, 0.08).visible);
+    r.engine.anchors.fn_resolve_ped_handle = resolver;
+    r.engine.anchors.fn_get_ped_wanted_level = None;
+    assert!(r.tick(0, 400, 0.08).caption_visible);
+    put(&mut m.globals, 0x1b98, 1usize.to_le_bytes());
+    assert!(!r.tick(0, 500, 0.08).visible);
+    r.engine.anchors.fn_resolve_ped_handle = None;
+    r.engine.last_wanted_level = 2;
+    put(&mut r.players, 0x1c8, (GENERATION + 1).to_le_bytes());
+    put(&mut r.bucket, 0x6208, (GENERATION + 1).to_le_bytes());
+    let pursuit = r.tick(2, 600, 0.08);
+    assert!(pursuit.caption_visible && pursuit.has_dispatch_facts());
+}
+
+#[test]
 fn spatial_scanner_uses_the_closest_active_listener_and_the_emitters_own_range() {
     let mut r = Rig::new();
     let mut m = Mixer::attach(&mut r);
@@ -497,12 +531,7 @@ fn scanner_poll_cost() {
         mixer.receivers(fe, pos);
         measure_poll(&format!("receiver={}", expected.label()), || {
             assert_eq!(
-                scanner_receiver(
-                    black_box(&r.engine.anchors),
-                    r.ped.as_ptr() as usize,
-                    || false
-                )
-                .receiver,
+                scanner_receiver(black_box(&r.engine.anchors), r.ped.as_ptr() as usize).receiver,
                 expected
             );
         });

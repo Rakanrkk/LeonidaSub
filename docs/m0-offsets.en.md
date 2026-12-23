@@ -171,7 +171,26 @@ The plugin reads the field at `CPed + 0x9C` as `u32 audioId` and passes it to `G
 | `audPoliceScanner::CancelAllReports` | `0x23FC580` | Clears all queued police reports |
 | `audPoliceScanner::CancelReportAt` | `0x3658C0` | Cancels one report by index |
 
-The report array is at `audPoliceScanner + 0x5390`. The fields at `+0x5398` and `+0x539A` hold the `u16` count and capacity, respectively. The two groups of speech entities are at `+0x248` and `+0x55C0`. In each group, the pointer at `+0x10` leads to the list of active speech instances. For details on the current phrase, sound requests and subtitle lookup, see [Capturing and verifying police dispatch](police.en.md).
+The deleting destructor supplies an object size of `0x5428` at `0x23FC484`. The scanner owns a speech entity at `+0x160 + 0xE8 = +0x248`. Its active speech list is at entity offset `+0x10`. The next global object starts at `0xA9FBE08` and embeds a shared entity at `+0xB0 + 0xE8`, RVA `0xA9FBFA0`. Its distance from the scanner is `0x55C0`. Ordinary scripts can also send speech to this entity.
+
+| Scanner offset | Contents |
+| --- | --- |
+| `+0x5390` | Report pointer array, with the `u16` count and capacity at `+0x5398/+0x539A`. |
+| `+0x53A0/+0x53A4/+0x53A8` | Standalone speech list with `u32` capacity, `u32` count and a pointer to entries of size `0x18`. Each entry stores an active speech pointer directly at `+0`, the argument `r9d` at `+0x10` and `r9d == 1` at `+0x14`. |
+| `+0x5408` | Lock used by the game during registration and cleanup. The plugin leaves it alone. |
+
+`0x2437EC0` checks the supplied entity and either switches to `+0x248` or keeps the original entity. Eight direct calls lead here. Registration alone does not establish audibility.
+
+| Direct call sites | Entity and branch |
+| --- | --- |
+| `0x35E635`, `0x2D5C7FC` | Pass the shared entity with `r9d=1` and `0`, respectively. |
+| `0x2F54C44`, `0x2F55001` | Look up the entity dynamically. Ordinary speech branches call `0x3DA4B0` directly. |
+| `0x4C0D844`, `0x4C0DF33` | Script entry points check the parameters first. The former accepts a dynamic or shared entity, the latter passes `+0x248` directly. |
+| `0x59196E6`, `0x5919C5C` | Look up the entity dynamically. The low two flag bits must equal `01` for registration. Other branches play directly. |
+
+`0x51DC190` checks for a non-null pointer and `+0x214 != 6` before `0x5BF43A0` registers the instance under the lock. The writer increments the count before filling a slot. Removal can move the last entry into a vacated slot. The probe bounds the count by capacity, addressable sound slots and readable bytes. It compares the header and entries before and after sampling, discarding the list sample if either changes. Captions additionally require active speech state `5`.
+
+The phrase factory at `0x1A20750` constructs speech (vtable `0x631D310`) or task (`0x631D3B0`) phrases. At `0x127E34` a speech phrase can start playback without registration. Only the speech type exposes an active speech pointer at `+0x260`. For sound requests and subtitle lookup, see [Capturing and verifying police dispatch](police.en.md).
 
 ## Subtitle size and font references
 

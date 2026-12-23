@@ -6,12 +6,12 @@
 
 ## 怎样读运行日志
 
-在正常游戏画面查看插件目录下的 `LeonidaSub.probe.log`。先找最近一次 `ViceHook: hook=` 启动行，再看 `DB Ready:` 和 `Overlay: InlineDComp OK`。默认按 `Pause` 请求当前诊断快照。在配置的 `[general]` 节设置 `probe_mode = true` 可记录更多候选值。诊断输出可能包含本机路径、进程内地址和内存片段。公开反馈时只摘录必要字段。
+在正常游戏画面查看插件目录下的 `LeonidaSub.probe.log`。先找最近一次 `ViceHook: hook=` 启动行，再看 `DB Ready:` 和 `Overlay: host OK backend=`。默认按 `Pause` 请求当前诊断快照。在配置的 `[general]` 节设置 `probe_mode = true` 可记录更多候选值。诊断输出可能包含本机路径、进程内地址和内存片段。公开反馈时只摘录必要字段。
 
 | 要查的问题 | 日志与含义 |
 | --- | --- |
 | 切台或切歌后字幕错位 | 对照 `[RADIO_SLOTS]` 和 `[RADIO]` 的槽、进度与总时长。`[M1_MUSIC_HIT]` 和 `[M1_RADIO_HIT]` 记录编号命中，带 `_DUR_HIT` 的记录使用时长。`[RADIO_CANDIDATE]` 仅记录诊断候选。 |
-| 路人开口后没有字幕 | `[M2_NPC_EXACT]` 给出实际命中方式和时间，`[M2_NPC_MISS]` 表示没有选到轨道。`[M2_NPC_CANDIDATE]` 只表示诊断数据中出现了某个库内数值。 |
+| 路人开口后没有字幕 | `[M2_NPC_EXACT]` 给出实际命中方式和时间，`[M2_NPC_OFFICER]` 表示从警库匹配到附近警员的录音，`[M2_NPC_MISS]` 表示没有选到轨道。`[M2_NPC_CANDIDATE]` 只表示诊断数据中出现了某个库内数值。 |
 | 警频字幕和战术板不同步 | `[M3_WAIT]` 表示还在等待播放，`[M3_START]` 记录首次有效进度和时钟来源，`[M3_HIT]` 表示找到轨道，`[M3_DRAW]` 记录图层组合变化或手动快照。只更新通缉阶段的播报可以出现 `card=false banner=false caption=true`。 |
 | 测试预览始终有字幕 | `preview=true` 时使用固定样例，暂停实时采集。再次按 `End` 返回实时画面。 |
 
@@ -112,12 +112,12 @@ type FindPedsInSphereFn = unsafe extern "C" fn(
 ) -> i32;
 ```
 
-`PedSphereHit` 在 Win64 上占 16 字节。若无法使用网格查询，插件尝试 `GET_CLOSEST_PED`。目前 `npc.require_line_of_sight` 的原生视线检查只在最近路人分支执行。
+`PedSphereHit` 在 Win64 上占 16 字节。当前插件通过 `GET_PED_NEARBY_PEDS` 获取附近人物，跳过已由[警频](police.md)接管的语音。开启 `npc.require_line_of_sight` 时对候选人物分帧检查视线。
 
 早期探针调用 `GET_PED_BONE_COORDS`（`0x4BCBF70 → 0x4BEA2A0 → 0xA8D6A0 → 0x6E840`）并传入骨骼标签 `0x796E` 时，返回点相对实体高度差为零。当前实现先在玩家模型上用 `GET_ENTITY_BONE_INDEX_BY_NAME`（`0x3C09B00`，ID `0x3893EDB145357016`）尝试 `SKEL_Head` 的完整与部分 JOAAT 值，再尝试 `IK_Head`。首个满足 `0.30 m < dz < 1.25 m` 的索引被缓存，未命中时使用 218。
 
-- 网格路径通过 `CPed` 虚表 `+0xA8` 取骨架，用 `skel + 0x1D4` 的数量检查索引。随后调用 `GetBoneWorldPos`（`0x4FB4F10`，由 `0x5DAADAE + 0x30` 的跳转定位）。无有效坐标时略过该人物。
-- 最近路人路径使用 `GET_WORLD_POSITION_OF_ENTITY_BONE`（`0x3C0CCF0 → 0x5DAAD60`，ID `0xCB97E35A7D305AF1`）。若取不到坐标，尝试实体位置上移 0.72 米。
+- 通过 `CPed` 虚表 `+0xA8` 取骨架，用 `skel + 0x1D4` 的数量检查索引。随后调用 `GetBoneWorldPos`（`0x4FB4F10`，由 `0x5DAADAE + 0x30` 的跳转定位）。
+- 取不到坐标时尝试 `GET_WORLD_POSITION_OF_ENTITY_BONE`（`0x3C0CCF0 → 0x5DAAD60`，ID `0xCB97E35A7D305AF1`），再尝试实体位置上移 0.72 米。
 
 两条路径都叠加 `npc.head_z_offset_m`，再用游戏的屏幕投影接口计算显示位置。字幕按镜头距离排序、淡出，并应用上限 `npc.max_simultaneous`。
 

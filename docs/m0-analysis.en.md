@@ -6,12 +6,12 @@ These notes cover GTA VI 1.0.2.1 (PE timestamp `1794606036`). M0 refers to the i
 
 ## Reading the runtime log
 
-During normal gameplay, open `LeonidaSub.probe.log` in the plugin directory. Find the most recent startup line containing `ViceHook: hook=`, then look for `DB Ready:` and `Overlay: InlineDComp OK`. The default shortcut for a diagnostic snapshot is `Pause`. In the `[general]` section, set `probe_mode = true` to log additional candidates. Diagnostic output can contain local paths, process addresses and memory fragments. Share only the fields needed for a public report.
+During normal gameplay, open `LeonidaSub.probe.log` in the plugin directory. Find the most recent startup line containing `ViceHook: hook=`, then look for `DB Ready:` and `Overlay: host OK backend=`. The default shortcut for a diagnostic snapshot is `Pause`. In the `[general]` section, set `probe_mode = true` to log additional candidates. Diagnostic output can contain local paths, process addresses and memory fragments. Share only the fields needed for a public report.
 
 | Symptom | What to look for |
 | --- | --- |
 | Captions drift after a station or track change | Compare the slot, playback position and duration in `[RADIO_SLOTS]` and `[RADIO]`. `[M1_MUSIC_HIT]` and `[M1_RADIO_HIT]` indicate ID matches. Entries with `_DUR_HIT` indicate duration matches. `[RADIO_CANDIDATE]` lists diagnostic candidates only. |
-| An NPC speaks but no caption appears | `[M2_NPC_EXACT]` gives the match method and timing. `[M2_NPC_MISS]` means the plugin could not select a track. `[M2_NPC_CANDIDATE]` only indicates that a value in the diagnostic sample also appeared in the database. |
+| An NPC speaks but no caption appears | `[M2_NPC_EXACT]` gives the match method and timing. `[M2_NPC_OFFICER]` identifies a nearby officer's recording from the police library. `[M2_NPC_MISS]` means the plugin could not select a track. `[M2_NPC_CANDIDATE]` only indicates that a value in the diagnostic sample also appeared in the database. |
 | Police captions and the dispatch board appear out of sync | `[M3_WAIT]` means the sound is pending. `[M3_START]` records the first playback position and its clock source. `[M3_HIT]` indicates a track match. `[M3_DRAW]` records a change in the combination of visible layers or a manual snapshot. A report that only updates the wanted phase can produce `card=false banner=false caption=true`. |
 | Captions stay on screen in preview mode | While `preview=true`, the plugin displays fixed examples and suspends live sampling. Press `End` again to return to live playback. |
 
@@ -112,12 +112,12 @@ type FindPedsInSphereFn = unsafe extern "C" fn(
 ) -> i32;
 ```
 
-`PedSphereHit` occupies 16 bytes on Win64. The released probe no longer calls the internal grid or `GET_CLOSEST_PED` path. It uses the ViceHook-protected `GET_PED_NEARBY_PEDS` managed-array result and applies the native line-of-sight check to each candidate.
+`PedSphereHit` occupies 16 bytes on Win64. The probe uses the ViceHook-protected `GET_PED_NEARBY_PEDS` managed array. It skips speech handled by the [scanner](police.en.md) and spreads optional line-of-sight checks across frames.
 
 An early probe called `GET_PED_BONE_COORDS` (`0x4BCBF70 → 0x4BEA2A0 → 0xA8D6A0 → 0x6E840`) with bone tag `0x796E`. The returned point had zero height difference from the entity position. The current implementation calls `GET_ENTITY_BONE_INDEX_BY_NAME` (`0x3C09B00`, ID `0x3893EDB145357016`) on the player model. It tries the full and partial JOAAT hashes of `SKEL_Head` first, then `IK_Head`. It caches the first index for which `0.30 m < dz < 1.25 m` and falls back to 218 if none qualifies.
 
-- The grid path retrieves the skeleton through the `CPed` vtable at `+0xA8` and checks the bone index against the count at `skel + 0x1D4`. It then calls `GetBoneWorldPos` (`0x4FB4F10`, located via the jump at `0x5DAADAE + 0x30`). If the coordinates are invalid, the plugin skips that pedestrian.
-- A nearby candidate uses `GET_WORLD_POSITION_OF_ENTITY_BONE` (`0x3C0CCF0 → 0x5DAAD60`, ID `0xCB97E35A7D305AF1`). If the call yields no coordinates, the plugin tries a point 0.72 meters above the entity position.
+- The probe retrieves the skeleton through the `CPed` vtable at `+0xA8` and checks the bone index against the count at `skel + 0x1D4`. It then calls `GetBoneWorldPos` (`0x4FB4F10`, located via the jump at `0x5DAADAE + 0x30`).
+- If the coordinates are unavailable, the probe tries `GET_WORLD_POSITION_OF_ENTITY_BONE` (`0x3C0CCF0 → 0x5DAAD60`, ID `0xCB97E35A7D305AF1`), followed by a point 0.72 meters above the entity position.
 
 Both paths add `npc.head_z_offset_m` before using the game's projection API to calculate the screen position. The plugin sorts and fades captions by distance from the camera and limits the number on screen to `npc.max_simultaneous`.
 

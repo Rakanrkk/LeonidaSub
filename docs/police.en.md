@@ -8,6 +8,8 @@ By default, police captions follow calls that start while you have a wanted leve
 
 The game can play scanner calls in the background. LeonidaSub can track the recording's progress but cannot tell whether it reaches your speakers or headphones. If you hear police radio at zero stars, set `show_ambient_captions = true` under `[police]` in `LeonidaSub.toml`. This also captions background calls you cannot hear.
 
+Nearby officers speaking in person use the overhead captions under `[npc]`. Distance, screen position, the optional line-of-sight check and the speaker limit apply. A distant or obscured officer can still appear in the police channel over the radio. The two channels have separate controls. Speech already handled by the scanner stays off the overhead channel even if you hide police captions or filter zero-star calls.
+
 ## In-game checks
 
 During gameplay, press **End** to preview the layout. Press it again to return to live captions. **Page Up** toggles the overlay. **Page Down** switches between translation and bilingual text. **Pause** requests a diagnostic snapshot. **Insert** reloads all plugins with the default ViceHook binding.
@@ -15,9 +17,9 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 | Symptom | What to check in `LeonidaSub.probe.log` beside the plugin |
 | --- | --- |
 | Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=19/19` and the plugin version. |
-| Preview or captions missing | Look for `Overlay: InlineDComp OK` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
+| Preview or captions missing | Look for `Overlay: host OK backend=` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
 | Police speech has no captions | Check `DB Ready` for `police=true`, `[M3]` for active speech and `[M3_HIT]` for a match. Check `police.display` and `show_caption`. |
-| A brief officer reply is missing | Some replies lack a unique match. If you see `[M3_MISS]`, report the time, source (`via`), wave ID and duration. Similar words may occur in several recordings. |
+| A brief officer reply is missing | Enable `probe_mode`. Record the time, wanted level, `via`, `wave`, duration and words you heard. Check `[M3_START]`, `[M3_HIT]` or `[M3_MISS]` for radio calls and `[M2_NPC_EXACT]`, `[M2_NPC_OFFICER]` or `[M2_NPC_MISS]` for nearby speakers. |
 | Captions appear at the wrong time | `[M3_WAIT]` means playback is pending. Check `clock`, `elapsed_ms` and `wait_s` in `[M3_START]`, then compare `[M3_HIT]` for the same `wave` with `[M3_DRAW]`. `sound_ms` is the recording length. |
 | A call plays without a board | `W` is the game’s wanted level. A phase change or a routine call can produce `card=false`. If a report adds information during an active pursuit, check `show_status_card`. |
 | The log and screen seem to disagree | `[M3_DRAW]` records changes to the set of visible layers and manual snapshots. The preview sets `preview=true`. Leave the preview before checking live calls. |
@@ -44,7 +46,13 @@ During gameplay, press **End** to preview the layout. Press it again to return t
 | Player | Read the audio ID at `+0xA38`. Validate the sound handle against the bucket count, capacity, slot, generation, speech type and playback state. |
 | Speech sound | The vtable RVA is `0x65F93A0`. Elapsed and total milliseconds are at `+0x114/0x118`. The request index is at `+0x128`. |
 
-The scanner also exposes two groups of speech entities at `+0x248` and `+0x55C0`. If neither the queue nor the entities yield speech, the plugin checks the active speech pool when there is a wanted level or a report. A fallback match needs a police speaker or structured annotation. The speech instance, player, generation and ID identify duplicates.
+The three direct sources are the current report phrase (`Phrase`), standalone speech registered at `+0x53A0` (`OneShot`) and the scanner's own entity at `+0x248` (`Scanner`). Each speech instance is counted once. All three can match recordings without speaker or event labels. When none is playing and a wanted level or report exists, `SpeechPool` checks only speech owned by `+0x248` and requires a police speaker label or structured annotation. See [offsets and call sites](m0-offsets.en.md).
+
+Older logs used `via=Auxiliary` for a shared speech entity in an adjacent global object. Pedestrians, scripts and some radio calls use it. Neither that label nor `playing=1` or `W=0` identifies an officer reply. The report and registration paths can still pick up scanner calls on the shared entity.
+
+For nearby speakers, the plugin checks the NPC library first. On a miss, it looks up the container, voice, wave and duration in the police library. An officer match requires suitable metadata, a valid cue and live playback progress. Conflicting voice or container information, an overlapping NPC stream or an ambiguous recording prevents a fallback. Overhead captions never update the dispatch board.
+
+For standalone scanner speech and nearby officers, a known bank narrows the search. Only one candidate may fall within 150 ms of the sound's duration. Without a bank, a stream with multiple recordings also requires a match within 1 ms. The same 1 ms rule applies to single recordings during overhead fallback without a bank. Only a single scanner recording can match without a duration.
 
 Both the phrase and the active speech can reach state 5 while audio is still queued. With sound pool support, the plugin waits for a valid positive playback position from the same sound generation. It selects the cue at that position, respects gaps, holds a stalled line and skips past missed lines on a seek. Each recording applies its report once. A game build missing the sound pool anchors uses a local timer, logged as `clock=local`.
 
@@ -60,7 +68,7 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 6 audio addresses and covers queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload.
+For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 6 audio addresses and covers unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
 
 Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` for static checks with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 19 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
 

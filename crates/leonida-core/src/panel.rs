@@ -1,6 +1,10 @@
+use crate::config::RenderBackend;
 use crate::controls::{Action, Chord};
 use crate::i18n::{Locale, Message as M};
-use crate::{ChannelDisplayMode as Mode, LeonidaConfig, NativeSubtitleSize as Size};
+use crate::{
+    ChannelDisplayMode as Mode, LeonidaConfig, NativeSubtitleSize as Size, OverlayAnchor,
+    PoliceCaptionTrigger,
+};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -16,22 +20,54 @@ enum Item {
     Npc,
     Police,
     Font,
+    FollowSize,
     Scale,
+    NpcScale,
     Outline,
     Opacity,
-    Distance,
-    Count,
     Lines,
+    SongInfo,
+    Caption,
+    Trigger,
+    Board,
+    Banner,
+    KeepIntel,
+    Anchor,
+    EventTime,
+    IntelTime,
+    Backend,
+    HideUnfocused,
+    Sight,
+    Distance,
+    FadeDistance,
+    Count,
+    RequireAlt,
+    Probe,
     Binding(Action),
     Reset,
 }
 
 use Item::*;
 
-const TABS: [M; 3] = [M::Channels, M::Style, M::Keys];
-const PAGES: [&[Item]; 3] = [
+const TABS: [M; 5] = [M::Channels, M::Style, M::Dispatch, M::Advanced, M::Keys];
+const PAGES: [&[Item]; TABS.len()] = [
     &[Enabled, Interface, Language, Music, Radio, Npc, Police],
-    &[Font, Scale, Outline, Opacity, Distance, Count, Lines],
+    &[
+        Font, FollowSize, Scale, NpcScale, Outline, Opacity, Lines, SongInfo,
+    ],
+    &[
+        Caption, Trigger, Board, Banner, KeepIntel, Anchor, EventTime, IntelTime,
+    ],
+    &[
+        Backend,
+        HideUnfocused,
+        Sight,
+        Distance,
+        FadeDistance,
+        Count,
+        RequireAlt,
+        Probe,
+    ],
     &[
         Binding(Action::Panel),
         Binding(Action::Toggle),
@@ -73,7 +109,7 @@ pub struct Row {
 #[derive(Debug, Clone, Hash)]
 pub struct PanelView {
     pub close_key: String,
-    pub tabs: [&'static str; 3],
+    pub tabs: [&'static str; TABS.len()],
     pub page: usize,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -87,6 +123,10 @@ fn next<T: PartialEq>(values: &[T], current: &T, forward: bool) -> usize {
         return 0;
     };
     (index + if forward { 1 } else { values.len() - 1 }) % values.len()
+}
+
+fn cycle<T: Copy + PartialEq>(current: &mut T, values: &[T], forward: bool) {
+    *current = values[next(values, current, forward)];
 }
 
 fn advance_language(cfg: &mut LeonidaConfig, installed: &[String], forward: bool) {
@@ -115,11 +155,27 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.general.enabled = defaults.general.enabled;
     cfg.general.language = defaults.general.language;
     cfg.general.ui_language = defaults.general.ui_language;
+    cfg.general.hide_when_unfocused = defaults.general.hide_when_unfocused;
+    cfg.general.probe_mode = defaults.general.probe_mode;
     cfg.music.display = defaults.music.display;
+    cfg.music.show_header_card = defaults.music.show_header_card;
     cfg.radio.display = defaults.radio.display;
     cfg.npc.display = defaults.npc.display;
     cfg.police.display = defaults.police.display;
+    cfg.police.show_caption = defaults.police.show_caption;
+    cfg.police.caption_trigger = defaults.police.caption_trigger;
+    cfg.police.show_status_card = defaults.police.show_status_card;
+    cfg.police.show_major_event_banner = defaults.police.show_major_event_banner;
+    cfg.police.keep_intel_until_clear = defaults.police.keep_intel_until_clear;
+    cfg.police.anchor = defaults.police.anchor;
+    cfg.police.major_event_duration_sec = defaults.police.major_event_duration_sec;
+    cfg.police.fact_expire_sec = defaults.police.fact_expire_sec;
     cfg.npc.native_subtitle_size = defaults.npc.native_subtitle_size;
+    cfg.npc.follow_native_subtitle_size = defaults.npc.follow_native_subtitle_size;
+    cfg.npc.scale_multiplier = defaults.npc.scale_multiplier;
+    cfg.npc.require_line_of_sight = defaults.npc.require_line_of_sight;
+    cfg.npc.fade_start_distance_m = defaults.npc.fade_start_distance_m;
+    cfg.render.backend = defaults.render.backend;
     cfg.render.ui_scale = defaults.render.ui_scale;
     cfg.render.outline = defaults.render.outline;
     cfg.render.opacity = defaults.render.opacity;
@@ -180,6 +236,16 @@ impl Settings {
                         return Event::Changed;
                     }
                     Binding(_) | Reset => (),
+                    RequireAlt => {
+                        let mut keys = cfg.hotkeys.clone();
+                        keys.require_alt = !keys.require_alt;
+                        if keys.validate().is_err() {
+                            self.notice = Some(M::Conflict);
+                            return Event::None;
+                        }
+                        cfg.hotkeys = keys;
+                        return Event::Changed;
+                    }
                     item => {
                         item.adjust(cfg, installed, key.vk == 0xbb);
                         return Event::Changed;
@@ -238,7 +304,7 @@ impl Settings {
         } else {
             hints.push(("End", t(M::Page)));
             hints.push(("PgUp / PgDn", t(M::Move)));
-            hints.push(if self.page == 2 {
+            hints.push(if TABS[self.page] == M::Keys {
                 ("=", t(M::Assign))
             } else {
                 ("− / =", t(M::Change))
@@ -260,6 +326,7 @@ impl Settings {
 impl Item {
     fn adjust(self, cfg: &mut LeonidaConfig, installed: &[String], forward: bool) {
         let step = if forward { 1.0 } else { -1.0 };
+        let scale = |value: f32| ((value * 10.).round() + step).clamp(5., 25.) / 10.;
         let increment = |n: usize, limit| n.saturating_add_signed(step as isize).clamp(1, limit);
         let mode = |current: &mut Mode| {
             let values = [
@@ -268,7 +335,7 @@ impl Item {
                 Mode::Bilingual,
                 Mode::SourceOnly,
             ];
-            *current = values[next(&values, current, forward)];
+            cycle(current, &values, forward);
         };
         match self {
             Enabled => cfg.general.enabled = !cfg.general.enabled,
@@ -282,24 +349,79 @@ impl Item {
             Radio => mode(&mut cfg.radio.display),
             Npc => mode(&mut cfg.npc.display),
             Police => mode(&mut cfg.police.display),
-            Font => {
-                let sizes = [Size::Small, Size::Medium, Size::Large];
-                cfg.npc.native_subtitle_size =
-                    sizes[next(&sizes, &cfg.npc.native_subtitle_size, forward)];
+            Font => cycle(
+                &mut cfg.npc.native_subtitle_size,
+                &[Size::Small, Size::Medium, Size::Large],
+                forward,
+            ),
+            FollowSize => {
+                cfg.npc.follow_native_subtitle_size = !cfg.npc.follow_native_subtitle_size
             }
-            Scale => {
-                cfg.render.ui_scale =
-                    ((cfg.render.ui_scale * 10.0).round() + step).clamp(5.0, 25.0) / 10.0
-            }
+            Scale => cfg.render.ui_scale = scale(cfg.render.ui_scale),
+            NpcScale => cfg.npc.scale_multiplier = scale(cfg.npc.scale_multiplier),
             Outline => cfg.render.outline = !cfg.render.outline,
             Opacity => {
                 cfg.render.opacity =
                     ((cfg.render.opacity * 10.0).round() + step).clamp(0.0, 10.0) / 10.0
             }
-            Distance => cfg.npc.max_distance_m = (cfg.npc.max_distance_m + step).max(0.0),
+            SongInfo => cfg.music.show_header_card = !cfg.music.show_header_card,
+            Caption => cfg.police.show_caption = !cfg.police.show_caption,
+            Trigger => {
+                use PoliceCaptionTrigger::*;
+                cycle(
+                    &mut cfg.police.caption_trigger,
+                    &[Auto, WantedOnly, Always],
+                    forward,
+                );
+            }
+            Board => cfg.police.show_status_card = !cfg.police.show_status_card,
+            Banner => cfg.police.show_major_event_banner = !cfg.police.show_major_event_banner,
+            KeepIntel => cfg.police.keep_intel_until_clear = !cfg.police.keep_intel_until_clear,
+            Anchor => {
+                use OverlayAnchor::*;
+                cycle(
+                    &mut cfg.police.anchor,
+                    &[
+                        TopLeft,
+                        TopRight,
+                        BottomLeft,
+                        BottomRight,
+                        AboveMinimap,
+                        BelowWanted,
+                    ],
+                    forward,
+                );
+            }
+            EventTime => {
+                cfg.police.major_event_duration_sec =
+                    (cfg.police.major_event_duration_sec + step * 0.5).max(0.)
+            }
+            IntelTime => cfg.police.fact_expire_sec = (cfg.police.fact_expire_sec + step).max(0.),
+            Backend => {
+                use RenderBackend::*;
+                cycle(
+                    &mut cfg.render.backend,
+                    &[Dcomp, SingleSwapchain, Layered],
+                    forward,
+                );
+            }
+            HideUnfocused => cfg.general.hide_when_unfocused = !cfg.general.hide_when_unfocused,
+            Sight => cfg.npc.require_line_of_sight = !cfg.npc.require_line_of_sight,
+            Distance | FadeDistance => {
+                if self == Distance {
+                    cfg.npc.max_distance_m = (cfg.npc.max_distance_m + step).max(0.);
+                } else {
+                    cfg.npc.fade_start_distance_m += step;
+                }
+                cfg.npc.fade_start_distance_m = cfg
+                    .npc
+                    .fade_start_distance_m
+                    .clamp(0., cfg.npc.max_distance_m);
+            }
+            Probe => cfg.general.probe_mode = !cfg.general.probe_mode,
             Count => cfg.npc.max_simultaneous = increment(cfg.npc.max_simultaneous, 4),
             Lines => cfg.music.max_visible_lines = increment(cfg.music.max_visible_lines, 9),
-            Binding(_) | Reset => (),
+            Binding(_) | Reset | RequireAlt => (),
         }
     }
 
@@ -356,11 +478,64 @@ impl Item {
                 },
             ),
             Scale => (M::Scale, format!("{:.0}%", cfg.render.ui_scale * 100.0)),
+            FollowSize => (M::FollowSize, toggle(cfg.npc.follow_native_subtitle_size)),
+            NpcScale => (
+                M::NpcScale,
+                format!("{:.0}%", cfg.npc.scale_multiplier * 100.),
+            ),
             Outline => (M::Outline, toggle(cfg.render.outline)),
             Opacity => (M::Opacity, format!("{:.0}%", cfg.render.opacity * 100.0)),
             Distance => (M::Distance, format!("{} m", cfg.npc.max_distance_m)),
+            FadeDistance => (
+                M::FadeDistance,
+                format!("{} m", cfg.npc.fade_start_distance_m),
+            ),
             Count => (M::Count, cfg.npc.max_simultaneous.to_string()),
             Lines => (M::Lines, cfg.music.max_visible_lines.to_string()),
+            SongInfo => (M::SongInfo, toggle(cfg.music.show_header_card)),
+            Caption => (M::Caption, toggle(cfg.police.show_caption)),
+            Trigger => (
+                M::Trigger,
+                t(match cfg.police.caption_trigger {
+                    PoliceCaptionTrigger::Auto => M::Automatic,
+                    PoliceCaptionTrigger::WantedOnly => M::WantedOnly,
+                    PoliceCaptionTrigger::Always => M::Always,
+                })
+                .into(),
+            ),
+            Board => (M::Board, toggle(cfg.police.show_status_card)),
+            Banner => (M::Banner, toggle(cfg.police.show_major_event_banner)),
+            KeepIntel => (M::KeepIntel, toggle(cfg.police.keep_intel_until_clear)),
+            Anchor => (
+                M::Anchor,
+                t(match cfg.police.anchor {
+                    OverlayAnchor::TopLeft => M::TopLeft,
+                    OverlayAnchor::TopRight => M::TopRight,
+                    OverlayAnchor::BottomLeft => M::BottomLeft,
+                    OverlayAnchor::BottomRight => M::BottomRight,
+                    OverlayAnchor::AboveMinimap => M::AboveMinimap,
+                    OverlayAnchor::BelowWanted => M::BelowWanted,
+                })
+                .into(),
+            ),
+            EventTime => (
+                M::EventTime,
+                format!("{} s", cfg.police.major_event_duration_sec),
+            ),
+            IntelTime => (M::IntelTime, format!("{} s", cfg.police.fact_expire_sec)),
+            Backend => (
+                M::Backend,
+                match cfg.render.backend {
+                    RenderBackend::Dcomp => "DirectComposition",
+                    RenderBackend::SingleSwapchain => t(M::SingleSwapchain),
+                    RenderBackend::Layered => t(M::Layered),
+                }
+                .into(),
+            ),
+            HideUnfocused => (M::HideUnfocused, toggle(cfg.general.hide_when_unfocused)),
+            Sight => (M::Sight, toggle(cfg.npc.require_line_of_sight)),
+            RequireAlt => (M::RequireAlt, toggle(cfg.hotkeys.require_alt)),
+            Probe => (M::Probe, toggle(cfg.general.probe_mode)),
             Binding(action) => (
                 match action {
                     Action::Panel => M::Panel,

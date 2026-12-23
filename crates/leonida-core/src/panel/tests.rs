@@ -42,6 +42,118 @@ fn channels_language_and_mode_remain_independent() {
 }
 
 #[test]
+fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow::Result<()> {
+    use crate::config::ConfigWatcher;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("LeonidaSub.toml");
+    let manual = "[general]\ndb_dir = 'custom' # keep\n[render]\nui_font_family = 'My font'\nmax_fps = 57\n[police]\ndeployment_duration_sec = 9.0\n[npc]\nfade_in_ms = 71\n";
+    std::fs::write(&file, manual)?;
+    let mut watcher = ConfigWatcher::new(file.clone());
+    let mut cfg = watcher.reload()?;
+    let initial = toml::Table::try_from(&cfg)?;
+    let mut panel = Settings::default();
+    press(&mut panel, &mut cfg, 0xdc);
+    for (index, page) in PAGES.iter().enumerate() {
+        let view = panel.view(&cfg, "en", &BTreeMap::new());
+        assert_eq!(view.page, index);
+        assert!(view.rows.len() <= 8);
+        assert_eq!(view.hints[2].0 == "=", TABS[index] == M::Keys);
+        for (i, item) in page.iter().enumerate() {
+            assert_eq!(panel.item(), *item);
+            let before = cfg.clone();
+            let event = match item {
+                Binding(_) => {
+                    press(&mut panel, &mut cfg, 0xbb);
+                    panel.input(
+                        Chord {
+                            vk: 0x7c + i as u32,
+                            mods: crate::controls::ALT,
+                        },
+                        &mut cfg,
+                        &[],
+                    )
+                }
+                Reset => press(&mut panel, &mut cfg, 0xbb),
+                _ => press(&mut panel, &mut cfg, 0xbd),
+            };
+            assert_eq!(event, Event::Changed, "{item:?}");
+            let after = toml::Table::try_from(&cfg)?;
+            assert_ne!(toml::Table::try_from(&before)?, after, "{item:?}");
+            watcher.persist(&before, &cfg)?;
+            assert!(watcher.try_poll_reload()?.is_none());
+            cfg = LeonidaConfig::load_or_default(&file)?;
+            assert_eq!(toml::Table::try_from(&cfg)?, after, "{item:?}");
+            press(&mut panel, &mut cfg, 0x22);
+        }
+        press(&mut panel, &mut cfg, 0x23);
+    }
+    assert_eq!(panel.page, 0);
+    assert_eq!(toml::Table::try_from(cfg)?, initial);
+    let disk = std::fs::read_to_string(file)?;
+    for line in manual.lines() {
+        assert!(disk.contains(line), "{line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn police_and_backend_choices_cycle_in_both_directions() {
+    let mut cfg = LeonidaConfig::default();
+    for expected in [
+        PoliceCaptionTrigger::WantedOnly,
+        PoliceCaptionTrigger::Always,
+        PoliceCaptionTrigger::Auto,
+    ] {
+        Trigger.adjust(&mut cfg, &[], true);
+        assert_eq!(cfg.police.caption_trigger, expected);
+    }
+    for expected in [
+        RenderBackend::SingleSwapchain,
+        RenderBackend::Layered,
+        RenderBackend::Dcomp,
+    ] {
+        Backend.adjust(&mut cfg, &[], true);
+        assert_eq!(cfg.render.backend, expected);
+    }
+    for expected in [
+        OverlayAnchor::BelowWanted,
+        OverlayAnchor::AboveMinimap,
+        OverlayAnchor::BottomRight,
+        OverlayAnchor::BottomLeft,
+        OverlayAnchor::TopRight,
+        OverlayAnchor::TopLeft,
+    ] {
+        Anchor.adjust(&mut cfg, &[], false);
+        assert_eq!(cfg.police.anchor, expected);
+    }
+    EventTime.adjust(&mut cfg, &[], true);
+    IntelTime.adjust(&mut cfg, &[], false);
+    assert_eq!(cfg.police.major_event_duration_sec, 7.0);
+    assert_eq!(cfg.police.fact_expire_sec, 44.0);
+}
+
+#[test]
+fn distance_bounds_and_alt_conflicts_keep_the_panel_usable() {
+    let mut cfg = LeonidaConfig::default();
+    cfg.npc.max_distance_m = 1.;
+    cfg.npc.fade_start_distance_m = 1.;
+    Distance.adjust(&mut cfg, &[], false);
+    assert_eq!(cfg.npc.fade_start_distance_m, 0.);
+    FadeDistance.adjust(&mut cfg, &[], true);
+    assert_eq!(cfg.npc.fade_start_distance_m, 0.);
+    cfg.hotkeys.reload_config_vk = cfg.hotkeys.panel_vk;
+    cfg.hotkeys.reload_config_mods = crate::controls::ALT;
+    let mut panel = Settings::default();
+    for vk in [0xdc, 0x23, 0x23, 0x23, 0x21, 0x21] {
+        press(&mut panel, &mut cfg, vk);
+    }
+    assert_eq!(panel.item(), RequireAlt);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::None);
+    assert!(!cfg.hotkeys.require_alt);
+    assert_eq!(panel.notice, Some(M::Conflict));
+}
+
+#[test]
 fn adjustments_capture_and_reset_preserve_unrelated_settings() {
     let mut cfg = LeonidaConfig::default();
     cfg.general.db_dir = Some("my-pack".into());
@@ -49,7 +161,7 @@ fn adjustments_capture_and_reset_preserve_unrelated_settings() {
     let mut panel = Settings::default();
     press(&mut panel, &mut cfg, 0xdc);
     press(&mut panel, &mut cfg, 0x23);
-    for _ in 0..7 {
+    for _ in 0..8 {
         assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::Changed);
         press(&mut panel, &mut cfg, 0x22);
     }
@@ -57,16 +169,34 @@ fn adjustments_capture_and_reset_preserve_unrelated_settings() {
     assert_eq!(cfg.render.ui_scale, 0.9);
     assert!(!cfg.render.outline);
     assert_eq!(cfg.render.opacity, 0.9);
-    assert_eq!(cfg.npc.max_distance_m, 21.0);
-    assert_eq!(cfg.npc.max_simultaneous, 3);
+    assert!(!cfg.npc.follow_native_subtitle_size);
+    assert_eq!(cfg.npc.scale_multiplier, 0.9);
     assert_eq!(cfg.music.max_visible_lines, 4);
+    assert!(cfg.music.show_header_card);
+    press(&mut panel, &mut cfg, 0x23);
+    press(&mut panel, &mut cfg, 0x23);
+    for _ in 0..8 {
+        assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::Changed);
+        press(&mut panel, &mut cfg, 0x22);
+    }
+    assert_eq!(cfg.npc.max_distance_m, 21.0);
+    assert_eq!(cfg.npc.fade_start_distance_m, 14.0);
+    assert_eq!(cfg.npc.max_simultaneous, 3);
+    assert!(cfg.hotkeys.require_alt);
     press(&mut panel, &mut cfg, 0x23);
     press(&mut panel, &mut cfg, 0xbb);
     assert!(panel.capturing);
     press(&mut panel, &mut cfg, 0x22);
     assert_eq!(panel.notice, Some(M::Conflict));
     assert_eq!(cfg.hotkeys.panel_vk, 0xdc);
-    press(&mut panel, &mut cfg, 0xbe);
+    panel.input(
+        Chord {
+            vk: 0xbe,
+            mods: crate::controls::ALT,
+        },
+        &mut cfg,
+        &[],
+    );
     assert_eq!(cfg.hotkeys.panel_vk, 0xbe);
     press(&mut panel, &mut cfg, 0x21);
     press(&mut panel, &mut cfg, 0xbb);
@@ -74,5 +204,6 @@ fn adjustments_capture_and_reset_preserve_unrelated_settings() {
     assert_eq!(cfg.render.ui_scale, 1.0);
     assert!(cfg.render.outline);
     assert_eq!(cfg.general.db_dir, Some("my-pack".into()));
-    assert!(!cfg.police.keep_intel_until_clear);
+    assert!(cfg.police.keep_intel_until_clear);
+    assert!(!cfg.hotkeys.require_alt);
 }

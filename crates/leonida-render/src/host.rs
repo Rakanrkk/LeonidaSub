@@ -586,15 +586,15 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             }
         }
         let now = Instant::now();
-        if last_rect_check.elapsed() >= Duration::from_millis(250) {
+        let target = HWND(options.target_hwnd as *mut _);
+        let visible = options.target_hwnd == 0
+            || unsafe {
+                IsWindowVisible(target).as_bool()
+                    && !IsIconic(target).as_bool()
+                    && (!cfg.general.hide_when_unfocused || GetForegroundWindow() == target)
+            };
+        if visible != target_eligible || last_rect_check.elapsed() >= Duration::from_millis(250) {
             last_rect_check = now;
-            let target = HWND(options.target_hwnd as *mut _);
-            let visible = options.target_hwnd == 0
-                || unsafe {
-                    IsWindowVisible(target).as_bool()
-                        && !IsIconic(target).as_bool()
-                        && (!cfg.general.hide_when_unfocused || GetForegroundWindow() == target)
-                };
             let rect = visible
                 .then(|| resolve_target_rect(options.target_hwnd).map(inset_overlay_rect))
                 .flatten();

@@ -4,7 +4,7 @@ English · [简体中文](settings.zh-CN.md)
 
 The panel requires v0.2.0 or later. [Upgrade from an earlier version](../README.md#updating-and-removal) to keep your existing settings. On v0.1.6, edit `LeonidaSub.toml` beside the ASI to save preferences.
 
-## Quick tips
+## Subtitles
 
 Press `\` to open or close settings, even with subtitles hidden. **End** changes pages. **PgUp** and **PgDn** select a row. Use **−** or **=** to change it. The plugin saves the change immediately.
 
@@ -13,7 +13,28 @@ Press `\` to open or close settings, even with subtitles hidden. **End** changes
 - **Interface language** defaults to Simplified Chinese on Chinese-language Windows and English elsewhere. Choose English or 简体中文 to override it. Missing labels use English.
 - **Subtitle language** cycles through installed translations. The middle column shows the library each channel uses. In the screenshot, lyrics and car radio use Traditional Chinese. Pedestrians and police fall back to Simplified Chinese.
 - Select a channel to show the original, translation, both or neither. Turning **Police dispatch** off also hides the board and event banner.
-- [Appearance](assets/settings-en-appearance.png) controls subtitle size, scale, text outline, opacity, speaker distance, speaker count and lyric lines.
+
+## Appearance
+
+On [Appearance](assets/settings-en-appearance.png), choose the subtitle size for car radio and police dispatch. Pedestrian captions can use the same size and have their own scale control. You can also adjust the overall scale, outline, opacity and number of lyric lines, and show the song title and artist.
+
+## Police
+
+On [Police](assets/settings-en-police.png), switch dispatch captions, the tactical board and the event banner on or off independently. **Caption trigger** controls which calls get captions.
+
+| Mode | When captions appear |
+| --- | --- |
+| Auto `auto` | All recognized calls while wanted. At zero stars, the in-car scanner must be in the foreground or a nearby officer or police vehicle must be receiving the call over a spatial radio. If no receiver can be identified, captions appear only while wanted. |
+| When wanted `wanted_only` | Only while you have wanted stars. |
+| Always `always` | All recognized calls, including background calls you may not hear. |
+
+Choose the board position, banner duration and intel lifetime. **Keep until pursuit ends** retains reports until they change, are withdrawn or the pursuit ends. Turn it off to let reports expire on a timer. See [Police dispatch](police.en.md).
+
+## Advanced
+
+On [Advanced](assets/settings-en-advanced.png), switch immediately between DirectComposition (`dcomp`), Single swap chain (`single_swapchain`) and Layered window (`layered`). You can also hide subtitles when the game loses focus, adjust pedestrian visibility checks, distance, fade start and speaker count, and enable police diagnostics. Reducing the maximum distance brings the fade start within that range.
+
+With **Require Alt** enabled, hold Alt to use shortcuts, including the settings key. Navigation and adjustment keys inside the panel stay the same. If shortcuts conflict, rebind them on the Shortcuts page first.
 
 ## Shortcuts
 
@@ -21,9 +42,13 @@ With the panel closed, **PgUp** toggles visibility and the **semicolon** key cha
 
 On [Shortcuts](assets/settings-en-shortcuts.png), select an action and press **=**. Hold Ctrl, Shift or Alt first if needed, then press the key. Press **−** to cancel or **=** again to clear the binding. Keep a key assigned to **Open settings**. If [Shortcut unavailable](assets/settings-en-conflict.png) appears, choose another key. The panel checks duplicate and reserved keys. Other mods may have custom bindings.
 
-Select **Restore defaults** and press **=** to reset panel options and shortcuts. This keeps advanced settings such as the database folder and custom fonts.
+Select **Restore defaults** and press **=** to reset all panel options and shortcuts. Settings available only in the file are preserved.
 
 ## Editing the file
+
+Use `LeonidaSub.toml` beside the ASI to set the database directory, font files and families, HDR paper white and overlay frame rate, and to fine-tune spacing, position and timing.
+
+Under `[police]`, `caption_trigger` takes precedence over the old `show_ambient_captions` setting. With only the old setting present, `true` maps to `always` and `false` to `wanted_only`. With neither setting present, the default is `auto`.
 
 See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto`, `en` or `zh-Hans`. The separate `language` setting defaults to `zh-Hans`. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
 

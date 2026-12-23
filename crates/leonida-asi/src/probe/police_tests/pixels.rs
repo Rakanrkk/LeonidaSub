@@ -33,6 +33,9 @@ struct Ink {
     dialogue: usize,
     radio_x: Option<(usize, usize)>,
     police_x: Option<(usize, usize)>,
+    panel_y: Option<(usize, usize)>,
+    tab_text: [Option<(usize, usize)>; 5],
+    panel_rows: [usize; 8],
 }
 
 fn include(bounds: &mut Option<(usize, usize)>, start: usize, end: usize) {
@@ -184,6 +187,31 @@ fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
                     continue;
                 };
                 let right = row.iter().rposition(|p| p[3] != 0).unwrap();
+                if let Some(view) = &snap.settings {
+                    include(&mut ink.panel_y, y, y);
+                    let start = ink.panel_y.unwrap().0;
+                    let scale = (h as f32 / 1080.).max(0.8);
+                    let py = (y - start) as f32 / scale;
+                    if (81.0..123.0).contains(&py) {
+                        let width = (right - left + 1) as f32;
+                        for (i, bounds) in ink.tab_text.iter_mut().enumerate() {
+                            let center = w as f32 / 2. + (i as f32 - 2.) * 112.8 * scale;
+                            let half = 56.4 * scale;
+                            let x = (center - half).round() as usize;
+                            let tab = &row[x..(center + half).round() as usize];
+                            if let Some(a) = tab.iter().position(|p| p[1] > 115) {
+                                let b = tab.iter().rposition(|p| p[1] > 115).unwrap();
+                                include(bounds, x + a, x + b);
+                            }
+                        }
+                        assert!((width - 620. * scale).abs() <= 2.);
+                    }
+                    for (i, count) in ink.panel_rows.iter_mut().take(view.rows.len()).enumerate() {
+                        if (py - 171. - i as f32 * 56.).abs() < 20. {
+                            *count += row[left..w / 2].iter().filter(|p| p[1] > 130).count();
+                        }
+                    }
+                }
                 let activity = if right < w / 3 || left >= w * 2 / 3 {
                     if !in_board {
                         ink.board_text.push(0);
@@ -329,7 +357,9 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
             let mut panel = Settings::default();
             for (name, keys) in [
                 ("subtitles", &[0xdc, 0xbb, 0x22, 0x22][..]),
-                ("appearance", &[0x23, 0x22, 0xbb]),
+                ("appearance", &[0x23, 0x22, 0x22, 0xbb]),
+                ("police", &[0x23, 0x22]),
+                ("advanced", &[0x23]),
                 ("shortcuts", &[0x23, 0x22, 0x22, 0x22]),
                 ("conflict", &[0xbb, 0x21]),
             ] {
@@ -340,7 +370,35 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
                     settings: Some(panel.view(&cfg, "en", &languages)),
                     ..Default::default()
                 };
+                let n = snap.settings.as_ref().unwrap().rows.len();
                 let ink = render(&snap, &cfg, &format!("settings-{locale}-{name}"))?;
+                let scale = (h as f32 / 1080.).max(0.8);
+                let (top, bottom) = ink.panel_y.context("empty settings page")?;
+                assert!(top > 32 && bottom + 32 < h as usize);
+                assert!((top + bottom + 1).abs_diff(h as usize) <= 1);
+                assert!(
+                    ink.panel_rows[..n].iter().all(|count| *count > 50),
+                    "{ink:?}"
+                );
+                for (i, bounds) in ink.tab_text.iter().enumerate() {
+                    let (l, r) = bounds.context("empty tab")?;
+                    let center = w as f32 / 2. + (i as f32 - 2.) * 112.8 * scale;
+                    assert!(
+                        ((l + r) as f32 * 0.5 - center).abs() < 4. * scale,
+                        "{ink:?}"
+                    );
+                    assert!((r - l) as f32 <= 104. * scale, "{ink:?}");
+                }
+                if name == "advanced" && h >= 1080 {
+                    for scale in [0.5, 2.5] {
+                        let mut scaled = cfg.clone();
+                        scaled.render.ui_scale = scale;
+                        let other = render(&snap, &scaled, "")?;
+                        assert_eq!(other.panel_y, ink.panel_y);
+                        assert_eq!(other.tab_text, ink.tab_text);
+                        assert_eq!(other.panel_rows, ink.panel_rows);
+                    }
+                }
                 assert!(
                     ink.nontransparent > (w * h / 8) as usize && ink.radio > 300,
                     "{ink:?}"
@@ -380,7 +438,7 @@ fn police_wanted_and_scanner_frames_draw_and_clear() -> Result<()> {
     put(&mut scanner.player, 0x1c8, 2_169_256u32.to_le_bytes());
     let ambient = frame(scanner.tick(0, Some(&db), 0.08));
     assert_eq!(render(&ambient, &cfg, "")?.nontransparent, 0);
-    scanner.cfg.police.show_ambient_captions = true;
+    scanner.cfg.police.caption_trigger = leonida_core::PoliceCaptionTrigger::Always;
     put(&mut scanner.player, 0x1c8, 2_169_257u32.to_le_bytes());
     let snap = frame(scanner.tick(0, Some(&db), 0.08));
     let standalone = render(&snap, &cfg, "")?;

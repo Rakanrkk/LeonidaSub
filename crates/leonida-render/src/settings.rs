@@ -122,19 +122,21 @@ impl Canvas<'_> {
             self.line(key, [597. - width, 41., width - 14.], 17., Center, WHITE)?;
         }
 
-        self.fill([28., 130., 564., 1.5], 0., RULE, 1.)?;
+        let content_width = WIDTH - 56.;
+        let tab_width = content_width / view.tabs.len() as f32;
+        self.fill([28., 130., content_width, 1.5], 0., RULE, 1.)?;
         for (i, label) in view.tabs.iter().enumerate() {
-            let x = 28. + 188. * i as f32;
+            let x = 28. + tab_width * i as f32;
             let selected = i == view.page;
             self.line(
                 label,
-                [x + 3., 102., 182.],
-                21.,
+                [x + 5., 102., tab_width - 10.],
+                18.,
                 Center,
                 if selected { MINT } else { MUTED },
             )?;
             if selected {
-                self.fill([x, 128., 188., 3.5], 1.5, MINT, 1.)?;
+                self.fill([x, 128., tab_width, 3.5], 1.5, MINT, 1.)?;
             }
         }
         for (i, row) in view.rows.iter().enumerate() {
@@ -176,7 +178,7 @@ impl Canvas<'_> {
         }
 
         let y = height - 35.;
-        self.fill([28., y - 33., 564., 1.5], 0., RULE, 1.)?;
+        self.fill([28., y - 33., content_width, 1.5], 0., RULE, 1.)?;
         let hints = &view.hints;
         for (i, &(key, label)) in hints.iter().enumerate() {
             let x = if hints.len() == 3 {
@@ -212,7 +214,7 @@ pub(crate) fn draw(
         display,
         scale,
         x: ((w - WIDTH * scale) * 0.5).round(),
-        y: ((h - height * scale) * 0.45).round(),
+        y: ((h - height * scale) * 0.5).round(),
     };
     canvas.paint(view, height)
 }

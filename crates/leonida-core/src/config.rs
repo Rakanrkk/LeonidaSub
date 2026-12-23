@@ -105,7 +105,7 @@ pub struct RenderConfig {
     pub native_font_family: Option<String>,
     /// Font for the police panel and CJK lyrics.
     pub ui_font_family: Option<String>,
-    /// Standalone preview animation cap in Hz (0 selects 30). The ASI follows the game.
+    /// Overlay frame rate cap in Hz. Zero follows the display refresh rate.
     pub max_fps: u32,
 }
 
@@ -209,12 +209,21 @@ impl Default for NpcOverheadConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoliceCaptionTrigger {
+    #[default]
+    Auto,
+    WantedOnly,
+    Always,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoliceLayoutConfig {
     pub display: ChannelDisplayMode,
     pub show_caption: bool,
-    pub show_ambient_captions: bool,
+    pub caption_trigger: PoliceCaptionTrigger,
     pub caption_bottom_margin_px: f32,
     pub show_status_card: bool,
     pub show_major_event_banner: bool,
@@ -231,7 +240,7 @@ impl Default for PoliceLayoutConfig {
         Self {
             display: ChannelDisplayMode::TargetOnly,
             show_caption: true,
-            show_ambient_captions: false,
+            caption_trigger: PoliceCaptionTrigger::Auto,
             caption_bottom_margin_px: 12.0,
             show_status_card: true,
             show_major_event_banner: true,
@@ -315,7 +324,18 @@ impl LeonidaConfig {
     }
 
     fn parse(text: &str) -> Result<Self> {
-        let input = text.parse::<toml::Table>()?;
+        let mut input = text.parse::<toml::Table>()?;
+        if let Some(police) = input.get_mut("police").and_then(toml::Value::as_table_mut) {
+            if !police.contains_key("caption_trigger") {
+                if let Some(old) = police.get("show_ambient_captions") {
+                    let ambient = old
+                        .as_bool()
+                        .context("police.show_ambient_captions must be a boolean")?;
+                    let trigger = if ambient { "always" } else { "wanted_only" };
+                    police.insert("caption_trigger".into(), trigger.into());
+                }
+            }
+        }
         let mut cfg: Self = input.clone().try_into()?;
         // Old profiles may already use a chord introduced in a newer release.
         if let Some(keys) = input.get("hotkeys").and_then(toml::Value::as_table) {
@@ -354,6 +374,7 @@ impl LeonidaConfig {
             "no recognized configuration settings"
         );
         cfg.validate()?;
+        cfg.npc.fade_start_distance_m = cfg.npc.fade_start_distance_m.min(cfg.npc.max_distance_m);
         Ok(cfg)
     }
 
@@ -551,9 +572,18 @@ impl ConfigWatcher {
             return Ok(());
         }
         let mut doc = source.parse::<toml_edit::DocumentMut>()?;
+        // Raising the range must not revive a longer fade distance from an old file.
+        let save_fade = next.npc.max_distance_m > previous.npc.max_distance_m
+            && previous.npc.fade_start_distance_m == previous.npc.max_distance_m
+            && toml::from_str::<LeonidaConfig>(&source)?
+                .npc
+                .fade_start_distance_m
+                > previous.npc.max_distance_m;
         for (section, table) in &after {
             for (name, value) in table.as_table().context("expected settings table")? {
-                if before[section].get(name) == Some(value) {
+                if before[section].get(name) == Some(value)
+                    && !(save_fade && section == "npc" && name == "fade_start_distance_m")
+                {
                     continue;
                 }
                 let mut new = match value {
@@ -650,6 +680,49 @@ mod tests {
         assert!(watcher.persist(&next, &original).is_err());
         assert_eq!(fs::read_to_string(&tmp.0)?, source);
         assert_eq!(watcher.try_poll_reload()?.unwrap().general.language, "en");
+        Ok(())
+    }
+
+    #[test]
+    fn caption_trigger_migrates_legacy_flags_and_keeps_the_explicit_choice() -> Result<()> {
+        use PoliceCaptionTrigger::*;
+        for (old, expected) in [(true, Always), (false, WantedOnly)] {
+            let tmp = TestFile::new();
+            let original = format!("[police]\nshow_ambient_captions = {old} # legacy\n");
+            fs::write(&tmp.0, &original)?;
+            let mut watcher = ConfigWatcher::new(tmp.0.clone());
+            let mut cfg = watcher.reload()?;
+            assert_eq!(cfg.police.caption_trigger, expected);
+            for trigger in [Auto, Always, WantedOnly] {
+                let mut next = cfg.clone();
+                next.police.caption_trigger = trigger;
+                watcher.persist(&cfg, &next)?;
+                assert!(fs::read_to_string(&tmp.0)?.contains(&original));
+                cfg = LeonidaConfig::load_or_default(&tmp.0)?;
+                assert_eq!(cfg.police.caption_trigger, trigger);
+            }
+        }
+        assert!(LeonidaConfig::parse("[police]\nshow_ambient_captions = 'yes'").is_err());
+        assert!(LeonidaConfig::parse("[police]\ncaption_trigger = 'unknown'").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn increasing_the_range_keeps_the_effective_fade_distance() -> Result<()> {
+        for extra in ["", "fade_start_distance_m = 30.0 # user setting\n"] {
+            let tmp = TestFile::new();
+            fs::write(&tmp.0, format!("[npc]\nmax_distance_m = 8.0\n{extra}"))?;
+            let mut watcher = ConfigWatcher::new(tmp.0.clone());
+            let previous = watcher.reload()?;
+            assert_eq!(previous.npc.fade_start_distance_m, 8.0);
+            let mut next = previous.clone();
+            next.npc.max_distance_m = 9.0;
+            watcher.persist(&previous, &next)?;
+            assert_eq!(watcher.reload()?.npc.fade_start_distance_m, 8.0);
+            if !extra.is_empty() {
+                assert!(fs::read_to_string(&tmp.0)?.contains("# user setting"));
+            }
+        }
         Ok(())
     }
 
@@ -765,7 +838,7 @@ mod tests {
         assert_eq!(cfg.police.anchor, OverlayAnchor::BelowWanted);
         assert!(!cfg.police.show_status_card);
         assert!(cfg.police.show_caption);
-        assert!(!cfg.police.show_ambient_captions);
+        assert_eq!(cfg.police.caption_trigger, PoliceCaptionTrigger::Auto);
         assert!(cfg.police.keep_intel_until_clear);
         assert_eq!(cfg.police.caption_bottom_margin_px, 12.0);
     }

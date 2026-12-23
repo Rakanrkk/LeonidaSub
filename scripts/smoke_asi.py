@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-ANCHORS = 24
+ANCHORS = 25
 
 
 class Dispatch(NamedTuple):
@@ -358,6 +358,11 @@ def scanner_fixture():
 
     ped = emitter("PED", 0x1900, 0x2720, 0x114000)
     car = emitter("VEHICLE", 0x1A00, 0x2728, 0x118000)
+    pattern("SCANNER_LISTENERS", 0x1B00)
+    relative(0x1B08, 0x120000)
+    listener = 0x120030
+    put(listener + 0x1080, "f", 1.0)
+    put(listener + 0x280, "I", 1)
 
     def bind(handle, index, enabled, stopped=False):
         sound_slot, req_slot = slot + index, req + index
@@ -372,13 +377,14 @@ def scanner_fixture():
         put(params + 0x3AA, "e", 0.0)
         put(params + 0x63A, "B", 5 if stopped else 1)
 
-    def receivers(*, fe=None, pos=None, available=True):
+    def receivers(*, fe=None, pos=None, available=True, listener_x=0.0):
         if fe not in (None, "unbound", "ped", "car", "stopped") or pos not in (
             None,
             "ped",
             "car",
         ):
             raise ValueError((fe, pos))
+        put(listener + 0x1A0, "fff", listener_x, 0.0, 0.0)
         put(0x2700, "Q", base + manager if available else 0)
         put(submixes + 2 * 0x820 + 0x7E0, "i", int(fe is not None))
         put(submixes + 0x820 + 0x7E0, "i", int(pos is not None))
@@ -861,7 +867,7 @@ def host(with_view: bool, quiet_seconds: int):
         yield presented(caption)
 
         log_data = log.read_text(encoding="utf-8")
-        verify_startup(log_data, 11, require_dispatch=True)
+        verify_startup(log_data, 12, require_dispatch=True)
         if (
             log_data.count(PHASE.hit(2)) != 2
             or PHASE.hit(0) in log_data
@@ -955,10 +961,17 @@ def host(with_view: bool, quiet_seconds: int):
             signal="audible=none fe=1 pos=0",
         )
         hook.set_in_vehicle(0)
-        if with_view:
-            receivers(fe="stopped", pos="ped")
-        else:
-            receivers(fe="ped", pos="car")
+        spatial = (
+            {"fe": "stopped", "pos": "ped"} if with_view else {"fe": "ped", "pos": "car"}
+        )
+        receivers(**spatial, listener_x=50.0)
+        play(2169268, VEHICLE, 750)
+        yield checkpoint(
+            "active spatial receiver beyond its 40 m range stays silent",
+            hidden,
+            signal="audible=none fe=1 pos=1",
+        )
+        receivers(**spatial)
         play(2169268, VEHICLE)
         yield checkpoint(
             "nearby receiver joins mid-call without pursuit intel",
@@ -966,7 +979,7 @@ def host(with_view: bool, quiet_seconds: int):
             match=VEHICLE.hit(0),
             signal="audible=pos fe=1 pos=1",
         )
-        receivers(fe="ped")
+        receivers(**spatial, listener_x=50.0)
         play(2169268, VEHICLE, 990)
         yield presented(hidden)
         yield checkpoint("out of range during speech", hidden, signal="audible=none")

@@ -14,7 +14,7 @@ import smoke_asi as smoke
 VERSION = tomllib.loads((smoke.ROOT / "Cargo.toml").read_text("utf-8"))["workspace"][
     "package"
 ]["version"]
-BOOT = f"[   0.000s] ViceHook: hook=0x304 game=0x1 layer=test anchors=24/24 LeonidaSub={VERSION}\n"
+BOOT = f"[   0.000s] ViceHook: hook=0x304 game=0x1 layer=test anchors=25/25 LeonidaSub={VERSION}\n"
 START = "[   0.720s] [M3_START] W=0 via=Phrase wave=A978FF02 clock=audio elapsed_ms=882 wait_s=0.00\n"
 HIT = f"[   0.721s] {smoke.PHASE.hit(0)} sound_ms=2940\n"
 DRAW = "[   0.722s] [M3_DRAW] card=false banner=false caption=true preview=false\n"
@@ -52,7 +52,7 @@ class ProbeLogTests(unittest.TestCase):
             log = Path(tmp) / "private.log"
             args = ["--verify-log", str(log)]
             log.write_text(BOOT + LIVE + BOOT, encoding="utf-8")
-            self.assertIn("anchors=24/24", self.invoke(*args))
+            self.assertIn("anchors=25/25", self.invoke(*args))
             self.assertIn(
                 "No audio-clock dispatch",
                 self.invoke(*args, "--require-dispatch", fails=True),
@@ -62,13 +62,13 @@ class ProbeLogTests(unittest.TestCase):
             log.write_text(
                 BOOT
                 + LIVE
-                + BOOT.replace("24/24", "23/24").replace("layer=test", "layer=PRIVATE"),
+                + BOOT.replace("25/25", "24/25").replace("layer=test", "layer=PRIVATE"),
                 encoding="utf-8",
             )
             self.assertNotIn("PRIVATE", self.invoke(*args, fails=True))
-            for previous in ("19/19", "21/21", "23/23"):
-                log.write_text(BOOT.replace("24/24", previous), encoding="utf-8")
-                self.assertIn("Expected anchors=24/24", self.invoke(*args, fails=True))
+            for previous in ("19/19", "21/21", "23/23", "24/24"):
+                log.write_text(BOOT.replace("25/25", previous), encoding="utf-8")
+                self.assertIn("Expected anchors=25/25", self.invoke(*args, fails=True))
 
     def test_dispatch_needs_a_log(self):
         self.assertIn(

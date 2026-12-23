@@ -171,7 +171,7 @@ The plugin reads the field at `CPed + 0x9C` as `u32 audioId` and passes it to `G
 | `audPoliceScanner::CancelAllReports` | `0x23FC580` | Clears all queued police reports |
 | `audPoliceScanner::CancelReportAt` | `0x3658C0` | Cancels one report by index |
 
-The deleting destructor supplies an object size of `0x5428` at `0x23FC484`. The scanner owns a speech entity at `+0x160 + 0xE8 = +0x248`. Its active speech list is at entity offset `+0x10`. The next global object starts at `0xA9FBE08` and embeds a shared entity at `+0xB0 + 0xE8`, RVA `0xA9FBFA0`. Its distance from the scanner is `0x55C0`. Ordinary scripts can also send speech to this entity.
+At `0x23FC484`, the deleting destructor supplies an object size of `0x5428`. The scanner owns a speech entity at `+0x160 + 0xE8 = +0x248`. Its active speech list is at entity offset `+0x10`. The next global object starts at `0xA9FBE08` and embeds a shared entity at `+0xB0 + 0xE8`, RVA `0xA9FBFA0`. Its distance from the scanner is `0x55C0`. Ordinary scripts can also send speech to this entity.
 
 | Scanner offset | Contents |
 | --- | --- |

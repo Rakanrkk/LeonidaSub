@@ -7,10 +7,11 @@ use crate::inline::{
     resolve_target_rect,
 };
 use crate::layered::LayeredRenderer;
+use crate::police::PoliceView;
 use anyhow::{Context, Result};
 use leonida_core::config::{LeonidaConfig, RenderBackend};
 use leonida_core::snapshot::HudSnapshot;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -168,6 +169,48 @@ struct ThreadHandle(HANDLE);
 
 unsafe impl Send for ThreadHandle {}
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PresentedPolice {
+    pub layers: (bool, bool, bool),
+    pub preview: bool,
+}
+
+impl PresentedPolice {
+    fn from_frame(snap: &HudSnapshot, cfg: &LeonidaConfig, preview: bool) -> Self {
+        let layers = if snap.visible {
+            PoliceView::from_hud(snap, cfg).layers()
+        } else {
+            (false, false, false)
+        };
+        Self { layers, preview }
+    }
+
+    fn record(&mut self, next: Self, force: bool) -> bool {
+        std::mem::replace(self, next) != next || force
+    }
+}
+
+#[derive(Default)]
+struct FrameFeedback {
+    preview: bool,
+    dump: bool,
+    draw: Option<PresentedPolice>,
+    error: Option<String>,
+    last_error: Option<Instant>,
+}
+
+impl FrameFeedback {
+    fn failed(&mut self, err: &anyhow::Error) {
+        if self
+            .last_error
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            self.error = Some(format!("{err:#}"));
+            self.last_error = Some(Instant::now());
+        }
+    }
+}
+
 struct OverlayThreadArgs {
     snapshot: Arc<RwLock<HudSnapshot>>,
     config: Arc<RwLock<LeonidaConfig>>,
@@ -177,6 +220,7 @@ struct OverlayThreadArgs {
     options: OverlayHostOptions,
     init_tx: mpsc::Sender<Result<OverlayInitReport>>,
     module_raw: usize,
+    feedback: Arc<Mutex<FrameFeedback>>,
 }
 
 /// Manages the background Win32 DirectComposition overlay thread.
@@ -188,6 +232,7 @@ pub struct OverlayHost {
     alive: Arc<AtomicBool>,
     init_report: OverlayInitReport,
     thread: Option<ThreadHandle>,
+    feedback: Arc<Mutex<FrameFeedback>>,
 }
 
 impl OverlayHost {
@@ -199,6 +244,7 @@ impl OverlayHost {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let overlay_hwnd = Arc::new(AtomicUsize::new(0));
         let alive = Arc::new(AtomicBool::new(false));
+        let feedback = Arc::new(Mutex::new(FrameFeedback::default()));
         let (tx, rx) = mpsc::channel::<Result<OverlayInitReport>>();
 
         let module_raw = retain_self_module().map_or(0usize, |m| m.0 as usize);
@@ -211,6 +257,7 @@ impl OverlayHost {
             options,
             init_tx: tx,
             module_raw,
+            feedback: Arc::clone(&feedback),
         }));
 
         let handle = match unsafe {
@@ -262,6 +309,7 @@ impl OverlayHost {
             alive,
             init_report,
             thread: Some(handle),
+            feedback,
         })
     }
 
@@ -279,6 +327,19 @@ impl OverlayHost {
 
     pub fn snapshot(&self) -> &Arc<RwLock<HudSnapshot>> {
         &self.snapshot
+    }
+
+    pub fn submit(&self, snap: HudSnapshot, preview: bool, force_dump: bool) {
+        let mut frame = self.snapshot.write();
+        *frame = snap;
+        let mut feedback = self.feedback.lock();
+        feedback.preview = preview;
+        feedback.dump |= force_dump;
+    }
+
+    pub fn take_feedback(&self) -> (Option<PresentedPolice>, Option<String>) {
+        let mut feedback = self.feedback.lock();
+        (feedback.draw.take(), feedback.error.take())
     }
 
     pub fn config(&self) -> &Arc<RwLock<LeonidaConfig>> {
@@ -386,15 +447,7 @@ unsafe extern "system" fn overlay_thread_proc(param: *mut c_void) -> u32 {
     let module_raw = {
         let args = Box::from_raw(param.cast::<OverlayThreadArgs>());
         let module_raw = args.module_raw;
-        run_overlay_thread_inner(
-            args.snapshot,
-            args.config,
-            args.stop_flag,
-            args.overlay_hwnd_slot,
-            args.alive,
-            args.options,
-            args.init_tx,
-        );
+        run_overlay_thread_inner(*args);
         module_raw
     };
     if module_raw != 0 {
@@ -403,15 +456,18 @@ unsafe extern "system" fn overlay_thread_proc(param: *mut c_void) -> u32 {
     0
 }
 
-fn run_overlay_thread_inner(
-    snapshot: Arc<RwLock<HudSnapshot>>,
-    config: Arc<RwLock<LeonidaConfig>>,
-    stop_flag: Arc<AtomicBool>,
-    overlay_hwnd_slot: Arc<AtomicUsize>,
-    alive: Arc<AtomicBool>,
-    options: OverlayHostOptions,
-    init_tx: mpsc::Sender<Result<OverlayInitReport>>,
-) {
+fn run_overlay_thread_inner(args: OverlayThreadArgs) {
+    let OverlayThreadArgs {
+        snapshot,
+        config,
+        stop_flag,
+        overlay_hwnd_slot,
+        alive,
+        options,
+        init_tx,
+        feedback,
+        ..
+    } = args;
     struct AliveGuard(Arc<AtomicBool>);
     impl Drop for AliveGuard {
         fn drop(&mut self) {
@@ -481,6 +537,14 @@ fn run_overlay_thread_inner(
     let mut last_rendered_visible = false;
     let mut last_had_hud_content = false;
     let mut last_rect_check = start_time - Duration::from_secs(1);
+    let mut presented = PresentedPolice::default();
+    let mut dump_pending = false;
+    let report_error = |err: &anyhow::Error| feedback.lock().failed(err);
+    let mut report_draw = |draw: PresentedPolice, force: bool| {
+        if presented.record(draw, force) {
+            feedback.lock().draw = Some(draw);
+        }
+    };
 
     while !stop_flag.load(Ordering::Relaxed) {
         unsafe {
@@ -507,8 +571,10 @@ fn run_overlay_thread_inner(
             last_hud_content = None;
             overlay_hwnd_slot.store(0, Ordering::Release);
             destroy_overlay_window(hwnd, class_module);
+            report_draw(PresentedPolice::default(), false);
             if let Ok((new_hwnd, new_mod)) =
                 create_overlay_window(last_rect, options.target_hwnd, desired_backend)
+                    .inspect_err(report_error)
             {
                 hwnd = new_hwnd;
                 class_module = new_mod;
@@ -560,7 +626,10 @@ fn run_overlay_thread_inner(
                     if let Some(r) = current.as_mut() {
                         display_hz = r.display_refresh_hz(rect);
                         if !r.refresh_display_info(rect, &cfg)
-                            || (moved && r.resize(width as u32, height as u32).is_err())
+                            || (moved
+                                && r.resize(width as u32, height as u32)
+                                    .inspect_err(report_error)
+                                    .is_err())
                         {
                             current = None;
                         }
@@ -579,6 +648,7 @@ fn run_overlay_thread_inner(
             if target_eligible && now >= next_retry {
                 current =
                     OverlayRenderer::new(hwnd, last_rect, &cfg, options.force_sdr, active_backend)
+                        .inspect_err(report_error)
                         .ok();
                 if let Some(ref r) = current {
                     display_hz = r.display_refresh_hz(last_rect);
@@ -588,11 +658,20 @@ fn run_overlay_thread_inner(
             }
         }
         let Some(renderer) = current.as_mut() else {
+            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+                report_draw(PresentedPolice::default(), false);
+            }
             thread::sleep(Duration::from_millis(25));
             continue;
         };
 
-        let snap = snapshot.read().clone();
+        let (snap, preview) = {
+            let frame = snapshot.read();
+            let snap = frame.clone();
+            let mut status = feedback.lock();
+            dump_pending |= std::mem::take(&mut status.dump);
+            (snap, status.preview)
+        };
         let hud_content = compute_hud_content_hash(&snap, &cfg);
         let has_hud_content = hud_content.is_some();
         let has_lyrics = renderer.has_active_lyrics(&snap, &cfg);
@@ -622,8 +701,22 @@ fn run_overlay_thread_inner(
             last_hud_content = None;
         }
 
+        // ShowWindowAsync may still be queued, or the pause watchdog may have hidden the HWND.
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            report_draw(
+                PresentedPolice {
+                    preview,
+                    ..Default::default()
+                },
+                !is_shown && std::mem::take(&mut dump_pending),
+            );
+            last_hud_content = None;
+            pacer.sleep(Duration::from_millis(if is_shown { 16 } else { 25 }));
+            continue;
+        }
         if is_shown {
-            let hud_dirty = hud_content != last_hud_content
+            let hud_dirty = dump_pending
+                || hud_content != last_hud_content
                 || snap.visible != last_rendered_visible
                 || has_hud_content != last_had_hud_content;
             let hud_anim_due = hud_animating && (now - last_hud_frame) >= Duration::from_millis(66);
@@ -632,6 +725,7 @@ fn run_overlay_thread_inner(
             if plan.any() {
                 let frame_start = Instant::now();
                 let mut lost = false;
+                let mut hud_presented = false;
 
                 match renderer {
                     OverlayRenderer::DComp(r) if !r.is_single_swapchain() => {
@@ -640,6 +734,7 @@ fn run_overlay_thread_inner(
                                 (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
                             last_overhead_frame = now;
                             if let Err(err) = r.update_overhead_only(&snap, &cfg, dt_overhead) {
+                                report_error(&err);
                                 if OverlayRenderer::device_lost(&err) {
                                     lost = true;
                                 }
@@ -648,6 +743,7 @@ fn run_overlay_thread_inner(
 
                         if !lost && plan.lyrics {
                             if let Err(err) = r.update_lyrics_only(&snap, &cfg) {
+                                report_error(&err);
                                 if OverlayRenderer::device_lost(&err) {
                                     lost = true;
                                 }
@@ -657,8 +753,12 @@ fn run_overlay_thread_inner(
                         if !lost && plan.hud {
                             let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
                             let elapsed_sec = (now - start_time).as_secs_f32();
-                            match r.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
+                            match r
+                                .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
+                                .inspect_err(report_error)
+                            {
                                 Ok(true) => {
+                                    hud_presented = true;
                                     last_hud_frame = now;
                                     last_hud_content = hud_content;
                                     last_rendered_visible = snap.visible;
@@ -672,8 +772,12 @@ fn run_overlay_thread_inner(
                     OverlayRenderer::DComp(r) => {
                         let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
                         let elapsed_sec = (now - start_time).as_secs_f32();
-                        match r.render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec) {
+                        match r
+                            .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
+                            .inspect_err(report_error)
+                        {
                             Ok(true) => {
+                                hud_presented = true;
                                 last_hud_frame = now;
                                 last_overhead_frame = now;
                                 last_hud_content = hud_content;
@@ -687,8 +791,12 @@ fn run_overlay_thread_inner(
                     OverlayRenderer::Layered(r) => {
                         let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
                         let elapsed_sec = (now - start_time).as_secs_f32();
-                        match r.render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec) {
+                        match r
+                            .render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec)
+                            .inspect_err(report_error)
+                        {
                             Ok(true) => {
+                                hud_presented = true;
                                 last_hud_frame = now;
                                 last_overhead_frame = now;
                                 last_hud_content = hud_content;
@@ -701,6 +809,12 @@ fn run_overlay_thread_inner(
                     }
                 }
 
+                if hud_presented {
+                    report_draw(
+                        PresentedPolice::from_frame(&snap, &cfg, preview),
+                        std::mem::take(&mut dump_pending),
+                    );
+                }
                 if lost {
                     current = None;
                 } else {
@@ -731,6 +845,7 @@ fn run_overlay_thread_inner(
     overlay_hwnd_slot.store(0, Ordering::Release);
     drop(current);
     destroy_overlay_window(hwnd, class_module);
+    report_draw(PresentedPolice::default(), false);
     unsafe {
         CoUninitialize();
     }
@@ -866,6 +981,43 @@ mod tests {
     use crate::overhead::OverheadAnimator;
     use leonida_core::panel::Settings;
     use leonida_core::snapshot::OverheadCaption;
+
+    #[test]
+    fn presentation_tracks_drawn_layers_preview_and_forced_samples() {
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.police.visible = true;
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "All units".into();
+        let mut cfg = LeonidaConfig::default();
+        let mut previous = PresentedPolice::default();
+        let draw = PresentedPolice::from_frame(&snap, &cfg, false);
+        assert_eq!(draw.layers, (false, false, true));
+        assert!(previous.record(draw, false));
+        assert!(!previous.record(draw, false));
+        assert!(previous.record(draw, true));
+        assert!(previous.record(PresentedPolice::from_frame(&snap, &cfg, true), false));
+        snap.visible = false;
+        assert_eq!(
+            PresentedPolice::from_frame(&snap, &cfg, false),
+            PresentedPolice::default()
+        );
+        snap.visible = true;
+        cfg.render.opacity = 0.0;
+        assert_eq!(
+            PresentedPolice::from_frame(&snap, &cfg, false),
+            PresentedPolice::default()
+        );
+        cfg.render.opacity = 1.0;
+        cfg.police.show_caption = false;
+        assert_eq!(
+            PresentedPolice::from_frame(&snap, &cfg, false),
+            PresentedPolice::default()
+        );
+    }
 
     #[test]
     fn static_hud_keeps_tracking_speech_until_fade_out_finishes() {

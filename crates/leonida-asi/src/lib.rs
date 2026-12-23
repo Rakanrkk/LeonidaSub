@@ -105,7 +105,6 @@ struct Session {
     pause_watch: Option<PauseWatch>,
     hidden_until: Option<Instant>,
     overlay: Option<OverlayHost>,
-    overlay_snapshot: Arc<RwLock<HudSnapshot>>,
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
@@ -173,7 +172,6 @@ impl Session {
             pause_watch,
             hidden_until: None,
             overlay: None,
-            overlay_snapshot: Arc::new(RwLock::new(HudSnapshot::default())),
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
@@ -268,6 +266,20 @@ impl Session {
 
     fn tick(&mut self, vh: &ViceHook) {
         let engine = &mut self.engine;
+        if let Some(overlay) = &self.overlay {
+            OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+            let (draw, error) = overlay.take_feedback();
+            if let Some(error) = error {
+                engine.logger.line(&format!("[OVERLAY_ERR] {error}"));
+            }
+            if let Some(draw) = draw {
+                let (card, banner, caption) = draw.layers;
+                engine.logger.line(&format!(
+                    "[M3_DRAW] card={card} banner={banner} caption={caption} preview={}",
+                    draw.preview
+                ));
+            }
+        }
         if HIDE_ON_INTERRUPT.swap(false, Ordering::AcqRel) {
             self.hidden_until = Some(Instant::now() + Duration::from_millis(300));
         }
@@ -290,7 +302,7 @@ impl Session {
         {
             if let Some(target_hwnd) = find_game_window() {
                 match OverlayHost::start(
-                    Arc::clone(&self.overlay_snapshot),
+                    Arc::new(RwLock::new(HudSnapshot::default())),
                     Arc::clone(&self.overlay_config),
                     OverlayHostOptions {
                         target_hwnd,
@@ -323,7 +335,8 @@ impl Session {
                         self.overlay = Some(overlay);
                     }
                     Err(err) => {
-                        let message = format!("Overlay: init failed: {err:#}, retrying");
+                        let message =
+                            format!("[OVERLAY_ERR] Overlay: init failed: {err:#}, retrying");
                         if self.last_overlay_error.as_ref() != Some(&message) {
                             engine.logger.line(&message);
                             self.last_overlay_error = Some(message);
@@ -394,8 +407,8 @@ impl Session {
                 channels.unwrap_or(&Default::default()),
             ));
         }
-        *self.overlay_snapshot.write() = self.current_snap.clone();
-        if self.overlay.is_some() {
+        if let Some(overlay) = &self.overlay {
+            overlay.submit(self.current_snap.clone(), smoke_on, force_dump);
             if let Some(watch) = &self.pause_watch {
                 watch.pulse();
             }

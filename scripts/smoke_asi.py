@@ -27,9 +27,9 @@ class Dispatch(NamedTuple):
     audio_id: str
     duration_ms: int
 
-    def hit(self, wanted: int) -> str:
+    def hit(self, wanted: int, via: str = "Phrase") -> str:
         return (
-            f"[M3_HIT] W={wanted} via=Phrase wave={self.wave:08X} id={self.audio_id}"
+            f"[M3_HIT] W={wanted} via={via} wave={self.wave:08X} id={self.audio_id}"
             f" t=0.88/{self.duration_ms / 1000:.2f} caption=true metadata=true"
         )
 
@@ -101,14 +101,82 @@ def verify_startup(data: str, resolved: int, *, require_dispatch: bool = False) 
     print("Verified", expected, flush=True)
 
 
-def private_desktop():
+def run_on_private_desktop(profile, quiet_seconds, work):
+    # The plugin creates its overlay on another thread. Both HWNDs must share a desktop.
+    class StartupInfo(c.Structure):
+        _fields_ = [
+            ("cb", w.DWORD),
+            ("lpReserved", w.LPWSTR),
+            ("lpDesktop", w.LPWSTR),
+            ("lpTitle", w.LPWSTR),
+            ("position_size_and_flags", w.DWORD * 8),
+            ("wShowWindow", w.WORD),
+            ("cbReserved2", w.WORD),
+            ("lpReserved2", w.LPVOID),
+            ("std_handles", w.HANDLE * 3),
+        ]
+
+    class ProcessInfo(c.Structure):
+        _fields_ = [
+            ("process", w.HANDLE),
+            ("thread", w.HANDLE),
+            ("pid", w.DWORD),
+            ("tid", w.DWORD),
+        ]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
     user32 = c.WinDLL("user32", use_last_error=True)
     user32.CreateDesktopW.restype = w.HANDLE
-    desk = user32.CreateDesktopW(
-        f"LeonidaTest{os.getpid()}", None, None, 0, 0x1FF, None
-    )
-    if not desk or not user32.SetThreadDesktop(w.HANDLE(desk)):
+    desktop = f"LeonidaTest{os.getpid()}"
+    desk = user32.CreateDesktopW(desktop, None, None, 0, 0x1FF, None)
+    if not desk:
         raise c.WinError(c.get_last_error())
+    try:
+        args = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--host",
+            profile,
+            str(quiet_seconds),
+        ]
+        command = c.create_unicode_buffer(subprocess.list2cmdline(args))
+        start = StartupInfo(cb=c.sizeof(StartupInfo), lpDesktop=desktop)
+        child = ProcessInfo()
+        if not kernel.CreateProcessW(
+            sys.executable,
+            command,
+            None,
+            None,
+            False,
+            0,
+            None,
+            str(work),
+            c.byref(start),
+            c.byref(child),
+        ):
+            raise c.WinError(c.get_last_error())
+        process = w.HANDLE(child.process)
+        kernel.CloseHandle(w.HANDLE(child.thread))
+        try:
+            timeout = 75 + quiet_seconds
+            result = kernel.WaitForSingleObject(process, timeout * 1000)
+            if result == 0x102:
+                kernel.TerminateProcess(process, 1)
+                kernel.WaitForSingleObject(process, 5000)
+                raise subprocess.TimeoutExpired(args, timeout)
+            code = w.DWORD()
+            if result or not kernel.GetExitCodeProcess(process, c.byref(code)):
+                raise c.WinError(c.get_last_error())
+            if code.value:
+                raise subprocess.CalledProcessError(code.value, args)
+        finally:
+            kernel.CloseHandle(process)
+    finally:
+        user32.CloseDesktop(w.HANDLE(desk))
+
+
+def desktop_ui():
+    user32 = c.WinDLL("user32", use_last_error=True)
     user32.SetThreadDpiAwarenessContext.restype = w.HANDLE
     if not user32.SetThreadDpiAwarenessContext(w.HANDLE(-4)):
         raise c.WinError(c.get_last_error())
@@ -156,7 +224,7 @@ def create_test_window(user32):
 
 
 def overlay_visible(ui, target, width, height):
-    overlay = ui.FindWindowW("LeonidaSubInlineOverlay", None)
+    overlay = ui.FindWindowW("LeonidaSubDCompOverlay", None)
     if not overlay or ui.GetWindow(w.HWND(overlay), 4) != target:  # GW_OWNER
         return False
     rect = w.RECT()
@@ -225,10 +293,18 @@ def scanner_fixture():
     ptr(0x8C08, phrase)
     for item in (0x8D00, phrase):
         ptr(item, 0x2100)
-        ptr(item + 0x260, active)
     array(scanner + 0x258, 0x8700, active, 1, 4)
-    ptr(active + 0x1A8, scanner + 0x248)
     ptr(active + 0x1C8, player)
+    array(scanner + 0x55D0, 0x8780, active, 0, 4)
+    entries = 0x8680
+    put(scanner + 0x53A0, "IIQ", 3, 0, base + entries)
+    # The first entry has expired. The second is still playing on the shared entity.
+    put(entries + 0x18, "QQIB", base + active, 0, 1, 1)
+    pool, flags = 0x2500, 0x2600
+    ptr(pool, active)
+    put(pool + 8, "III", 0x2C0, 1, 1)
+    put(pool + 0x28, "QI", base + flags, 0x1FFFF)
+    put(flags, "I", 0x1FFFF)
 
     slot, req = 582, 15
     bucket, sound, request = 0xB000, 0x40000 + 608 * slot, 0xD0000 + 1600 * req
@@ -251,7 +327,17 @@ def scanner_fixture():
         preloading: bool = False,
         bound: bool = True,
         request_clip: Dispatch | None = None,
+        via: str = "Phrase",
     ):
+        shared = via in ("Shared", "OneShot")
+        put(scanner + 0x5398, "H", int(not shared))
+        put(scanner + 0x260, "H", int(not shared))
+        put(scanner + 0x55D8, "H", int(shared))
+        put(scanner + 0x53A4, "I", 2 if via == "OneShot" else 0)
+        for item in (0x8D00, phrase):
+            put(item + 0x260, "Q", 0 if shared else base + active)
+        ptr(active + 0x1A8, scanner + (0x55C0 if shared else 0x248))
+        put(0x2300, "Q", base + pool if shared else 0)
         current = int(not first)
         put(sentence + 0x88, "ii", current, current)
         put(0x8D54, "I", 5 if first else 6)
@@ -274,7 +360,7 @@ def scanner_fixture():
 def host(with_view: bool, quiet_seconds: int):
     kernel = c.WinDLL("kernel32", use_last_error=True)
     kernel.SetErrorMode(3)
-    ui = private_desktop()
+    ui = desktop_ui()
     target = create_test_window(ui)
     image, play, stop = scanner_fixture()
     hook = c.CDLL(str(Path("ViceHook.dll").resolve()))
@@ -348,23 +434,29 @@ def host(with_view: bool, quiet_seconds: int):
         def presented(state):
             return state, lambda d: f"[M3_DRAW] {state}" in d
 
-        def checkpoint(name, expected, *, hold=0.0, match=None):
+        def checkpoint(name, expected, *, hold=0.0, match=None, signal=None):
             # Pause requests a fresh sample and presentation log even if no layer changed.
             hook.hotkey(19)
             start = time.monotonic()
 
             def check(data):
                 draws = re.findall(r"\[M3_DRAW\] ([^\r\n]+)", data)
-                if any(not draw.startswith(expected) for draw in draws):
-                    raise RuntimeError(f"{name}: expected {expected}, saw {draws}")
+                # A presentation queued before the hotkey can finish on the render thread.
+                seen = False
+                for draw in draws:
+                    if draw.startswith(expected):
+                        seen = True
+                    elif seen:
+                        raise RuntimeError(f"{name}: expected {expected}, saw {draws}")
                 hits = data.count("[M3_HIT]")
                 if hits and (hits != 1 or match is None or match not in data):
                     raise RuntimeError(
                         f"{name}: unexpected dispatch match\n{data[-800:]}"
                     )
                 return (
-                    bool(draws)
+                    seen
                     and hits == int(match is not None)
+                    and (signal is None or signal in data)
                     and time.monotonic() - start >= hold
                 )
 
@@ -374,7 +466,10 @@ def host(with_view: bool, quiet_seconds: int):
         caption = "card=false banner=false caption=true preview=false"
         intel = "card=true banner=false caption=true preview=false"
         board = "card=true banner=false caption=false preview=false"
-        yield "fresh loader after early unload", lambda d: "DB Ready:" in d
+        yield (
+            "fresh loader and DComp host after early unload",
+            lambda d: "DB Ready:" in d and "Overlay: host OK backend=dcomp" in d,
+        )
 
         def settings():
             return tomllib.loads(cfg.read_text(encoding="utf-8"))
@@ -546,6 +641,21 @@ def host(with_view: bool, quiet_seconds: int):
                 in d
             ),
         )
+        play(2169254, PHASE, via="Shared")
+        yield checkpoint(
+            "unregistered shared speech stays hidden",
+            hidden,
+            signal="[M3] W=2 reports=0 playing=0 db=true",
+        )
+        play(2169254, PHASE, via="OneShot")
+        yield checkpoint(
+            "registered speech without a report or scanner entity",
+            caption,
+            match=PHASE.hit(2, "OneShot"),
+            signal=f"[M3_START] W=2 via=OneShot wave={PHASE.wave:08X} clock=audio elapsed_ms=882",
+        )
+        play(2169254, PHASE, PHASE.duration_ms, via="OneShot")
+        yield checkpoint("registered speech ends on the audio clock", hidden)
         play(2169255, PHASE, first=True, preloading=True)
         yield checkpoint("preloaded phrase stays hidden", hidden)
         play(2169255, PHASE, first=True, bound=False)
@@ -669,7 +779,7 @@ def host(with_view: bool, quiet_seconds: int):
         yield (
             "replacement owner",
             lambda d: (
-                f"InlineDComp OK hwnd=0x{replacement:X}" in d
+                "Overlay: host OK backend=dcomp" in d
                 and "[M3_DRAW] card=true" in d
                 and overlay_visible(ui, replacement, 1920, 1080)
             ),
@@ -685,7 +795,7 @@ def host(with_view: bool, quiet_seconds: int):
             "new dispatch",
             lambda d: VEHICLE.hit(2) in d and f"[M3_DRAW] {intel}" in d,
         )
-        if log.read_text(encoding="utf-8").count("Overlay: InlineDComp OK") != 2:
+        if log.read_text(encoding="utf-8").count("Overlay: host OK backend=dcomp") != 2:
             raise RuntimeError("Unexpected number of overlay creations")
 
         for key in (27, 207, 9):  # Escape, controller Menu, Alt+Tab
@@ -848,7 +958,7 @@ def host(with_view: bool, quiet_seconds: int):
     )
     wait_until(
         "overlay closed on fiber deletion",
-        lambda: not ui.FindWindowW("LeonidaSubInlineOverlay", None),
+        lambda: not ui.FindWindowW("LeonidaSubDCompOverlay", None),
     )
 
 
@@ -1036,18 +1146,7 @@ def main():
                 cwd=work,
                 check=True,
             )
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(Path(__file__).resolve()),
-                    "--host",
-                    profile,
-                    str(args.quiet_seconds),
-                ],
-                cwd=work,
-                check=True,
-                timeout=75 + args.quiet_seconds,
-            )
+            run_on_private_desktop(profile, args.quiet_seconds, work)
 
 
 if __name__ == "__main__":

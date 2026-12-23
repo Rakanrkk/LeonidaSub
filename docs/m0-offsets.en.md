@@ -22,9 +22,9 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 
 | Check | What the count means |
 | --- | --- |
-| `verify-all` | The script checks that each of the 18 runtime signatures and 5 diagnostic signatures matches exactly once at the expected RVA. It also checks 11 audio references. |
-| Plugin startup log `anchors=21/21` | The plugin resolved 21 addresses from the `.text` section of the loaded image. A single signature can yield several addresses, and two radio signatures share the same manager. |
-| Private desktop test `anchors=9/21` | [smoke_asi.py](../scripts/smoke_asi.py) creates only the 9 targets needed for the police radio test. |
+| `verify-all` | Each of the 22 runtime signatures and 5 diagnostic signatures matches once at its expected RVA. The script also checks 17 audio references. |
+| Full startup log `anchors=25/25` | The plugin resolved 25 addresses from the loaded image’s `.text` section. A signature can yield several addresses, and two radio signatures share the same manager. |
+| Private desktop test `anchors=12/25` | [smoke_asi.py](../scripts/smoke_asi.py) creates the 12 targets needed for the police radio test. |
 
 The startup count shows how many addresses the plugin resolved. Check the playback logs for subtitle matches on each channel.
 
@@ -63,8 +63,12 @@ The table below omits the `PAT_` prefix used in [anchors.rs](../crates/leonida-a
 | `ACTIVE_SPEECH_POOL` | `0x5213461` | `g_ActiveSpeechPool_slot` `0x7BC85C8` |
 | `SCANNER_SUBMIXES` | `0x5CB29B8` | `g_RadioClockMgr_slot` `0xA924088`, `ScannerFE` `0xAA3692E`, `ScannerPos` `0xAA36930` |
 | `SUBMIX_REFCOUNT` | `0x13D554` | `g_RadioClockMgr_slot` `0xA924088` |
+| `SCANNER_PED_POOL` | `0x5B9BE24` | `ScannerPedPool` `0x99FB0A0` |
+| `SCANNER_VEHICLE_POOL` | `0x5BA1AF4` | `ScannerVehiclePool` `0x9E2F3F0` |
+| `PED_VEHICLE` | `0x587BFF3` | Via `0x4DD7540` → `PedComponents` stride `0xABBEECC`, index table pointer slot `0xABBEED8`, component pool pointer slot `0xABBEEE8` |
+| `SCANNER_LISTENERS` | `0x4EA6020` | `ScannerListeners` `0xAB73C10` |
 
-See `ResolvedAnchors::resolve` for the full byte patterns and relative displacement calculations. The script reads the signatures from the same file. `verify-all` also checks the scanner instance, sound pool, slot stride, vtables, active speech pool, mixer and receiver indices.
+See `ResolvedAnchors::resolve` for the byte patterns and relative displacement calculations. The script reads the same patterns. The vehicle component lookup has two identical implementations, so the probe follows a unique call site and cross-checks the three addresses.
 
 The next 5 signatures appear only in `DIAGNOSTIC_AOBS` in the static analysis script. They do not count toward the startup total. The plugin uses a reference near the report cancellation function to locate the police scanner instance. It does not cancel reports while collecting subtitles.
 
@@ -203,9 +207,27 @@ The phrase factory at `0x1A20750` constructs speech (vtable `0x631D310`) or task
 | `ScannerFE` `0xAA3692E` | `0x5CB29CB` | `0x5CB2D86`, speech to foreground | `0xB9A3B6` |
 | `ScannerPos` `0xAA36930` | `0x5CB288F` | `0x5CB29E7`, foreground to spatial | `0xB9A28C` |
 
-The vehicle path at `0xC034E0` and pedestrian path at `0xB99F40` pass the emitter at audio entity offset `+0x68` to `0xB99F80`. At `0xC03505` the vehicle calls `0x506C6B0`. Both paths use `0x4DA28F0` to check audio entity flags. The foreground handle lives at `+0x18`. Leaving the foreground requests a stop at `0xB9A155`. The spatial path at `0xB99FDE` through `0xB99FEB` compares squared distance with the square of the maximum distance from settings offset `+0x14`. It creates a spatial sound at `+0x10` when in range and requests a stop at `0xB9A25C` when out of range.
+The game iterates the pedestrian and vehicle pools at `0x5486F90` and `0xC03390`. Entries span `0xA8` bytes. A slot is live when `(flags[i] & mask) == mask`, with the flags pointer at `+0x28` and mask at `+0x30`. Pedestrian and vehicle vtables `0x65AA3D0` and `0x662DC70` point from `+0x10` to `0xB99F40` and `0xC034E0`, respectively. Both pass the receiver at audio entity offset `+0x68` to `0xB99F80`.
 
-The emitter writes the index at initialization parameter offset `+0x382`. `0x467655` takes the low byte. At internal parameter offset `+0x85`, `0x4FF8637` reads the byte for sign extension. `0x13D547` stores the result in the sound subclass with vtable `0x65F7E20` at offset `+0x234`. The field is specific to that subclass. Reading it directly on the shared `audSound` header or on `audSpeechSound` would be invalid.
+| Audio entity offset | Meaning |
+| --- | --- |
+| `+0x70` | Owner pointer. The owner’s position is at its own `+0x70`. The decoder at `0x4DC3790` multiplies the trailing signed grid coordinates by the vector at `0x6159C90`, `(32, 32, 0, 0)`, then adds the local coordinates. |
+| `+0x78`, `+0x80` | Spatial and foreground sound handles. Moving out of range requests a spatial stop at `0xB9A25C`. Leaving the foreground requests a foreground stop at `0xB9A155`. |
+| `+0x88` | Settings pointer. The level at settings offset `+0x04` passes through `0x4E63040`, which accepts −300 to 24 dB. The plugin excludes the lower endpoint. Offset `+0x14` holds the maximum distance. The game compares squared distances at `0xB99FDE` through `0xB99FEB`. |
+
+`0x4DA31B0` resolves handles against generation table `+0x6208` or `+0x7608`. Sound offset `+0x7E` selects a bucket with stride `0x8AD0`. Offset `+0xD4` indexes the request table at bucket offset `+0x8AC0`. At request offset `+0x63A`, `0x4A79AC` sets the start bit `0x01`, `0x951A2F` sets the stop bit `0x04`, and another stop path at `0x951A92` also sets `0x20`. The plugin requires `(flags & 0x25) == 1` and checks the generation before and after reading.
+
+The ID at player offset `+0x9C` selects the vehicle component. When component offset `+0x10` has bit `0x20` set, `+0x898` points to the occupied vehicle. At zero stars, Auto selects a qualifying receiver in this order.
+
+| Log reason | Owner |
+| --- | --- |
+| `vehicle_fe` | Foreground sound on the occupied vehicle. If the player pointer is missing, a native can confirm vehicle occupancy without identifying the vehicle. |
+| `vehicle_pos` | Spatial sound on a vehicle. |
+| `ped_pos` | Spatial sound on a pedestrian other than the player. |
+
+A pedestrian foreground sound or a submix count alone cannot establish reception. With the player pointer available, a foreground vehicle sound must belong to the occupied vehicle.
+
+For spatial sounds, `0x4EA5F40` checks both listeners at `0xAB73C10 + 0x30 + i × 0x10B0`. The weight at `+0x1080` must exceed the constant at `0x5FC6F14` (`1e-5`). The routine at `0x4DAF1A0` reads the point count at `+0x280` and world positions at `+0x1A0 + j × 0x90`. The minimum squared distance from the sound owner must be within the squared range. Without a valid listener, spatial sounds do not qualify. The log rounds `listener_m` to metres.
 
 | Mixer field | Interpretation |
 | --- | --- |
@@ -213,9 +235,9 @@ The emitter writes the index at initialization parameter offset `+0x382`. `0x467
 | `+0x14`, `+0x18` | Submix count and array pointer. Each record spans `0x820` bytes. Its index at `+0x7D4` must match the requested index. |
 | `+0x7E0` | Sound binding count. `0x180E746` initializes it to zero, `0x13D566` increments it on binding and `0x4DE2D31` decrements it on destruction. `0x180E2B0` queues routing commands without increasing this count. |
 
-The probe copies just the relevant fields from the mixer header and both records without taking game locks. Missing signatures, invalid indices, unreadable pointers or invalid counts limit Auto to wanted calls. Each sound pool bucket spans `0x8AD0` bytes. The bitmap at `+0x6000` is set at `0x25A258D` and cleared at `0x4DDE758`. Capacity is at `+0x8AA8` and the sound array pointer at `+0x8AB8`. A bitmap walk still visits active sounds. Reading the counters takes constant work regardless of the number of sounds.
+The receiver passes the low byte of parameter `+0x382` through `0x467655`. At `0x203582`, the sound definition can match a hash at submix offset `+0x810`. The instruction at `0x2035D4` overrides parameter `+0x85`. The binding count rises before resource allocation at `0x13D586` and the playback command at `0x13D5D6`. The receiver handle may refer to a parent sound. The submix index at `+0x234` applies only to the sound subclass with vtable `0x65F7E20`.
 
-Direct references show no separate foreground receiver activated by wanted stars. Speech has other outputs, so these counts alone cannot establish what players hear while stars flash. A binding can briefly precede playback or outlive a stop request. At `W>0`, new calls and tactical updates qualify regardless of receiver state.
+Counts only narrow the search. A persistent foreground count cannot establish that the player heard dispatch. Static checks confirm fields and call paths. Final volume also depends on mixing and the output device. At `W>0`, new calls and tactical updates qualify regardless of receiver state.
 
 ## Subtitle size and font references
 

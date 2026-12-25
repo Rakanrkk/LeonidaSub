@@ -286,6 +286,41 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
     Ok(extracted)
 }
 
+pub fn load_local_index(search_dirs: &[PathBuf]) -> Option<TranslationsIndex> {
+    for dir in search_dirs {
+        let candidate = dir.join("index.json");
+        if candidate.is_file() {
+            if let Ok(text) = fs::read_to_string(&candidate) {
+                if let Ok(index) = serde_json::from_str::<TranslationsIndex>(&text) {
+                    return Some(index);
+                }
+            }
+        }
+        if let Some(parent) = dir.parent() {
+            let parent_cand = parent.join("index.json");
+            if parent_cand.is_file() {
+                if let Ok(text) = fs::read_to_string(&parent_cand) {
+                    if let Ok(index) = serde_json::from_str::<TranslationsIndex>(&text) {
+                        return Some(index);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn fetch_index_with_search(search_dirs: &[PathBuf]) -> Result<(TranslationsIndex, bool)> {
+    let (index, online) = fetch_index()?;
+    if online {
+        return Ok((index, true));
+    }
+    if let Some(local) = load_local_index(search_dirs) {
+        return Ok((local, false));
+    }
+    Ok((index, false))
+}
+
 pub fn fetch_language_packs(
     dst_db_dir: &Path,
     locales: &[String],
@@ -295,7 +330,30 @@ pub fn fetch_language_packs(
     if locales.is_empty() {
         return Ok(Vec::new());
     }
-    let (index, _) = fetch_index()?;
+    let mut search = vec![dst_db_dir.to_path_buf()];
+    search.extend(local_search_dirs.iter().cloned());
+    if let Ok(cwd) = std::env::current_dir() {
+        search.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            search.push(parent.to_path_buf());
+        }
+    }
+    let (index, _) = fetch_index_with_search(&search)?;
+    fetch_language_packs_with_index(dst_db_dir, locales, &search, force, &index)
+}
+
+pub fn fetch_language_packs_with_index(
+    dst_db_dir: &Path,
+    locales: &[String],
+    search: &[PathBuf],
+    force: bool,
+    index: &TranslationsIndex,
+) -> Result<Vec<InstalledPackSummary>> {
+    if locales.is_empty() {
+        return Ok(Vec::new());
+    }
     let languages_dir = dst_db_dir.join("languages");
     let mut results = Vec::new();
 
@@ -325,7 +383,7 @@ pub fn fetch_language_packs(
             continue;
         }
 
-        let Some(bundle) = find_bundle_for_locale(&index, locale) else {
+        let Some(bundle) = find_bundle_for_locale(index, locale) else {
             if locale.eq_ignore_ascii_case("zh-Hans") {
                 continue;
             }
@@ -335,19 +393,8 @@ pub fn fetch_language_packs(
             );
         };
 
-        let mut search = vec![dst_db_dir.to_path_buf()];
-        search.extend(local_search_dirs.iter().cloned());
-        if let Ok(cwd) = std::env::current_dir() {
-            search.push(cwd);
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                search.push(parent.to_path_buf());
-            }
-        }
-
         let (zip_path, source, _temp_guard) =
-            if let Some(local) = find_local_zip(&bundle.filename, &search) {
+            if let Some(local) = find_local_zip(&bundle.filename, search) {
                 let bytes = fs::read(&local)?;
                 let digest = sha256_hex(&bytes);
                 if digest.eq_ignore_ascii_case(&bundle.sha256) {
@@ -517,5 +564,115 @@ mod tests {
             safe_rel_path("ko/radio.sqlite").unwrap(),
             PathBuf::from("ko/radio.sqlite")
         );
+    }
+
+    fn make_stored_zip(entry_name: &str, data: &[u8]) -> Vec<u8> {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let crc = !crc;
+        let name = entry_name.as_bytes();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name);
+        let cd_size = out.len() as u32 - cd_offset;
+
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn offline_fetch_language_packs_uses_local_index_and_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let zip_bytes = make_stored_zip("ko/radio.sqlite", b"sqlite-stub");
+        let digest = sha256_hex(&zip_bytes);
+        fs::write(dir.path().join("pack.ko.zip"), &zip_bytes).unwrap();
+
+        let index = TranslationsIndex {
+            schema_version: 1,
+            release_tag: "v-test".to_string(),
+            locales: BTreeMap::new(),
+            locale_fallbacks: BTreeMap::new(),
+            packs: vec![PackEntry {
+                locale: "ko".to_string(),
+                native_name: "한국어".to_string(),
+                resource_id: "radio".to_string(),
+                audio_revision: String::new(),
+                subtitle_revision: String::new(),
+                tier: String::new(),
+                coverage: Coverage::default(),
+                bundle_zip: Some(BundleZip {
+                    filename: "pack.ko.zip".to_string(),
+                    url: "https://example.invalid/pack.ko.zip".to_string(),
+                    sha256: digest,
+                    bytes: zip_bytes.len() as u64,
+                }),
+            }],
+        };
+        fs::write(
+            dir.path().join("index.json"),
+            serde_json::to_string(&index).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_local_index(&[dir.path().to_path_buf()]).unwrap();
+        let installed = fetch_language_packs_with_index(
+            &db_dir,
+            &["ko".to_string()],
+            &[dir.path().to_path_buf()],
+            false,
+            &loaded,
+        )
+        .unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].source, "local-zip");
+        assert!(db_dir.join("languages/ko/radio.sqlite").is_file());
     }
 }

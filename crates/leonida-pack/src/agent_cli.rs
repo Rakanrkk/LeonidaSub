@@ -250,6 +250,52 @@ pub struct InstallOutput {
     pub hints: Vec<String>,
 }
 
+fn install_pengvin_plugin(mods_dir: &Path, exe_dir: Option<&Path>) -> Result<PathBuf> {
+    let mod_dir = mods_dir.join(PENGVIN_MOD_ID);
+    fs::create_dir_all(&mod_dir)?;
+    let mod_toml = mod_dir.join("mod.toml");
+    let bundled_toml = exe_dir.map(|d| d.join("pengvin").join(PENGVIN_MOD_ID).join("mod.toml"));
+    if let Some(src_toml) = bundled_toml.filter(|p| p.is_file() && p != &mod_toml) {
+        fs::copy(src_toml, &mod_toml)?;
+    } else if !mod_toml.is_file() {
+        fs::write(
+            &mod_toml,
+            concat!(
+                "name = \"LeonidaSub\"\n",
+                "version = \"",
+                env!("CARGO_PKG_VERSION"),
+                "\"\n",
+                "author = \"LeonidaSub Contributors\"\n",
+                "description = \"Real-time 4-channel subtitles & tactical police dispatch HUD\"\n",
+                "library = \"libleonidasub_pengvin.so\"\n",
+                "abi = \"1.8\"\n",
+                "enabled = false\n"
+            ),
+        )?;
+    }
+    let so_dst = mod_dir.join(PENGVIN_LIBRARY);
+    if let Some(src_dir) = exe_dir {
+        let src_so = [
+            src_dir.join(PENGVIN_LIBRARY),
+            src_dir
+                .join("pengvin")
+                .join(PENGVIN_MOD_ID)
+                .join(PENGVIN_LIBRARY),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        if let Some(src_so) = src_so {
+            if src_so != so_dst {
+                fs::copy(&src_so, &so_dst)?;
+            }
+        }
+    }
+    if !so_dst.is_file() {
+        bail!("missing libleonidasub_pengvin.so beside leonidasub-pack");
+    }
+    Ok(so_dst)
+}
+
 pub fn cmd_install(
     explicit: Option<&Path>,
     _yes: bool,
@@ -270,34 +316,10 @@ pub fn cmd_install(
 
     let mut vicehook_ini_updated = false;
     let mut pengvin_enabled = false;
+    let mut hints = target.hints;
     let plugin_path = match target.kind {
         RuntimeKind::PengVIn => {
-            let mod_dir = target.mods.join(PENGVIN_MOD_ID);
-            fs::create_dir_all(&mod_dir)?;
-            let mod_toml = mod_dir.join("mod.toml");
-            if !mod_toml.is_file() {
-                fs::write(
-                    &mod_toml,
-                    concat!(
-                        "name = \"LeonidaSub\"\n",
-                        "version = \"",
-                        env!("CARGO_PKG_VERSION"),
-                        "\"\n",
-                        "author = \"LeonidaSub Contributors\"\n",
-                        "description = \"Real-time 4-channel subtitles & tactical police dispatch HUD\"\n",
-                        "library = \"libleonidasub_pengvin.so\"\n",
-                        "abi = \"1.8\"\n",
-                        "enabled = false\n"
-                    ),
-                )?;
-            }
-            let so_dst = mod_dir.join(PENGVIN_LIBRARY);
-            if let Some(src_dir) = &exe_dir {
-                let src_so = src_dir.join(PENGVIN_LIBRARY);
-                if src_so.is_file() && src_so != so_dst {
-                    fs::copy(&src_so, &so_dst)?;
-                }
-            }
+            let so_dst = install_pengvin_plugin(&target.mods, exe_dir.as_deref())?;
             enable_pengvin_mod(&target.mods)?;
             pengvin_enabled = true;
             so_dst
@@ -305,20 +327,37 @@ pub fn cmd_install(
         _ => {
             fs::create_dir_all(&target.mods)?;
             let asi_dst = resolve_plugin_dest(&target.mods, "LeonidaSub.asi");
+            let mut found_src = false;
             if let Some(src_dir) = &exe_dir {
-                let src_asi = src_dir.join("LeonidaSub.asi");
-                if src_asi.is_file() && src_asi != asi_dst {
-                    fs::copy(&src_asi, &asi_dst)?;
+                let src_asi = [
+                    src_dir.join("LeonidaSub.asi"),
+                    src_dir.join("LeonidaSub.dll"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                if let Some(src_asi) = src_asi {
+                    found_src = true;
+                    if src_asi != asi_dst {
+                        fs::copy(&src_asi, &asi_dst)?;
+                    }
                 }
             }
-            if target.kind == RuntimeKind::WineProton {
+            if !found_src {
+                if !asi_dst.is_file() {
+                    bail!("missing LeonidaSub.asi beside leonidasub-pack");
+                }
+                hints.push(
+                    "no new LeonidaSub.asi payload found beside leonidasub-pack; kept existing plugin binary".to_string(),
+                );
+            }
+            if matches!(target.kind, RuntimeKind::WineProton | RuntimeKind::WinMac) {
                 vicehook_ini_updated = ensure_vicehook_in_frame(&target.mods.join("ViceHook.ini"))?;
             }
             asi_dst
         }
     };
 
-    let db_dir = target.mods.join("LeonidaSub/db");
+    let db_dir = target.mods.join("LeonidaSub").join("db");
     fetch::cmd_fetch(&db_dir, include_police, false, extract_npc_fn)?;
     if !req_langs.is_empty() {
         let mut search_dirs = Vec::new();
@@ -326,6 +365,14 @@ pub fn cmd_install(
             search_dirs.push(d.clone());
         }
         langs::fetch_language_packs(&db_dir, req_langs, &search_dirs, false)?;
+    }
+
+    let cfg_path = target.mods.join("LeonidaSub.toml");
+    if !cfg_path.is_file() && !req_langs.is_empty() {
+        fs::write(
+            &cfg_path,
+            format!("[general]\nlanguage = \"{}\"\n", req_langs[0].trim()),
+        )?;
     }
 
     let mut radio_indexed = false;
@@ -346,7 +393,7 @@ pub fn cmd_install(
         pengvin_enabled,
         radio_indexed,
         languages: discover_languages(&db_dir),
-        hints: target.hints,
+        hints,
     };
 
     if json_out {
@@ -464,5 +511,27 @@ mod tests {
         assert!(report.contains("<GAME_DIR>"), "{report}");
         assert!(!report.contains("mods_secret"), "{report}");
         assert!(!report.contains("GTA6_SecretGame"), "{report}");
+    }
+
+    #[test]
+    fn install_pengvin_copies_nested_bundle_layout_and_rejects_missing_so() {
+        let dir = tempdir().unwrap();
+        let exe_dir = dir.path().join("bin");
+        let mods_dir = dir.path().join("mods");
+        let err = install_pengvin_plugin(&mods_dir, Some(&exe_dir)).unwrap_err();
+        assert!(err.to_string().contains("libleonidasub_pengvin.so"));
+
+        let nested = exe_dir.join("pengvin").join(PENGVIN_MOD_ID);
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join(PENGVIN_LIBRARY), b"fake-so").unwrap();
+        fs::write(
+            nested.join("mod.toml"),
+            "name = \"LeonidaSub\"\nenabled = false\n",
+        )
+        .unwrap();
+
+        let so_dst = install_pengvin_plugin(&mods_dir, Some(&exe_dir)).unwrap();
+        assert_eq!(fs::read(&so_dst).unwrap(), b"fake-so");
+        assert!(mods_dir.join(PENGVIN_MOD_ID).join("mod.toml").is_file());
     }
 }

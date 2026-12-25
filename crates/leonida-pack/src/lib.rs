@@ -137,41 +137,49 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+pub fn format_error_json(err: &anyhow::Error) -> String {
+    serde_json::json!({
+        "ok": false,
+        "error": err.to_string(),
+    })
+    .to_string()
+}
+
 fn print_usage() {
-    eprintln!("leonidasub-pack <command> | --version");
-    eprintln!(
+    println!("leonidasub-pack <command> | --version");
+    println!(
         "  discover [--json]                                       Detect launchers, prefixes and PengVIn"
     );
-    eprintln!("  install [target] [--yes] [--lang <l,...>] [--no-police] [--json]");
-    eprintln!(
+    println!("  install [target] [--yes] [--lang <l,...>] [--no-police] [--json]");
+    println!(
         "                                                          Idempotent headless install / upgrade"
     );
-    eprintln!(
+    println!(
         "  doctor [target] [--json]                                Verify installation & subtitle database"
     );
-    eprintln!(
+    println!(
         "  diag [target] [--out <path>]                            Export sanitized diagnostic report"
     );
-    eprintln!("  fetch <dst_db_dir> [--lang <l,...>] [--no-police] [--force]");
-    eprintln!(
+    println!("  fetch <dst_db_dir> [--lang <l,...>] [--no-police] [--force]");
+    println!(
         "                                                          Download pure SQLite subtitles & language packs"
     );
-    eprintln!(
+    println!(
         "  langs [db_dir] [--json]                                 List installed and upstream language packs"
     );
-    eprintln!(
+    println!(
         "  verify-pack <path> [--json]                             Validate .sqlite, locale dir, or pack.<locale>.zip"
     );
-    eprintln!(
+    println!(
         "  update [mods_dir] [--check]                             Check or self-update LeonidaSub from GitHub Releases"
     );
-    eprintln!(
+    println!(
         "  inspect <db_dir>                                        Inspect subtitle vs fingerprint sizes & key coverage"
     );
-    eprintln!(
+    println!(
         "  index-radio <audio.rpf> <db_dir>                        Match local radio programs to recording IDs offline"
     );
-    eprintln!(
+    println!(
         "  strip <src_db_dir> <dst_db_dir>                         Strip fingerprints & .npy into pure-subtitle package"
     );
 }
@@ -543,5 +551,13 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn format_error_json_outputs_valid_json() {
+        let raw = format_error_json(&anyhow::anyhow!("missing LeonidaSub.asi"));
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
+        assert_eq!(parsed["error"], "missing LeonidaSub.asi");
     }
 }

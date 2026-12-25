@@ -26,6 +26,15 @@ pub enum OverlayAnchor {
     BelowWanted,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoUpdateMode {
+    #[default]
+    Auto,
+    NotifyOnly,
+    Off,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderBackend {
@@ -73,6 +82,8 @@ pub struct GeneralConfig {
     pub probe_mode: bool,
     /// Hide overlay when game window is not focused/visible.
     pub hide_when_unfocused: bool,
+    /// Automatic update mode: "auto", "notify_only", or "off".
+    pub auto_update: AutoUpdateMode,
 }
 
 impl Default for GeneralConfig {
@@ -84,6 +95,7 @@ impl Default for GeneralConfig {
             db_dir: None,
             probe_mode: false,
             hide_when_unfocused: true,
+            auto_update: AutoUpdateMode::Auto,
         }
     }
 }

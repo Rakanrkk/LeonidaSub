@@ -6,8 +6,8 @@ pub mod panel;
 pub mod snapshot;
 
 pub use config::{
-    ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig, OverlayAnchor, PoliceCaptionTrigger,
-    PoliceLayoutConfig,
+    AutoUpdateMode, ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig, OverlayAnchor,
+    PoliceCaptionTrigger, PoliceLayoutConfig,
 };
 pub use snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,

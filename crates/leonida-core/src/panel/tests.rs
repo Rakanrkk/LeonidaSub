@@ -56,7 +56,7 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
     for (index, page) in PAGES.iter().enumerate() {
         let view = panel.view(&cfg, "en", &BTreeMap::new());
         assert_eq!(view.page, index);
-        assert!(view.rows.len() <= 10);
+        assert!(view.rows.len() <= 12);
         assert_eq!(view.hints[2].0 == "=", TABS[index] == M::Keys);
         for (i, item) in page.iter().enumerate() {
             assert_eq!(panel.item(), *item);
@@ -75,6 +75,11 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
                 }
                 ExportDiag => {
                     assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::ExportDiag);
+                    press(&mut panel, &mut cfg, 0x22);
+                    continue;
+                }
+                CheckUpdate => {
+                    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::CheckUpdate);
                     press(&mut panel, &mut cfg, 0x22);
                     continue;
                 }
@@ -257,4 +262,35 @@ fn adjustments_capture_and_reset_preserve_unrelated_settings() {
     assert_eq!(cfg.general.db_dir, Some("my-pack".into()));
     assert!(cfg.police.keep_intel_until_clear);
     assert!(!cfg.hotkeys.require_alt);
+}
+
+#[test]
+fn auto_update_cycles_and_check_update_emits_event() {
+    let mut cfg = LeonidaConfig::default();
+    assert_eq!(cfg.general.auto_update, AutoUpdateMode::Auto);
+    for expected in [
+        AutoUpdateMode::NotifyOnly,
+        AutoUpdateMode::Off,
+        AutoUpdateMode::Auto,
+    ] {
+        AutoUpdate.adjust(&mut cfg, &[], true);
+        assert_eq!(cfg.general.auto_update, expected);
+    }
+    AutoUpdate.adjust(&mut cfg, &[], false);
+    assert_eq!(cfg.general.auto_update, AutoUpdateMode::Off);
+
+    let mut panel = Settings::default();
+    for vk in [0xdc, 0x23, 0x23, 0x23] {
+        press(&mut panel, &mut cfg, vk);
+    }
+    while panel.item() != AutoUpdate {
+        press(&mut panel, &mut cfg, 0x22);
+    }
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::Changed);
+    assert_eq!(cfg.general.auto_update, AutoUpdateMode::Auto);
+    press(&mut panel, &mut cfg, 0x22);
+    assert_eq!(panel.item(), CheckUpdate);
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::CheckUpdate);
+    assert_eq!(panel.notice, Some(M::UpdateChecking));
+    assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::None);
 }

@@ -1,4 +1,4 @@
-use crate::config::RenderBackend;
+use crate::config::{AutoUpdateMode, RenderBackend};
 use crate::controls::{Action, Chord};
 use crate::i18n::{Locale, Message as M};
 use crate::{
@@ -44,6 +44,8 @@ enum Item {
     RequireAlt,
     Probe,
     ExportDiag,
+    AutoUpdate,
+    CheckUpdate,
     Binding(Action),
     Reset,
 }
@@ -69,6 +71,8 @@ const PAGES: [&[Item]; TABS.len()] = [
         RequireAlt,
         Probe,
         ExportDiag,
+        AutoUpdate,
+        CheckUpdate,
     ],
     &[
         Binding(Action::Panel),
@@ -90,6 +94,7 @@ pub enum Event {
     Reload,
     Dump,
     ExportDiag,
+    CheckUpdate,
 }
 
 #[derive(Debug, Default)]
@@ -160,6 +165,7 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.general.ui_language = defaults.general.ui_language;
     cfg.general.hide_when_unfocused = defaults.general.hide_when_unfocused;
     cfg.general.probe_mode = defaults.general.probe_mode;
+    cfg.general.auto_update = defaults.general.auto_update;
     cfg.music.display = defaults.music.display;
     cfg.music.show_header_card = defaults.music.show_header_card;
     cfg.radio.display = defaults.radio.display;
@@ -270,12 +276,16 @@ impl Settings {
                             self.notice = Some(M::DiagSaved);
                             return Event::ExportDiag;
                         }
+                        CheckUpdate if forward => {
+                            self.notice = Some(M::UpdateChecking);
+                            return Event::CheckUpdate;
+                        }
                         Reset if forward => {
                             reset(cfg);
                             self.notice = Some(M::Loaded);
                             return Event::Changed;
                         }
-                        Binding(_) | ExportDiag | Reset => (),
+                        Binding(_) | ExportDiag | CheckUpdate | Reset => (),
                         RequireAlt => {
                             let mut keys = cfg.hotkeys.clone();
                             keys.require_alt = !keys.require_alt;
@@ -361,9 +371,12 @@ impl Settings {
             rows,
             selected: self.row,
             capturing: self.capturing,
-            notice: self
-                .notice
-                .map(|id| (t(id), !matches!(id, M::Loaded | M::DiagSaved))),
+            notice: self.notice.map(|id| {
+                (
+                    t(id),
+                    !matches!(id, M::Loaded | M::DiagSaved | M::UpdateChecking),
+                )
+            }),
             hints,
         }
     }
@@ -469,9 +482,17 @@ impl Item {
                     .clamp(0., cfg.npc.max_distance_m);
             }
             Probe => cfg.general.probe_mode = !cfg.general.probe_mode,
+            AutoUpdate => {
+                use AutoUpdateMode::*;
+                cycle(
+                    &mut cfg.general.auto_update,
+                    &[Auto, NotifyOnly, Off],
+                    forward,
+                );
+            }
             Count => cfg.npc.max_simultaneous = increment(cfg.npc.max_simultaneous, 4),
             Lines => cfg.music.max_visible_lines = increment(cfg.music.max_visible_lines, 9),
-            Binding(_) | Reset | RequireAlt | ExportDiag => (),
+            Binding(_) | Reset | RequireAlt | ExportDiag | CheckUpdate => (),
         }
     }
 
@@ -589,6 +610,16 @@ impl Item {
             RequireAlt => (M::RequireAlt, toggle(cfg.hotkeys.require_alt)),
             Probe => (M::Probe, toggle(cfg.general.probe_mode)),
             ExportDiag => (M::ExportDiag, "↗".into()),
+            AutoUpdate => (
+                M::AutoUpdate,
+                t(match cfg.general.auto_update {
+                    AutoUpdateMode::Auto => M::AutoUpdateAuto,
+                    AutoUpdateMode::NotifyOnly => M::AutoUpdateNotify,
+                    AutoUpdateMode::Off => M::Off,
+                })
+                .into(),
+            ),
+            CheckUpdate => (M::CheckUpdate, "↗".into()),
             Binding(action) => (
                 match action {
                     Action::Panel => M::Panel,

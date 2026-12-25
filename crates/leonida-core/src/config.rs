@@ -73,8 +73,6 @@ pub struct GeneralConfig {
     pub probe_mode: bool,
     /// Hide overlay when game window is not focused/visible.
     pub hide_when_unfocused: bool,
-    /// Add a shortcut row in the pause menu when supported by the host loader.
-    pub pause_menu_entry: bool,
 }
 
 impl Default for GeneralConfig {
@@ -86,7 +84,6 @@ impl Default for GeneralConfig {
             db_dir: None,
             probe_mode: false,
             hide_when_unfocused: true,
-            pause_menu_entry: true,
         }
     }
 }
@@ -949,7 +946,6 @@ mod tests {
     fn render_backend_defaults_and_roundtrips() {
         assert_eq!(LeonidaConfig::default().render.backend, RenderBackend::Auto);
         assert_eq!(RenderBackend::default(), RenderBackend::Auto);
-        assert!(LeonidaConfig::default().general.pause_menu_entry);
 
         for (raw, expected) in [
             ("auto", RenderBackend::Auto),

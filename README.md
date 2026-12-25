@@ -201,7 +201,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | 按键 / 输入 | 作用 |
 | --- | --- |
 | `\`（反斜杠） | 打开或关闭 5 页[游戏内设置面板](docs/settings.zh-CN.md)（面板内 `End` 换页、`PgUp` / `PgDn` 选行、`-` / `=` 修改或绑键） |
-| **暂停菜单入口** | 在 `ViceHook 0.28.1+` 或原生 `PengVIn` 下，打开游戏暂停菜单可直接选择 **LeonidaSub**（可在高级页关闭） |
+| **暂停菜单入口** | 在原生 `PengVIn` 下，打开游戏暂停菜单可直接选择 **Settings → PengVIn → Mods → LeonidaSub** |
 | **手柄操作（仅面板打开时生效）** | `方向键上/下` 选行、`方向键左/右` 修改、`LB` / `RB` 换页、`A`（×）切换、`B`（○）返回或关闭；面板关闭时不读取也不拦截手柄按键 |
 | `End` | 开关四路字幕位置预览 |
 | `;`（分号） | 循环切换已安装的字幕语言（含 `en` 英文原文） |
@@ -267,7 +267,7 @@ Windows x64 内存基准（`cargo test --release --locked -p leonida-probe scann
 1. **`larp` 安全模式**：上次游戏崩溃或被强杀后，`larp` 下次启动会禁用所有插件；正常退出游戏重开一次即可。
 2. **启动器插件开关未开**：`ReVIctory` 需设 `VICTORY_MODS=1`；`Nerr` 需勾选 **Load local DLL and ASI mods**（`LARP_LOAD_MODS=1`）；macOS `WinMac` 需加 `WINMAC_MODS=1`；Linux `PengVIn` 需在启动器 **Mods** 页开启 `LeonidaSub`。
 3. **纯 `VISE` 目录放错**：目录内有 `vise_core.dll` 时，`LeonidaSub.asi` 应放在 `plugins/`，且不要在 `mods/` 另放一份 `ViceHook.dll`。
-4. **特殊键盘布局**：部分欧式键盘（如意大利语布局）上 `\` 位于 `1` 左侧，会被 ViceHook 当作控制台键拦截；可在 `LeonidaSub.toml` 将 `[hotkeys] panel_vk` 改为 `0x79`（`F10`），或从游戏暂停菜单的 **LeonidaSub** 项进入面板重绑。
+4. **特殊键盘布局**：部分欧式键盘（如意大利语布局）上 `\` 位于 `1` 左侧，会被 ViceHook 当作控制台键拦截；可在 `LeonidaSub.toml` 将 `[hotkeys] panel_vk` 改为 `0x79`（`F10`）。
 </details>
 
 <details>

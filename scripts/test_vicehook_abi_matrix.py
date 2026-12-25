@@ -316,17 +316,13 @@ def child_full():
     plugin = load()
     run_until(plugin, "DB ready & DComp host OK", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: host OK backend=dcomp" in log.read_text("utf-8"))
 
-    # 1. pauseRowAdd registered at startup
+    # 1. Open settings panel via hotkey -> inputOwnerPush + holdGamePad active
+    hook.hotkey(220)
+    run_until(plugin, "hotkey opens settings panel & pushes inputOwner", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1 and full_stats()["hold_pad"] >= 1)
     st = full_stats()
-    assert st["pause_add"] == 1 and st["live_pause"] == 1, f"Expected pauseRowAdd called once, got {st}"
-    print(f"  [PASS] pauseRowAdd registered at startup: {st}", flush=True)
-
-    # Trigger pause row callback -> opens settings panel + inputOwnerPush + holdGamePad
-    assert hook.trigger_pause_row() == 1
-    run_until(plugin, "pauseRow callback opens settings panel & pushes inputOwner", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1 and full_stats()["hold_pad"] >= 1)
-    st = full_stats()
+    assert st["pause_add"] == 0 and st["live_pause"] == 0, f"Unexpected pauseRowAdd call: {st}"
     assert st["last_hold_mask"] == 0x330F, f"Expected holdGamePad mask 0x330F, got 0x{st['last_hold_mask']:X}"
-    print(f"  [PASS] inputOwnerPush + holdGamePad(0x330F) active while panel open: {st}", flush=True)
+    print(f"  [PASS] inputOwnerPush + holdGamePad(0x330F) active while panel open (no pauseRowAdd): {st}", flush=True)
 
     # 2. Gamepad navigation: RB (0x0200) -> page 1, LB (0x0100) -> page 0, DPAD_DOWN (0x0002), DPAD_RIGHT (0x0008), DPAD_LEFT (0x0004), A (0x1000)
     # Page 0: row 0 = ui_language (auto -> en), row 1 = ...
@@ -342,8 +338,8 @@ def child_full():
     for _ in range(3):
         pad_tap(plugin, 0x0200)  # RB -> page 3 (Advanced)
     # In page 3, navigate down to ExportDiag (last item) and press A (0x1000)
-    # Let's check: in smoke_asi.py page 3 has: backend, hide_when_unfocused, pause_menu_entry, require_line_of_sight, max_distance_m, fade_start_distance_m, max_simultaneous, require_alt, probe_mode, export_diag (10 rows -> 9x DPAD_DOWN)
-    for _ in range(9):
+    # Page 3 has: backend, hide_when_unfocused, require_line_of_sight, max_distance_m, fade_start_distance_m, max_simultaneous, require_alt, probe_mode, export_diag (9 rows -> 8x DPAD_DOWN)
+    for _ in range(8):
         pad_tap(plugin, 0x0002)  # DPAD_DOWN
     pad_tap(plugin, 0x1000)  # A -> ExportDiag
     diag_path = Path("LeonidaSub.diag.txt")
@@ -383,40 +379,14 @@ def child_full():
     hook.hotkey(220)
     run_until(plugin, "hotkey closes panel & pops inputOwner", lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 0)
 
-    # 4. Hot-reload pause_menu_entry = false -> check if pauseRowRemove is called!
-    raw_cfg = cfg.read_text("utf-8")
-    if "pause_menu_entry" in raw_cfg:
-        new_cfg = raw_cfg.replace("pause_menu_entry = true", "pause_menu_entry = false")
-    else:
-        new_cfg = raw_cfg.replace("[general]", "[general]\npause_menu_entry = false")
-    cfg.write_text(new_cfg, encoding="utf-8")
-    hook.hotkey(117)  # F6 reload
-    run_until(plugin, "config hot-reloaded with pause_menu_entry=false", lambda: "Config: hot-reloaded" in log.read_text("utf-8"))
-    for _ in range(5):
-        step(plugin)
-    st_reload = full_stats()
-    assert st_reload["live_pause"] == 0 and st_reload["pause_remove"] >= 1, (
-        f"Hot-reload pause_menu_entry=false did not call pauseRowRemove! {st_reload}"
-    )
-    print(f"  [PASS] hot-reload pause_menu_entry=false called pauseRowRemove: {st_reload}", flush=True)
-
-    # 4b. Hot-reload pause_menu_entry = true -> pauseRowAdd must be called again
-    cfg.write_text(new_cfg.replace("pause_menu_entry = false", "pause_menu_entry = true"), encoding="utf-8")
-    hook.hotkey(117)  # F6 reload
-    run_until(
-        plugin,
-        "hot-reload pause_menu_entry=true re-registers pauseRowAdd",
-        lambda: full_stats()["live_pause"] == 1 and full_stats()["pause_add"] >= 2,
-    )
-
-    # 5. Unload while panel is STILL OPEN -> Session::drop must pop inputOwner & remove pauseRow
+    # 4. Unload while panel is STILL OPEN -> Session::drop must pop inputOwner
     hook.hotkey(220)
     run_until(plugin, "open panel before unload", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1)
     unload(plugin)
     st_end = full_stats()
     assert st_end["live_owners"] == 0, f"inputOwner leaked on unload while panel open! {st_end}"
     assert st_end["live_pause"] == 0, f"pauseRow leaked on unload! {st_end}"
-    print(f"  [PASS] unload while panel open cleanly popped inputOwner & removed pauseRow: {st_end}", flush=True)
+    print(f"  [PASS] unload while panel open cleanly popped inputOwner: {st_end}", flush=True)
 
 
 def child_hotswitch():

@@ -2,7 +2,7 @@
 
 [English](settings.md) · 简体中文
 
-v1.0.0 游戏内设置面板包含 5 个页签共 41 项设置（**字幕** 7 项、**样式** 8 项、**警务** 8 项、**高级** 10 项、**快捷键** 8 项），支持 15 门界面语言与手柄操作（以及 `PengVIn` / `ViceHook` 暂停菜单入口）。[从旧版本升级](../README.md#安装30-秒上手)会保留已有 `LeonidaSub.toml` 设置。
+v1.0.0 游戏内设置面板包含 5 个页签共 40 项设置（**字幕** 7 项、**样式** 8 项、**警务** 8 项、**高级** 9 项、**快捷键** 8 项），支持 15 门界面语言与手柄操作（以及 `PengVIn` 暂停菜单入口）。[从旧版本升级](../README.md#安装30-秒上手)会保留已有 `LeonidaSub.toml` 设置。
 
 ## 字幕
 
@@ -32,7 +32,7 @@ v1.0.0 游戏内设置面板包含 5 个页签共 41 项设置（**字幕** 7 �
 
 ## 高级
 
-在[高级页](assets/settings-zh-Hans-advanced.png)（v1.0.0 共 10 项）可即时切换渲染后端，可选自动（`auto`）、DirectComposition（`dcomp`）、单交换链（`single_swapchain`）、分层窗口（`layered`）和 ViceHook 内存纹理（`vicehook`）。也可设置**切出游戏时隐藏**、**暂停菜单入口**（`pause_menu_entry`）、**检查路人可见性**、**路人最远距离**、**路人淡出起点**、**同屏说话人数**、**快捷键需按 Alt**、**诊断日志**，以及**导出诊断信息**（一键保存脱敏的 `LeonidaSub.diag.txt`）。缩短最远距离时，淡出起点也会限制在这个范围内。
+在[高级页](assets/settings-zh-Hans-advanced.png)（9 项）可即时切换渲染后端，可选自动（`auto`）、DirectComposition（`dcomp`）、单交换链（`single_swapchain`）、分层窗口（`layered`）和 ViceHook 内存纹理（`vicehook`）。也可设置**切出游戏时隐藏**、**检查路人可见性**、**路人最远距离**、**路人淡出起点**、**同屏说话人数**、**快捷键需按 Alt**、**诊断日志**，以及**导出诊断信息**（一键保存脱敏的 `LeonidaSub.diag.txt`）。缩短最远距离时，淡出起点也会限制在这个范围内。
 
 开启**诊断日志**后，`LeonidaSub.probe.log` 会记录更多警务通报、附近语音、车载电台和性能数据。排查警频时，按 **Pause**，查看 [`[M3_RX]`](police.md#怎样读-m3_rx) 中的 `reason`。
 

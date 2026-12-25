@@ -32,7 +32,7 @@ Choose the board position, banner duration and intel lifetime. **Keep until purs
 
 ## Advanced
 
-On [Advanced](assets/settings-en-advanced.png) (all 10 rows in v1.0.0), switch immediately between Auto (`auto`), DirectComposition (`dcomp`), Single swap chain (`single_swapchain`), Layered window (`layered`), and ViceHook texture overlay (`vicehook`). You can also toggle **Hide when unfocused**, toggle **Pause menu entry** (`pause_menu_entry`), adjust pedestrian line-of-sight checks, **Speaker distance**, **Start fading at**, and **On-screen speakers**, toggle **Require Alt**, enable **Diagnostic logging**, and trigger **Export diagnostics** to save a sanitized `LeonidaSub.diag.txt` report. Reducing the maximum distance brings the fade start within that range.
+On [Advanced](assets/settings-en-advanced.png) (9 rows), switch immediately between Auto (`auto`), DirectComposition (`dcomp`), Single swap chain (`single_swapchain`), Layered window (`layered`), and ViceHook texture overlay (`vicehook`). You can also toggle **Hide when unfocused**, adjust pedestrian line-of-sight checks, **Speaker distance**, **Start fading at**, and **On-screen speakers**, toggle **Require Alt**, enable **Diagnostic logging**, and trigger **Export diagnostics** to save a sanitized `LeonidaSub.diag.txt` report. Reducing the maximum distance brings the fade start within that range.
 
 **Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`. To check reception, press **Pause** and look for `reason` in [`[M3_RX]`](police.en.md#reading-m3_rx).
 

@@ -37,7 +37,6 @@ enum Item {
     IntelTime,
     Backend,
     HideUnfocused,
-    PauseEntry,
     Sight,
     Distance,
     FadeDistance,
@@ -63,7 +62,6 @@ const PAGES: [&[Item]; TABS.len()] = [
     &[
         Backend,
         HideUnfocused,
-        PauseEntry,
         Sight,
         Distance,
         FadeDistance,
@@ -161,7 +159,6 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.general.language = defaults.general.language;
     cfg.general.ui_language = defaults.general.ui_language;
     cfg.general.hide_when_unfocused = defaults.general.hide_when_unfocused;
-    cfg.general.pause_menu_entry = defaults.general.pause_menu_entry;
     cfg.general.probe_mode = defaults.general.probe_mode;
     cfg.music.display = defaults.music.display;
     cfg.music.show_header_card = defaults.music.show_header_card;
@@ -459,7 +456,6 @@ impl Item {
                 );
             }
             HideUnfocused => cfg.general.hide_when_unfocused = !cfg.general.hide_when_unfocused,
-            PauseEntry => cfg.general.pause_menu_entry = !cfg.general.pause_menu_entry,
             Sight => cfg.npc.require_line_of_sight = !cfg.npc.require_line_of_sight,
             Distance | FadeDistance => {
                 if self == Distance {
@@ -589,7 +585,6 @@ impl Item {
                 .into(),
             ),
             HideUnfocused => (M::HideUnfocused, toggle(cfg.general.hide_when_unfocused)),
-            PauseEntry => (M::PauseEntry, toggle(cfg.general.pause_menu_entry)),
             Sight => (M::Sight, toggle(cfg.npc.require_line_of_sight)),
             RequireAlt => (M::RequireAlt, toggle(cfg.hotkeys.require_alt)),
             Probe => (M::Probe, toggle(cfg.general.probe_mode)),

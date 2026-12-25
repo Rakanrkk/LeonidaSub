@@ -24,6 +24,7 @@ pub const DEFAULT_SDR_WHITE_NITS: f32 = 240.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayColorInfo {
     pub is_hdr: bool,
+    pub display_is_hdr: bool,
     pub swapchain_format: DXGI_FORMAT,
     pub color_space: DXGI_COLOR_SPACE_TYPE,
     pub paper_white_nits: f32,
@@ -34,6 +35,7 @@ impl DisplayColorInfo {
     pub fn sdr() -> Self {
         Self {
             is_hdr: false,
+            display_is_hdr: false,
             swapchain_format: DXGI_FORMAT_B8G8R8A8_UNORM,
             color_space: DXGI_COLOR_SPACE_TYPE(0),
             paper_white_nits: 80.0,
@@ -45,6 +47,7 @@ impl DisplayColorInfo {
         let clamped = paper_white_nits.clamp(80.0, 1000.0);
         Self {
             is_hdr: true,
+            display_is_hdr: true,
             swapchain_format: DXGI_FORMAT_R16G16B16A16_FLOAT,
             color_space: DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
             paper_white_nits: clamped,
@@ -132,10 +135,6 @@ pub fn detect_display_color_info(
     white_mode: HdrWhiteLevelMode,
     force_sdr: bool,
 ) -> (DisplayColorInfo, f32) {
-    if force_sdr {
-        return (DisplayColorInfo::sdr(), DEFAULT_SDR_WHITE_NITS);
-    }
-
     let mut best_overlap: i64 = -1;
     let mut best_is_hdr = false;
     let mut best_adapter_luid = LUID::default();
@@ -154,10 +153,10 @@ pub fn detect_display_color_info(
             if let Ok(output6) = output.cast::<IDXGIOutput6>() {
                 if let Ok(desc1) = unsafe { output6.GetDesc1() } {
                     let area = rect_overlap_area(target_rect, desc1.DesktopCoordinates);
-                    if area > best_overlap {
+                    let is_hdr = desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                    if area > best_overlap || (area == best_overlap && is_hdr && !best_is_hdr) {
                         best_overlap = area;
-                        best_is_hdr =
-                            desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                        best_is_hdr = is_hdr;
                         best_adapter_luid = adapter_desc.AdapterLuid;
                     }
                 }
@@ -168,11 +167,13 @@ pub fn detect_display_color_info(
     let os_sdr_white_nits =
         query_os_sdr_white_level_nits(best_adapter_luid).unwrap_or(DEFAULT_SDR_WHITE_NITS);
 
-    if best_is_hdr {
+    if !force_sdr && best_is_hdr {
         let paper_white = resolve_paper_white_nits(white_mode, os_sdr_white_nits);
         (DisplayColorInfo::hdr(paper_white), os_sdr_white_nits)
     } else {
-        (DisplayColorInfo::sdr(), os_sdr_white_nits)
+        let mut sdr = DisplayColorInfo::sdr();
+        sdr.display_is_hdr = best_is_hdr;
+        (sdr, os_sdr_white_nits)
     }
 }
 

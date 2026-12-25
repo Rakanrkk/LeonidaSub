@@ -47,13 +47,8 @@ static IS_PRIMARY_INSTANCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
-static PAUSE_OPEN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 const XINPUT_PAD_NAV_MASK: u32 = 0x330F;
-
-unsafe extern "C" fn on_pause_row_selected(_id: core::ffi::c_int, _ctx: *mut core::ffi::c_void) {
-    PAUSE_OPEN_REQUESTED.store(true, Ordering::Release);
-}
 
 struct VicehookBackendOps {
     vh: &'static ViceHook,
@@ -147,7 +142,6 @@ struct Session {
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
     input_owner_id: Option<i32>,
-    pause_row_id: Option<i32>,
     last_pad_buttons: u16,
     last_frame_at: Instant,
     diag_notice: Option<(Message, bool)>,
@@ -201,7 +195,7 @@ impl Session {
         let pause_watch = PauseWatch::new()
             .map_err(|e| engine.logger.line(&format!("Pause watch unavailable: {e}")))
             .ok();
-        let mut session = Self {
+        Self {
             asi_dir,
             cfg_watcher,
             last_cfg_poll: Instant::now(),
@@ -223,31 +217,9 @@ impl Session {
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
             input_owner_id: None,
-            pause_row_id: None,
             last_pad_buttons: 0,
             last_frame_at: Instant::now(),
             diag_notice: None,
-        };
-        session.sync_pause_row(vh);
-        session
-    }
-
-    fn sync_pause_row(&mut self, vh: &ViceHook) {
-        if self.cfg.general.pause_menu_entry {
-            if self.pause_row_id.is_none() {
-                let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
-                let label = locale.text(Message::Panel);
-                self.pause_row_id = unsafe {
-                    vh.pause_row_add(
-                        "LeonidaSub",
-                        label,
-                        on_pause_row_selected,
-                        core::ptr::null_mut(),
-                    )
-                };
-            }
-        } else if let Some(id) = self.pause_row_id.take() {
-            vh.pause_row_remove(id);
         }
     }
 
@@ -404,13 +376,6 @@ impl Session {
         let mut dump = false;
         let mut export_diag = false;
 
-        if PAUSE_OPEN_REQUESTED.swap(false, Ordering::AcqRel) {
-            self.settings.open = true;
-            self.diag_notice = None;
-            self.current_snap.settings = None;
-            input::update(&self.cfg.hotkeys, true);
-        }
-
         let mut keys = match input::take(in_view) {
             None if self.settings.open => {
                 self.settings.dismiss();
@@ -450,7 +415,6 @@ impl Session {
                 match self.cfg_watcher.persist(&self.cfg, &next) {
                     Ok(()) => {
                         self.apply_config(next, false);
-                        self.sync_pause_row(vh);
                     }
                     Err(e) => {
                         self.settings.save_failed();
@@ -475,7 +439,6 @@ impl Session {
             match result {
                 Ok(Some(next)) => {
                     self.apply_config(next, force_reload);
-                    self.sync_pause_row(vh);
                     self.engine
                         .logger
                         .line("Config: hot-reloaded LeonidaSub.toml");
@@ -571,23 +534,30 @@ impl Session {
                         self.active_backend = rep.backend;
                         self.backend_fallbacks = rep.fallbacks.clone();
                         OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+                        let swap_fmt = if rep.display_info.is_hdr {
+                            "fp16"
+                        } else {
+                            "bgra8"
+                        };
                         engine.logger.line(&format!(
-                            "Overlay: host OK backend={} hwnd=0x{:X} {}x{} hdr={} os_white={:.1}nits fonts=({}/{})",
+                            "Overlay: host OK backend={} hwnd=0x{:X} {}x{} hdr={} fmt={} os_white={:.1}nits fonts=({}/{})",
                             rep.backend.as_str(),
                             overlay.raw_hwnd(),
                             rep.width,
                             rep.height,
-                            rep.display_info.is_hdr,
+                            rep.display_info.display_is_hdr,
+                            swap_fmt,
                             rep.os_sdr_white_nits,
                             rep.native_font_family,
                             rep.ui_font_family
                         ));
                         vh.log(&format!(
-                            "[LeonidaSub] Overlay host ready (backend={}, {}x{}, hdr={})",
+                            "[LeonidaSub] Overlay host ready (backend={}, {}x{}, hdr={}, fmt={})",
                             rep.backend.as_str(),
                             rep.width,
                             rep.height,
-                            rep.display_info.is_hdr
+                            rep.display_info.display_is_hdr,
+                            swap_fmt
                         ));
                         self.last_overlay_error = None;
                         self.overlay = Some(overlay);
@@ -698,9 +668,6 @@ impl Drop for Session {
         if let Some(vh) = ViceHook::get() {
             if let Some(id) = self.input_owner_id.take() {
                 vh.input_owner_pop(id);
-            }
-            if let Some(id) = self.pause_row_id.take() {
-                vh.pause_row_remove(id);
             }
         }
     }

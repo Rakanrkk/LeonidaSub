@@ -662,8 +662,6 @@ def host(with_view: bool, quiet_seconds: int):
             yield backend(name, key=key)
         yield adjust("general", "hide_when_unfocused", True)
         yield adjust("general", "hide_when_unfocused", False, down=False)
-        yield adjust("general", "pause_menu_entry", False)
-        yield adjust("general", "pause_menu_entry", True, down=False)
         yield adjust("npc", "require_line_of_sight", False)
         yield adjust("npc", "max_distance_m", 14.0, key=189)
         if settings()["npc"].get("fade_start_distance_m") != 14.0:

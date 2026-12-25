@@ -17,7 +17,6 @@ language = "zh-Hans"
 # Log dispatch, nearby speech, radio and performance details in LeonidaSub.probe.log.
 probe_mode = false
 hide_when_unfocused = true
-pause_menu_entry = true
 
 [render]
 # Overlay backend: "auto" (default), "dcomp", "single_swapchain", "layered", or "vicehook".

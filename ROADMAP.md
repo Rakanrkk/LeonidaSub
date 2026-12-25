@@ -19,7 +19,7 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 - Graphical Windows installer (`LeonidaSub-Setup`), Linux/macOS native setup and `install.sh`, `vicemod.json` / `.vmod` packages, and headless AI Agent CLI (`discover`, `install --yes --json`, `doctor --json`, `llms.txt`).
 - 15-language UI and tactical dispatch card (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, `tr`) with `SPEC.md v1` community language pack loading, `verify-pack`, and 4-channel English SDH fallback.
 - 4-backend adaptive rendering (`auto`, `dcomp`, `single_swapchain`, `layered`, `vicehook`), 144 Hz velocity-lookahead overhead tracking, and native Linux `PengVIn 0.3.2` `.so` plugin (`libleonidasub_pengvin.so`).
-- Gamepad panel navigation, optional pause-menu entry (`pauseRowAdd`), and sanitized diagnostic export (`LeonidaSub.diag.txt`).
+- Gamepad panel navigation and sanitized diagnostic export (`LeonidaSub.diag.txt`).
 - Cross-platform `leonida-probe` core with lock-free memory probes, VAD-friendly readable region caching (`64` MRU / `2048`-slot 4-way probe / negative cache), and per-channel anchor health reporting.
 
 ### Next Checks
@@ -44,7 +44,7 @@ Player reports help set priorities. [Send a report](https://github.com/Rakanrkk/
 - 图形化 Windows 安装器（`LeonidaSub-Setup`）、Linux/macOS 原生安装器与 `install.sh`、`vicemod.json` / `.vmod` 标准包，以及面向 AI Agent 的无交互 CLI（`discover`、`install --yes --json`、`doctor --json`、`llms.txt`）。
 - 15 国界面与警频战术情报卡（`en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr`），支持 `SPEC.md v1` 社区多语言包拉取校验（`verify-pack`）与四路英文 SDH 回退。
 - 四后端自适应渲染（`auto`、`dcomp`、`single_swapchain`、`layered`、`vicehook`）、144 Hz 速度前瞻头顶跟踪，以及原生 Linux `PengVIn 0.3.2` `.so` 插件（`libleonidasub_pengvin.so`）。
-- 手柄面板导航、可选暂停菜单快捷入口（`pauseRowAdd`）与一键脱敏诊断导出（`LeonidaSub.diag.txt`）。
+- 手柄面板导航与一键脱敏诊断导出（`LeonidaSub.diag.txt`）。
 - 跨平台 `leonida-probe` 核心，包含无锁内存探针、VAD 友好可读区缓存（`64` 槽 MRU / `2048` 槽 4 路探测 / 负缓存）与单通道健康度输出。
 
 ### 后续核对

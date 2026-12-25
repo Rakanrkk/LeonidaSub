@@ -38,6 +38,7 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
     OVERLAY_HWND_RAW.store(0, Ordering::Release);
     let mut session = Box::from_raw(data.cast_mut().cast::<Session>());
     if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+        session.updater.signal_stop_nonblocking();
         if let Some(ref watch) = session.pause_watch {
             watch.cancel_for_dll_unload();
         }

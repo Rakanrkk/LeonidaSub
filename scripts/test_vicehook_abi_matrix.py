@@ -345,9 +345,11 @@ def child_full():
     diag_path = Path("LeonidaSub.diag.txt")
     run_until(plugin, "gamepad A triggered ExportDiag", lambda: diag_path.is_file() and "Diagnostics exported to LeonidaSub.diag.txt" in log.read_text("utf-8"))
     diag_text = diag_path.read_text("utf-8")
-    assert "charm" not in diag_text.lower(), f"Privacy leak: username 'Charm' found in LeonidaSub.diag.txt!"
+    current_user = (os.environ.get("USERNAME") or os.environ.get("USER") or Path.home().name).strip().lower()
+    if current_user:
+        assert current_user not in diag_text.lower(), f"Privacy leak: username found in LeonidaSub.diag.txt!"
     assert str(Path.cwd()).lower() not in diag_text.lower(), f"Privacy leak: raw cwd found in LeonidaSub.diag.txt!"
-    print("  [PASS] ExportDiag generated & sanitized (no 'Charm', no raw cwd)", flush=True)
+    print("  [PASS] ExportDiag generated & sanitized (no username, no raw cwd)", flush=True)
 
     # Close panel with B (0x2000) -> inputOwnerPop called
     pad_tap(plugin, 0x2000)  # B

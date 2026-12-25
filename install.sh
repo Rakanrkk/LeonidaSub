@@ -35,12 +35,12 @@ verify_sha256() {
     file="$1"
     sums="$2"
     asset="$3"
-    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
+    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$sums" | tr 'A-F' 'a-f')"
     [ -n "$expected" ] || { echo "Checksum entry missing for $asset" >&2; exit 1; }
     if command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "$file" | awk '{print $1}')"
+        actual="$(sha256sum "$file" | awk '{print $1}' | tr 'A-F' 'a-f')"
     elif command -v shasum >/dev/null 2>&1; then
-        actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+        actual="$(shasum -a 256 "$file" | awk '{print $1}' | tr 'A-F' 'a-f')"
     else
         echo "Neither sha256sum nor shasum found; cannot verify download." >&2
         exit 1
@@ -55,17 +55,20 @@ while [ $# -gt 0 ]; do
         --no-police) NO_POLICE=1 ;;
         --lang)
             shift
-            [ $# -gt 0 ] || { echo "Missing value for --lang" >&2; exit 2; }
+            [ $# -gt 0 ] && [ -n "$1" ] || { echo "Missing value for --lang" >&2; exit 2; }
+            case "$1" in -*) echo "Invalid value for --lang: $1" >&2; exit 2 ;; esac
             LANGS="$1"
             ;;
         --prefix)
             shift
-            [ $# -gt 0 ] || { echo "Missing value for --prefix" >&2; exit 2; }
+            [ $# -gt 0 ] && [ -n "$1" ] || { echo "Missing value for --prefix" >&2; exit 2; }
+            case "$1" in -*) echo "Invalid value for --prefix: $1" >&2; exit 2 ;; esac
             PREFIX="$1"
             ;;
         --mods-folder)
             shift
-            [ $# -gt 0 ] || { echo "Missing value for --mods-folder" >&2; exit 2; }
+            [ $# -gt 0 ] && [ -n "$1" ] || { echo "Missing value for --mods-folder" >&2; exit 2; }
+            case "$1" in -*) echo "Invalid value for --mods-folder: $1" >&2; exit 2 ;; esac
             MODS_FOLDER="$1"
             ;;
         -h|--help)
@@ -104,7 +107,7 @@ cleanup() {
         rm -rf "$TMP_DIR"
     fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 if [ -z "$PACK_BIN" ]; then
     require_cmd curl

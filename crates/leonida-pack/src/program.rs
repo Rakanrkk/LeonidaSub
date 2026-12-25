@@ -100,21 +100,80 @@ impl Drop for Lock {
 
 pub fn lock(mods: &Path) -> Result<Lock> {
     let path = mods.join(".LeonidaSub-install.lock");
-    let mut options = File::options();
-    options.create_new(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         const DELETE_ON_CLOSE: u32 = 0x04000000;
-        options.share_mode(0).custom_flags(DELETE_ON_CLOSE);
+        let mut options = File::options();
+        options
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(DELETE_ON_CLOSE);
+        Ok(Lock {
+            _file: options
+                .open(&path)
+                .context("请关闭其他安装器或更新器，并确认插件目录可写")?,
+        })
     }
-    Ok(Lock {
-        _file: options
+    #[cfg(unix)]
+    {
+        use std::os::raw::c_int;
+        use std::os::unix::io::AsRawFd;
+
+        extern "C" {
+            fn flock(fd: c_int, operation: c_int) -> c_int;
+        }
+        const LOCK_EX: c_int = 2;
+        const LOCK_NB: c_int = 4;
+
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
-            .context("请关闭其他安装器或更新器，并确认插件目录可写")?,
-        #[cfg(not(windows))]
-        path,
-    })
+            .context("请关闭其他安装器或更新器，并确认插件目录可写")?;
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+            anyhow::bail!("请关闭其他安装器或更新器，并确认插件目录可写");
+        }
+        Ok(Lock { _file: file, path })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let mut options = File::options();
+        options.create_new(true).write(true);
+        Ok(Lock {
+            _file: options
+                .open(&path)
+                .context("请关闭其他安装器或更新器，并确认插件目录可写")?,
+            path,
+        })
+    }
+}
+
+pub fn plugin_dest_for_mods(mods_dir: &Path) -> std::path::PathBuf {
+    let parent_vise = crate::discovery::regular(&mods_dir.join(crate::discovery::VISE_CORE), false)
+        && !crate::discovery::regular(&mods_dir.join(crate::discovery::HOOK), false)
+        && mods_dir.join("plugins").is_dir();
+    if parent_vise {
+        crate::discovery::resolve_plugin_dest(&mods_dir.join("plugins"), "LeonidaSub.asi")
+    } else {
+        crate::discovery::resolve_plugin_dest(mods_dir, "LeonidaSub.asi")
+    }
+}
+
+fn is_allowed_receipt_key(name: &str) -> bool {
+    FILES.lines().any(|item| item == name)
+        || matches!(
+            name,
+            "leonidasub-pack"
+                | "libleonidasub_pengvin.so"
+                | "leonidasub/libleonidasub_pengvin.so"
+                | "leonidasub/leonidasub-pack"
+                | "leonidasub/mod.toml"
+                | "plugins/LeonidaSub.asi"
+        )
 }
 
 #[derive(Debug, PartialEq)]
@@ -141,11 +200,9 @@ impl Snapshot {
                 value["product"] == "LeonidaSub"
                     && value["schema"] == 1
                     && !files.is_empty()
-                    && files
-                        .iter()
-                        .all(|(name, h)| FILES.lines().any(|item| item == name)
-                            && h.len() == 64
-                            && h.bytes().all(|b| b.is_ascii_hexdigit())),
+                    && files.iter().all(|(name, h)| is_allowed_receipt_key(name)
+                        && h.len() == 64
+                        && h.bytes().all(|b| b.is_ascii_hexdigit())),
                 "无法识别 {}，请使用原安装程序或先将该文件移出插件目录",
                 path.display()
             );
@@ -163,7 +220,11 @@ impl Snapshot {
         };
         let mut files = Files::new();
         for name in FILES.lines() {
-            let p = dir.join(name);
+            let p = if name == "LeonidaSub.asi" {
+                plugin_dest_for_mods(dir)
+            } else {
+                dir.join(name)
+            };
             if exists(&p, false)? {
                 files.insert(name.to_owned(), digest(&p)?);
             }

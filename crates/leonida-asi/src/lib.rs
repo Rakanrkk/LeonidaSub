@@ -13,7 +13,7 @@ use crate::input::on_keyboard;
 use crate::lifetime::{retain_module, PauseWatch};
 use crate::loader::Loader;
 use crate::updater::{Updater, UpdaterEvent};
-use crate::window::{find_game_window, resolve_module_dir};
+use crate::window::{find_game_window, resolve_module_dir, window_client_size};
 use leonida_core::config::{ConfigWatcher, LeonidaConfig, RenderBackend};
 use leonida_core::controls::Chord;
 use leonida_core::diag::{format_diagnostic_report, DiagnosticReportInput};
@@ -141,6 +141,7 @@ struct Session {
     vicehook_renderer: Option<VicehookRenderer<VicehookBackendOps>>,
     active_backend: RenderBackend,
     backend_fallbacks: Vec<String>,
+    vicehook_init_failed: bool,
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
@@ -218,6 +219,7 @@ impl Session {
             vicehook_renderer: None,
             active_backend: current_cfg.render.backend,
             backend_fallbacks: Vec::new(),
+            vicehook_init_failed: false,
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
@@ -357,6 +359,9 @@ impl Session {
             || next.general.db_dir != self.cfg.general.db_dir
         {
             self.loader.request(&next, &self.asi_dir);
+        }
+        if next.render.backend != self.cfg.render.backend {
+            self.vicehook_init_failed = false;
         }
         self.cfg = next;
         *self.overlay_config.write() = self.cfg.clone();
@@ -518,6 +523,7 @@ impl Session {
         let engine = &mut self.engine;
         if let Some(overlay) = &self.overlay {
             OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+            self.active_backend = overlay.active_backend();
             let (draw, error) = overlay.take_feedback();
             if let Some(error) = error {
                 engine.logger.line(&format!("[OVERLAY_ERR] {error}"));
@@ -547,9 +553,11 @@ impl Session {
             }
         }
         let probe = EnvironmentProbe::detect(vh.supports_pixel_textures());
+        let auto_wants_vicehook = self.cfg.render.backend == RenderBackend::Auto
+            && resolve_auto_backend(&probe) == RenderBackend::Vicehook
+            && !self.vicehook_init_failed;
         let want_vicehook = (self.cfg.render.backend == RenderBackend::Vicehook
-            || (self.cfg.render.backend == RenderBackend::Auto
-                && resolve_auto_backend(&probe) == RenderBackend::Vicehook))
+            || auto_wants_vicehook)
             && vh.supports_pixel_textures();
         if want_vicehook && self.overlay.is_some() {
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
@@ -565,21 +573,35 @@ impl Session {
         {
             if want_vicehook {
                 if let Ok(vh_ref) = ViceHook::init() {
-                    match VicehookRenderer::new(
-                        VicehookBackendOps { vh: vh_ref },
-                        1920,
-                        1080,
-                        &self.cfg,
-                    ) {
+                    let (w, h) = self
+                        .input_hwnd
+                        .or_else(find_game_window)
+                        .and_then(window_client_size)
+                        .unwrap_or((1920, 1080));
+                    match VicehookRenderer::new(VicehookBackendOps { vh: vh_ref }, w, h, &self.cfg)
+                    {
                         Ok(renderer) => {
                             self.active_backend = RenderBackend::Vicehook;
                             self.last_overlay_error = None;
-                            engine.logger.line("Overlay: VicehookRenderer active");
+                            engine
+                                .logger
+                                .line(&format!("Overlay: VicehookRenderer active ({w}x{h})"));
                             self.vicehook_renderer = Some(renderer);
                         }
                         Err(err) => {
-                            self.backend_fallbacks.push(format!("vicehook: {err:#}"));
-                            self.next_overlay_retry_at = Instant::now() + Duration::from_secs(3);
+                            let entry = format!("vicehook: {err:#}");
+                            if !self.backend_fallbacks.contains(&entry)
+                                && self.backend_fallbacks.len() < 16
+                            {
+                                self.backend_fallbacks.push(entry);
+                            }
+                            if self.cfg.render.backend == RenderBackend::Auto {
+                                self.vicehook_init_failed = true;
+                                self.next_overlay_retry_at = Instant::now();
+                            } else {
+                                self.next_overlay_retry_at =
+                                    Instant::now() + Duration::from_secs(3);
+                            }
                         }
                     }
                 }
@@ -713,6 +735,9 @@ impl Session {
             .clamp(0.001, 0.25);
         self.last_frame_at = Instant::now();
         if let Some(renderer) = &mut self.vicehook_renderer {
+            if let Some((w, h)) = self.input_hwnd.and_then(window_client_size) {
+                renderer.resize(w, h);
+            }
             if let Err(err) = renderer.render_frame(&self.current_snap, &self.cfg, dt_sec) {
                 engine
                     .logger

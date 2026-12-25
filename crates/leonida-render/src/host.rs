@@ -13,7 +13,7 @@ use leonida_core::config::{LeonidaConfig, RenderBackend};
 use leonida_core::snapshot::HudSnapshot;
 use parking_lot::{Mutex, RwLock};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -214,11 +214,32 @@ impl FrameFeedback {
     }
 }
 
+fn encode_backend(backend: RenderBackend) -> u8 {
+    match backend {
+        RenderBackend::Auto => 0,
+        RenderBackend::Dcomp => 1,
+        RenderBackend::SingleSwapchain => 2,
+        RenderBackend::Layered => 3,
+        RenderBackend::Vicehook => 4,
+    }
+}
+
+fn decode_backend(raw: u8) -> RenderBackend {
+    match raw {
+        1 => RenderBackend::Dcomp,
+        2 => RenderBackend::SingleSwapchain,
+        3 => RenderBackend::Layered,
+        4 => RenderBackend::Vicehook,
+        _ => RenderBackend::Auto,
+    }
+}
+
 struct OverlayThreadArgs {
     snapshot: Arc<RwLock<HudSnapshot>>,
     config: Arc<RwLock<LeonidaConfig>>,
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd_slot: Arc<AtomicUsize>,
+    active_backend_slot: Arc<AtomicU8>,
     alive: Arc<AtomicBool>,
     options: OverlayHostOptions,
     init_tx: mpsc::Sender<Result<OverlayInitReport>>,
@@ -232,6 +253,7 @@ pub struct OverlayHost {
     config: Arc<RwLock<LeonidaConfig>>,
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd: Arc<AtomicUsize>,
+    active_backend: Arc<AtomicU8>,
     alive: Arc<AtomicBool>,
     init_report: OverlayInitReport,
     thread: Option<ThreadHandle>,
@@ -246,6 +268,7 @@ impl OverlayHost {
     ) -> Result<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let overlay_hwnd = Arc::new(AtomicUsize::new(0));
+        let active_backend = Arc::new(AtomicU8::new(encode_backend(RenderBackend::Auto)));
         let alive = Arc::new(AtomicBool::new(false));
         let feedback = Arc::new(Mutex::new(FrameFeedback::default()));
         let (tx, rx) = mpsc::channel::<Result<OverlayInitReport>>();
@@ -256,6 +279,7 @@ impl OverlayHost {
             config: Arc::clone(&config),
             stop_flag: Arc::clone(&stop_flag),
             overlay_hwnd_slot: Arc::clone(&overlay_hwnd),
+            active_backend_slot: Arc::clone(&active_backend),
             alive: Arc::clone(&alive),
             options,
             init_tx: tx,
@@ -309,6 +333,7 @@ impl OverlayHost {
             config,
             stop_flag,
             overlay_hwnd,
+            active_backend,
             alive,
             init_report,
             thread: Some(handle),
@@ -318,6 +343,10 @@ impl OverlayHost {
 
     pub fn init_report(&self) -> &OverlayInitReport {
         &self.init_report
+    }
+
+    pub fn active_backend(&self) -> RenderBackend {
+        decode_backend(self.active_backend.load(Ordering::Acquire))
     }
 
     pub fn raw_hwnd(&self) -> usize {
@@ -465,6 +494,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         config,
         stop_flag,
         overlay_hwnd_slot,
+        active_backend_slot,
         alive,
         options,
         init_tx,
@@ -529,6 +559,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         match result {
             Ok(ok) => {
                 overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
+                active_backend_slot.store(encode_backend(ok.4), Ordering::Release);
                 _alive_guard.0.store(true, Ordering::Release);
                 let report = OverlayInitReport {
                     backend: ok.4,
@@ -565,6 +596,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
     let mut last_hud_content = None;
     let mut last_rendered_visible = false;
     let mut last_had_hud_content = false;
+    let mut last_had_lyrics = false;
     let mut last_rect_check = start_time - Duration::from_secs(1);
     let mut presented = PresentedPolice::default();
     let mut dump_pending = false;
@@ -596,29 +628,61 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         let desired_requested = options.backend_override.unwrap_or(cfg.render.backend);
         if desired_requested != active_requested {
             active_requested = desired_requested;
-            let candidates =
-                crate::vicehook_backend::backend_fallback_chain(desired_requested, &probe);
-            let next_backend = candidates
-                .into_iter()
-                .find(|&b| b != RenderBackend::Vicehook)
-                .unwrap_or(RenderBackend::Dcomp);
-            if next_backend != active_backend {
+            let candidates: Vec<RenderBackend> =
+                crate::vicehook_backend::backend_fallback_chain(desired_requested, &probe)
+                    .into_iter()
+                    .filter(|&b| b != RenderBackend::Vicehook)
+                    .collect();
+            let first_candidate = candidates.first().copied().unwrap_or(RenderBackend::Dcomp);
+            if first_candidate != active_backend {
                 current = None;
                 is_shown = false;
                 last_hud_content = None;
+                last_had_lyrics = false;
                 overlay_hwnd_slot.store(0, Ordering::Release);
                 destroy_overlay_window(hwnd, class_module);
                 report_draw(PresentedPolice::default(), false);
-                if let Ok((new_hwnd, new_mod)) =
-                    create_overlay_window(last_rect, options.target_hwnd, next_backend)
-                        .inspect_err(report_error)
-                {
+                let mut switched = None;
+                let mut last_err = None;
+                for candidate in candidates {
+                    let (new_hwnd, new_mod) =
+                        match create_overlay_window(last_rect, options.target_hwnd, candidate) {
+                            Ok(v) => v,
+                            Err(err) => {
+                                last_err = Some(err);
+                                continue;
+                            }
+                        };
+                    match OverlayRenderer::new(
+                        new_hwnd,
+                        last_rect,
+                        &cfg,
+                        options.force_sdr,
+                        candidate,
+                    ) {
+                        Ok(new_renderer) => {
+                            switched = Some((new_hwnd, new_mod, new_renderer, candidate));
+                            break;
+                        }
+                        Err(err) => {
+                            destroy_overlay_window(new_hwnd, new_mod);
+                            last_err = Some(err);
+                        }
+                    }
+                }
+                if let Some((new_hwnd, new_mod, new_renderer, chosen)) = switched {
                     hwnd = new_hwnd;
                     class_module = new_mod;
-                    active_backend = next_backend;
+                    display_hz = new_renderer.display_refresh_hz(last_rect);
+                    current = Some(new_renderer);
+                    active_backend = chosen;
+                    active_backend_slot.store(encode_backend(chosen), Ordering::Release);
                     overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
                     next_retry = Instant::now();
                 } else {
+                    if let Some(err) = last_err {
+                        report_error(&err);
+                    }
                     break;
                 }
             }
@@ -756,7 +820,8 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             let hud_dirty = dump_pending
                 || hud_content != last_hud_content
                 || snap.visible != last_rendered_visible
-                || has_hud_content != last_had_hud_content;
+                || has_hud_content != last_had_hud_content
+                || has_lyrics != last_had_lyrics;
             let hud_anim_due = hud_animating && (now - last_hud_frame) >= Duration::from_millis(66);
             let plan = frame_update_plan(hud_dirty || hud_anim_due, has_lyrics, has_overhead);
 
@@ -801,6 +866,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                                     last_hud_content = hud_content;
                                     last_rendered_visible = snap.visible;
                                     last_had_hud_content = has_hud_content;
+                                    last_had_lyrics = has_lyrics;
                                 }
                                 Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
                                 _ => last_hud_content = None,
@@ -821,6 +887,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                                 last_hud_content = hud_content;
                                 last_rendered_visible = snap.visible;
                                 last_had_hud_content = has_hud_content;
+                                last_had_lyrics = has_lyrics;
                             }
                             Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
                             _ => last_hud_content = None,
@@ -840,6 +907,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                                 last_hud_content = hud_content;
                                 last_rendered_visible = snap.visible;
                                 last_had_hud_content = has_hud_content;
+                                last_had_lyrics = has_lyrics;
                             }
                             Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
                             _ => last_hud_content = None,

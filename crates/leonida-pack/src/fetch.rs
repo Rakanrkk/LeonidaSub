@@ -101,7 +101,9 @@ pub(crate) fn cmd_fetch_with_sink(
         let name = target.destination();
         emit(&format!("[extract] {name}"));
         let dst_path = dst_dir.join(name);
-        fs::create_dir_all(dst_path.parent().unwrap())?;
+        if let Some(parent) = dst_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let (guard, file) = TempFileGuard::create(&dst_path)?;
         let mut buffered = io::BufWriter::with_capacity(256 * 1024, file);
         write_decoded_entry(
@@ -198,6 +200,30 @@ pub fn write_decoded_entry<R: Read>(
     Ok(())
 }
 
+fn read_le_u16(slice: &[u8], offset: usize) -> Result<u16> {
+    let bytes: &[u8; 2] = slice
+        .get(offset..)
+        .and_then(|s| s.first_chunk::<2>())
+        .context("truncated ZIP u16 field")?;
+    Ok(u16::from_le_bytes(*bytes))
+}
+
+fn read_le_u32(slice: &[u8], offset: usize) -> Result<u32> {
+    let bytes: &[u8; 4] = slice
+        .get(offset..)
+        .and_then(|s| s.first_chunk::<4>())
+        .context("truncated ZIP u32 field")?;
+    Ok(u32::from_le_bytes(*bytes))
+}
+
+fn read_le_u64(slice: &[u8], offset: usize) -> Result<u64> {
+    let bytes: &[u8; 8] = slice
+        .get(offset..)
+        .and_then(|s| s.first_chunk::<8>())
+        .context("truncated ZIP u64 field")?;
+    Ok(u64::from_le_bytes(*bytes))
+}
+
 pub fn locate_central_directory(tail: &[u8]) -> Result<(u64, u64)> {
     let eocd_pos = tail
         .windows(4)
@@ -206,8 +232,8 @@ pub fn locate_central_directory(tail: &[u8]) -> Result<(u64, u64)> {
     if eocd_pos + 22 > tail.len() {
         bail!("truncated ZIP EOCD");
     }
-    let cd_size_32 = u32::from_le_bytes(tail[eocd_pos + 12..eocd_pos + 16].try_into().unwrap());
-    let cd_off_32 = u32::from_le_bytes(tail[eocd_pos + 16..eocd_pos + 20].try_into().unwrap());
+    let cd_size_32 = read_le_u32(tail, eocd_pos + 12)?;
+    let cd_off_32 = read_le_u32(tail, eocd_pos + 16)?;
 
     if cd_size_32 != u32::MAX && cd_off_32 != u32::MAX {
         return Ok((cd_off_32 as u64, cd_size_32 as u64));
@@ -220,8 +246,8 @@ pub fn locate_central_directory(tail: &[u8]) -> Result<(u64, u64)> {
     if z64_pos + 56 > tail.len() {
         bail!("truncated ZIP64 EOCD");
     }
-    let cd_size = u64::from_le_bytes(tail[z64_pos + 40..z64_pos + 48].try_into().unwrap());
-    let cd_off = u64::from_le_bytes(tail[z64_pos + 48..z64_pos + 56].try_into().unwrap());
+    let cd_size = read_le_u64(tail, z64_pos + 40)?;
+    let cd_off = read_le_u64(tail, z64_pos + 48)?;
     Ok((cd_off, cd_size))
 }
 
@@ -229,14 +255,14 @@ pub fn parse_central_directory(cd: &[u8]) -> Result<Vec<ZipCdEntry>> {
     let mut entries = Vec::new();
     let mut pos = 0usize;
     while pos + 46 <= cd.len() && &cd[pos..pos + 4] == b"PK\x01\x02" {
-        let method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
-        let crc32 = u32::from_le_bytes(cd[pos + 16..pos + 20].try_into().unwrap());
-        let mut comp_size = u32::from_le_bytes(cd[pos + 20..pos + 24].try_into().unwrap()) as u64;
-        let mut uncomp_size = u32::from_le_bytes(cd[pos + 24..pos + 28].try_into().unwrap()) as u64;
-        let fn_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
-        let ex_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
-        let cm_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
-        let mut lfh_offset = u32::from_le_bytes(cd[pos + 42..pos + 46].try_into().unwrap()) as u64;
+        let method = read_le_u16(cd, pos + 10)?;
+        let crc32 = read_le_u32(cd, pos + 16)?;
+        let mut comp_size = read_le_u32(cd, pos + 20)? as u64;
+        let mut uncomp_size = read_le_u32(cd, pos + 24)? as u64;
+        let fn_len = read_le_u16(cd, pos + 28)? as usize;
+        let ex_len = read_le_u16(cd, pos + 30)? as usize;
+        let cm_len = read_le_u16(cd, pos + 32)? as usize;
+        let mut lfh_offset = read_le_u32(cd, pos + 42)? as u64;
 
         let name_start = pos + 46;
         let name_end = name_start + fn_len;
@@ -253,21 +279,21 @@ pub fn parse_central_directory(cd: &[u8]) -> Result<Vec<ZipCdEntry>> {
         {
             let mut ep = 0usize;
             while ep + 4 <= extra.len() {
-                let eid = u16::from_le_bytes([extra[ep], extra[ep + 1]]);
-                let esz = u16::from_le_bytes([extra[ep + 2], extra[ep + 3]]) as usize;
+                let eid = read_le_u16(extra, ep)?;
+                let esz = read_le_u16(extra, ep + 2)? as usize;
                 ep += 4;
                 if eid == 0x0001 && ep + esz <= extra.len() {
                     let mut zp = ep;
                     if uncomp_size == u32::MAX as u64 && zp + 8 <= ep + esz {
-                        uncomp_size = u64::from_le_bytes(extra[zp..zp + 8].try_into().unwrap());
+                        uncomp_size = read_le_u64(extra, zp)?;
                         zp += 8;
                     }
                     if comp_size == u32::MAX as u64 && zp + 8 <= ep + esz {
-                        comp_size = u64::from_le_bytes(extra[zp..zp + 8].try_into().unwrap());
+                        comp_size = read_le_u64(extra, zp)?;
                         zp += 8;
                     }
                     if lfh_offset == u32::MAX as u64 && zp + 8 <= ep + esz {
-                        lfh_offset = u64::from_le_bytes(extra[zp..zp + 8].try_into().unwrap());
+                        lfh_offset = read_le_u64(extra, zp)?;
                     }
                     break;
                 }

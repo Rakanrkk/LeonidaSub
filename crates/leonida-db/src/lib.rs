@@ -6,7 +6,7 @@ pub mod police;
 pub mod police_fsm;
 pub mod radio;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use leonida_core::i18n::Locale;
 use leonida_core::{joaat, SubtitleCue};
 use rusqlite::{Connection, OpenFlags};
@@ -73,17 +73,19 @@ impl SubtitleDatabase {
 
         let music = MusicIndex::load_with_plan(
             &db_root.join("music"),
-            plans.get("music").expect("music plan"),
+            plans.get("music").context("missing music plan")?,
         )?;
         let radio = RadioIndex::load_with_plan(
             &db_root.join("radio"),
-            plans.get("radio").expect("radio plan"),
+            plans.get("radio").context("missing radio plan")?,
         )?;
-        let npc =
-            NpcIndex::load_with_plan(&db_root.join("npc"), plans.get("npc").expect("npc plan"))?;
+        let npc = NpcIndex::load_with_plan(
+            &db_root.join("npc"),
+            plans.get("npc").context("missing npc plan")?,
+        )?;
         let police = PoliceIndex::load_with_plan(
             &db_root.join("police"),
-            plans.get("police").expect("police plan"),
+            plans.get("police").context("missing police plan")?,
         )?;
 
         let stats = DbLoadStats {

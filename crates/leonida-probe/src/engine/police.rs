@@ -238,6 +238,7 @@ impl LiveProbeEngine {
         self.police_fsm.set_wanted_level(0);
         self.last_wanted_level = 0;
         self.last_wanted_poll = Instant::now() - Duration::from_secs(1);
+        self.evasion_score_active = false;
         self.police_playback = Playback::default();
     }
 
@@ -250,10 +251,12 @@ impl LiveProbeEngine {
             })
             .map_or(0, |v| v as usize);
         let mut direct_zero = false;
+        let mut wanted_obj_zero = false;
         if let Some(address) = self.anchors.fn_get_ped_wanted_level.filter(|_| ped != 0) {
             if let Some(raw) = unsafe { host.call_win64(address, &[ped as u64]) } {
                 let level = raw as i32;
                 if (1..=6).contains(&level) {
+                    self.evasion_score_active = false;
                     return (level as u8, ped);
                 }
                 if level == 0 {
@@ -273,7 +276,12 @@ impl LiveProbeEngine {
                     if let Some(addr) = wanted_obj.checked_add(field_off) {
                         if let Some(level) = read_copy::<u32>(host, addr) {
                             if (1..=6).contains(&level) {
+                                self.evasion_score_active = false;
                                 return (level as u8, ped);
+                            }
+                            if level == 0 {
+                                self.evasion_score_active = false;
+                                wanted_obj_zero = true;
                             }
                         }
                     }
@@ -286,18 +294,23 @@ impl LiveProbeEngine {
                 natives::try_get_player_wanted_level(host, player).filter(|n| (0..=6).contains(n))
             {
                 if level > 0 {
+                    self.evasion_score_active = false;
                     return (level as u8, ped);
                 }
                 if natives::get_wanted_score(host, 0) > 0 {
+                    self.evasion_score_active = true;
                     return (1, ped);
                 }
+                self.evasion_score_active = false;
                 return (0, ped);
             }
             if natives::get_wanted_score(host, 0) > 0 {
+                self.evasion_score_active = true;
                 return (1, ped);
             }
+            self.evasion_score_active = false;
         }
-        if direct_zero {
+        if wanted_obj_zero || (direct_zero && !self.evasion_score_active) {
             return (0, ped);
         }
         (self.last_wanted_level as u8, ped)

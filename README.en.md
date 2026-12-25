@@ -106,7 +106,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 <details>
 <summary><b>Launcher Packages (ViceHook Drag-and-Drop / VISE <code>.vmod</code>) &amp; <code>leonidasub-pack</code> CLI</b></summary>
 
-- **Drop onto ViceHook `install.bat`**: Drag [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip) (`vicemod.json` format) onto ViceHook's `install.bat`, then run `leonidasub-pack fetch` once for the subtitle database.
+- **Drop onto ViceHook `install.bat`**: Drag [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip) (`vicemod.json` format) onto ViceHook's `install.bat`, then run `leonidasub-pack fetch ./LeonidaSub/db` once for the subtitle database.
 - **Import into VISE**: Install [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod) (`vise.vmod.v1` format) into `plugins/` via `vise-manage`.
 - **Manual Windows ZIP**: Extract [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) beside `ViceHook.dll` and run `install-subtitles.bat` (**1** for all four channels, **2** to skip police radio at ~30 MiB). You can also run `update-leonidasub.bat` manually anytime.
 - **`leonidasub-pack` commands** (pass `--help` for full flags):

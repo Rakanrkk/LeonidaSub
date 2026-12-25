@@ -88,13 +88,13 @@ impl Canvas<'_> {
             .text
             .create_layout(value, &fmt, w * s, 2.0 * size * s)?;
         let (mut width, mut height) = TextEngine::measure_layout(&layout);
-        if width > w * s {
+        if width > w * s && width > 1e-3 {
             let range = DWRITE_TEXT_RANGE {
                 startPosition: 0,
                 length: value.encode_utf16().count() as u32,
             };
             unsafe {
-                layout.SetFontSize(size * s * (w * s / width) * 0.99, range)?;
+                layout.SetFontSize((size * s * (w * s / width) * 0.99).max(1.0), range)?;
             }
             (width, height) = TextEngine::measure_layout(&layout);
         }
@@ -228,11 +228,15 @@ pub(crate) fn draw(
     w: f32,
     h: f32,
 ) -> Result<()> {
+    if w < 16.0 || h < 16.0 || view.tabs.is_empty() {
+        return Ok(());
+    }
     let (row_h, first_y, height) = panel_row_metrics(view.rows.len());
     let scale = (h / 1080.)
         .max(0.80)
         .min(w / (WIDTH + 48.))
-        .min(h / (height + 64.));
+        .min(h / (height + 64.))
+        .max(1e-3);
     let canvas = Canvas {
         ctx,
         text,

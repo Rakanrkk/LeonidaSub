@@ -121,6 +121,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build-windows-x64.outputs.asi-artifact-id }}
           path: target/asi-stage
+          digest-mismatch: error
 
       - name: Lint and test Linux cross-platform crates
         shell: bash
@@ -176,6 +177,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build-windows-x64.outputs.asi-artifact-id }}
           path: target/asi-stage
+          digest-mismatch: error
 
       - name: Lint and test macOS cross-platform crates
         shell: bash

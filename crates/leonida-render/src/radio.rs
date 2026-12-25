@@ -126,13 +126,16 @@ impl Broadcasts<'_> {
     fn draw(&self, line: Line<'_>) -> Result<()> {
         let (primary, secondary) = line.lines;
         let alpha = line.opacity.clamp(0.0, 1.0);
-        if primary.is_empty() || alpha <= 0.01 {
+        if primary.is_empty() || alpha <= 0.01 || self.width < 16.0 || self.height < 16.0 {
             return Ok(());
         }
         let (start, end) = line.position.band(self.height);
         let available = end - start;
+        if available <= 1e-3 {
+            return Ok(());
+        }
         let reference = (self.width / 1920.0).min(self.height / 1080.0);
-        let mut scale = reference * self.ui_scale;
+        let mut scale = (reference * self.ui_scale).max(1e-3);
         let max_w = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
         let px = BASE_NATIVE_SUBTITLE_PX_1080P * self.native_size.scale_factor();
         let prefix = match line.speaker {
@@ -185,11 +188,11 @@ impl Broadcasts<'_> {
         };
         let mut rows = layout(max_w / scale)?;
         if rows.height * scale > available {
-            scale *= (available / (rows.height * scale)).sqrt();
+            scale = (scale * (available / (rows.height * scale).max(1e-3)).sqrt()).max(1e-3);
             rows = layout(max_w / scale)?;
         }
         let width = max_w / scale;
-        scale = scale.min(available / rows.height);
+        scale = scale.min(available / rows.height.max(1e-3)).max(1e-3);
         let left = (self.width / scale - width) * 0.5;
         let top = end / scale - rows.height;
         let r = (px * 0.065).clamp(1.2, 2.4);

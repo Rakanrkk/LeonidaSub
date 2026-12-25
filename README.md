@@ -110,7 +110,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 <details>
 <summary><b>启动器标准包（ViceHook 拖拽包 / VISE <code>.vmod</code>）与命令行工具 <code>leonidasub-pack</code></b></summary>
 
-- **拖入 ViceHook `install.bat`**：下载 [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip)（`vicemod.json` 格式）直接拖到 ViceHook 的 `install.bat` 上，再执行一次 `leonidasub-pack fetch` 下载字幕库。
+- **拖入 ViceHook `install.bat`**：下载 [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip)（`vicemod.json` 格式）直接拖到 ViceHook 的 `install.bat` 上，再执行一次 `leonidasub-pack fetch ./LeonidaSub/db` 下载字幕库。
 - **导入 VISE**：下载 [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod)（`vise.vmod.v1` 格式），用 `vise-manage` 装进 `plugins/`。
 - **手动解压 ZIP**：把 [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 解压到 `ViceHook.dll` 旁边，双击 `install-subtitles.bat`（选 `1` 装完整四路，选 `2` 跳过警频仅约 30 MiB），日后也可运行 `update-leonidasub.bat` 手动更新。
 - **`leonidasub-pack` 常用命令**（可加 `--help` 查看完整参数）：

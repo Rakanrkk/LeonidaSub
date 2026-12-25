@@ -92,32 +92,60 @@ pub fn verify_sqlite_file(path: &Path) -> SqliteCheckResult {
     }
 
     // Check meta table
-    match conn.prepare("SELECT k, v FROM meta") {
-        Ok(mut stmt) => {
-            if let Ok(rows) =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            {
-                for row in rows.flatten() {
-                    res.meta.insert(row.0, row.1);
-                }
-            }
-        }
-        Err(_) => {
-            // Fallback key/value column names if needed
-            match conn.prepare("SELECT key, value FROM meta") {
-                Ok(mut stmt) => {
-                    if let Ok(rows) =
-                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                    {
-                        for row in rows.flatten() {
-                            res.meta.insert(row.0, row.1);
-                        }
+    let mut read_meta_rows = |sql: &str| -> Result<(), String> {
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let k = match row.get_ref(0) {
+                Ok(rusqlite::types::ValueRef::Text(bytes)) => match std::str::from_utf8(bytes) {
+                    Ok(s) => s.to_owned(),
+                    Err(_) => {
+                        res.errors
+                            .push("meta table contains invalid UTF-8 key".to_string());
+                        continue;
                     }
+                },
+                Ok(_) => {
+                    res.errors
+                        .push("meta table contains non-text key".to_string());
+                    continue;
                 }
-                Err(e) => res
-                    .errors
-                    .push(format!("missing or unreadable meta table: {e}")),
-            }
+                Err(e) => {
+                    res.errors.push(format!("reading meta key failed: {e}"));
+                    continue;
+                }
+            };
+            let v = match row.get_ref(1) {
+                Ok(rusqlite::types::ValueRef::Text(bytes)) => match std::str::from_utf8(bytes) {
+                    Ok(s) => s.to_owned(),
+                    Err(_) => {
+                        res.errors
+                            .push(format!("meta key '{k}' contains invalid UTF-8 value"));
+                        continue;
+                    }
+                },
+                Ok(rusqlite::types::ValueRef::Null) => String::new(),
+                Ok(other) => {
+                    res.errors.push(format!(
+                        "meta key '{k}' has non-text value ({:?})",
+                        other.data_type()
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    res.errors
+                        .push(format!("reading meta value for '{k}' failed: {e}"));
+                    continue;
+                }
+            };
+            res.meta.insert(k, v);
+        }
+        Ok(())
+    };
+    if read_meta_rows("SELECT k, v FROM meta").is_err() {
+        if let Err(e) = read_meta_rows("SELECT key, value FROM meta") {
+            res.errors
+                .push(format!("missing or unreadable meta table: {e}"));
         }
     }
 
@@ -204,6 +232,56 @@ pub fn verify_sqlite_file(path: &Path) -> SqliteCheckResult {
                 Err(e) => res
                     .errors
                     .push(format!("querying subtitle_cue failed: {e}")),
+            }
+        }
+
+        if cols.contains("audio_id") && cols.contains("src") && cols.contains("speaker") {
+            let utf8_sql = format!("SELECT audio_id, src, {tcol}, speaker FROM subtitle_cue");
+            match conn.prepare(&utf8_sql) {
+                Ok(mut stmt) => match stmt.query([]) {
+                    Ok(mut rows) => {
+                        let mut invalid_utf8 = 0u64;
+                        loop {
+                            match rows.next() {
+                                Ok(Some(row)) => {
+                                    for idx in 0..4 {
+                                        match row.get_ref(idx) {
+                                            Ok(rusqlite::types::ValueRef::Text(bytes)) => {
+                                                if std::str::from_utf8(bytes).is_err() {
+                                                    invalid_utf8 += 1;
+                                                }
+                                            }
+                                            Ok(rusqlite::types::ValueRef::Blob(_)) => {
+                                                invalid_utf8 += 1;
+                                            }
+                                            Ok(_) => {}
+                                            Err(_) => {
+                                                invalid_utf8 += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(e) => {
+                                    res.errors
+                                        .push(format!("iterating subtitle_cue failed: {e}"));
+                                    break;
+                                }
+                            }
+                        }
+                        if invalid_utf8 > 0 {
+                            res.errors.push(format!(
+                                "{invalid_utf8} subtitle_cue text fields contain invalid UTF-8"
+                            ));
+                        }
+                    }
+                    Err(e) => res
+                        .errors
+                        .push(format!("scanning subtitle_cue UTF-8 failed: {e}")),
+                },
+                Err(e) => res
+                    .errors
+                    .push(format!("preparing subtitle_cue UTF-8 scan failed: {e}")),
             }
         }
     }
@@ -308,7 +386,11 @@ pub fn cmd_verify_pack(path: &Path, json_out: bool) -> Result<()> {
         }
     }
     if !report.ok {
-        bail!("pack verification failed for {}", report.path);
+        let msg = format!("pack verification failed for {}", report.path);
+        if json_out {
+            return Err(crate::JsonReportedError(msg).into());
+        }
+        bail!("{msg}");
     }
     Ok(())
 }
@@ -371,5 +453,21 @@ mod tests {
         let bad2 = verify_pack(&bad_ts).unwrap();
         assert!(!bad2.ok);
         assert_eq!(bad2.files[0].invalid_timestamps, 1);
+
+        let bad_utf8 = temp.path().join("bad_utf8.sqlite");
+        create_sample_pack(&bad_utf8, true, false);
+        let conn = Connection::open(&bad_utf8).unwrap();
+        conn.execute(
+            "INSERT INTO subtitle_cue VALUES ('a2', 2.0, 4.0, 'Hi', X'FFFE', 'DJ')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let bad3 = verify_pack(&bad_utf8).unwrap();
+        assert!(!bad3.ok);
+        assert!(bad3.files[0]
+            .errors
+            .iter()
+            .any(|e| e.contains("invalid UTF-8")));
     }
 }

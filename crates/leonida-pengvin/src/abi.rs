@@ -697,8 +697,7 @@ impl HostHandle {
         }
         let abi_version = ptr::addr_of!((*api).abi_version).read();
         let size = ptr::addr_of!((*api).size).read() as usize;
-        let min_v1_2 = offset_of!(HostApi, texture_layers);
-        if abi_version != ABI_VERSION || size < min_v1_2 {
+        if abi_version != ABI_VERSION || size < size_of::<HostApi>() {
             return None;
         }
         Some(Self {
@@ -809,5 +808,20 @@ mod tests {
         assert_eq!(offset_of!(Overlay, width), 16);
         assert_eq!(offset_of!(Overlay, height), 20);
         assert_eq!(offset_of!(Overlay, rect), 24);
+    }
+
+    #[test]
+    fn host_handle_rejects_undersized_abi_struct() {
+        #[repr(C)]
+        struct TruncatedHeader {
+            abi_version: u32,
+            size: u32,
+        }
+        let header = TruncatedHeader {
+            abi_version: ABI_VERSION,
+            size: offset_of!(HostApi, texture_layers) as u32,
+        };
+        let ptr = (&header as *const TruncatedHeader).cast::<HostApi>();
+        assert!(unsafe { HostHandle::from_raw(ptr) }.is_none());
     }
 }

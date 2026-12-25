@@ -1,38 +1,26 @@
-use crate::TempFileGuard;
-use anyhow::{ensure, Result};
+mod ini;
+mod process;
+
+pub use ini::{enable_pengvin_mod, ensure_vicehook_in_frame};
+pub use process::running;
+
 use leonida_core::i18n::Locale;
 use object::{read::pe::PeFile64, Architecture, Object, ObjectKind};
+#[cfg(windows)]
+use process::launcher_dirs;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
     path::{absolute, Path, PathBuf},
 };
 use thiserror::Error;
-use toml_edit::{value, DocumentMut};
 
 pub const GAME: &str = "game_scarlett_master.exe";
 pub const HOOK: &str = "ViceHook.dll";
 pub const VISE_CORE: &str = "vise_core.dll";
 pub const PENGVIN_MOD_ID: &str = "leonidasub";
 pub const PENGVIN_LIBRARY: &str = "libleonidasub_pengvin.so";
-
-const LAYERS: &[&str] = &[
-    "larp.exe",
-    "larp-nerr.exe",
-    "vodka.exe",
-    "victory.exe",
-    "victory-amd.exe",
-    "victory-nvidia.exe",
-    "victory-intel.exe",
-    "darner.exe",
-    "kelvaroq-engine.exe",
-    "kovak.exe",
-    "minixs.exe",
-    "leonida.exe",
-    "winmac.exe",
-];
 
 pub const REQUIRED_VICEHOOK_EXPORTS: &[&str] = &[
     "scriptRegister",
@@ -1158,172 +1146,6 @@ impl Search {
     }
 }
 
-fn write_atomic_regular(path: &Path, bytes: &[u8]) -> Result<()> {
-    ensure!(
-        !path.exists() || regular(path, false),
-        "refusing to write non-regular file: {}",
-        path.display()
-    );
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let (guard, mut file) = TempFileGuard::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&guard.0, path)?;
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum IniEncoding {
-    Utf8,
-    Utf8Bom,
-    Utf16LeBom,
-    Utf16BeBom,
-}
-
-fn decode_ini(bytes: &[u8]) -> Result<(IniEncoding, String)> {
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        ensure!(rest.len() % 2 == 0, "invalid UTF-16 LE ViceHook.ini");
-        let units: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        return Ok((IniEncoding::Utf16LeBom, String::from_utf16(&units)?));
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        ensure!(rest.len() % 2 == 0, "invalid UTF-16 BE ViceHook.ini");
-        let units: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_be_bytes(c))
-            .collect();
-        return Ok((IniEncoding::Utf16BeBom, String::from_utf16(&units)?));
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return Ok((IniEncoding::Utf8Bom, String::from_utf8(rest.to_vec())?));
-    }
-    Ok((IniEncoding::Utf8, String::from_utf8(bytes.to_vec())?))
-}
-
-fn encode_ini(encoding: IniEncoding, text: &str) -> Vec<u8> {
-    match encoding {
-        IniEncoding::Utf8 => text.as_bytes().to_vec(),
-        IniEncoding::Utf8Bom => {
-            let mut out = Vec::with_capacity(3 + text.len());
-            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            out.extend_from_slice(text.as_bytes());
-            out
-        }
-        IniEncoding::Utf16LeBom => {
-            let mut out = vec![0xFF, 0xFE];
-            for u in text.encode_utf16() {
-                out.extend_from_slice(&u.to_le_bytes());
-            }
-            out
-        }
-        IniEncoding::Utf16BeBom => {
-            let mut out = vec![0xFE, 0xFF];
-            for u in text.encode_utf16() {
-                out.extend_from_slice(&u.to_be_bytes());
-            }
-            out
-        }
-    }
-}
-
-pub fn enable_pengvin_mod(mods_root: &Path) -> Result<PathBuf> {
-    let state_dir = mods_root.join(".pengvin");
-    fs::create_dir_all(&state_dir)?;
-    let state_path = state_dir.join("state.toml");
-    let mut doc = if state_path.exists() {
-        ensure!(
-            regular(&state_path, false),
-            "refusing to read non-regular file: {}",
-            state_path.display()
-        );
-        fs::read_to_string(&state_path)?.parse::<DocumentMut>()?
-    } else {
-        DocumentMut::new()
-    };
-    doc[PENGVIN_MOD_ID] = value(true);
-    write_atomic_regular(&state_path, doc.to_string().as_bytes())?;
-    Ok(state_path)
-}
-
-pub fn ensure_vicehook_in_frame(ini_path: &Path) -> Result<bool> {
-    if !ini_path.exists() {
-        write_atomic_regular(ini_path, b"[overlay]\nin_frame=1\n")?;
-        return Ok(true);
-    }
-    ensure!(
-        regular(ini_path, false),
-        "refusing to modify non-regular file: {}",
-        ini_path.display()
-    );
-
-    let raw_bytes = fs::read(ini_path)?;
-    let (encoding, body) = decode_ini(&raw_bytes)?;
-    let line_ending = if body.contains("\r\n") { "\r\n" } else { "\n" };
-
-    let mut in_overlay = false;
-    let mut overlay_header_idx = None;
-    let mut overlay_end_idx = None;
-    let lines: Vec<&str> = body.lines().collect();
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if in_overlay {
-                overlay_end_idx = Some(idx);
-                in_overlay = false;
-            }
-            let section = trimmed[1..trimmed.len() - 1].trim();
-            if section.eq_ignore_ascii_case("overlay") {
-                in_overlay = true;
-                overlay_header_idx = Some(idx);
-            }
-            continue;
-        }
-        if in_overlay {
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            if let Some((k, _)) = trimmed.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("in_frame") {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-
-    let mut out_lines: Vec<String> = lines.into_iter().map(String::from).collect();
-    if let Some(header_idx) = overlay_header_idx {
-        let insert_at = overlay_end_idx.unwrap_or(out_lines.len());
-        let pos = if insert_at > header_idx + 1 {
-            insert_at
-        } else {
-            header_idx + 1
-        };
-        out_lines.insert(pos, "in_frame=1".to_string());
-    } else {
-        if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
-            out_lines.push(String::new());
-        }
-        out_lines.push("[overlay]".to_string());
-        out_lines.push("in_frame=1".to_string());
-    }
-
-    let mut result = out_lines.join(line_ending);
-    result.push_str(line_ending);
-    write_atomic_regular(ini_path, &encode_ini(encoding, &result))?;
-    Ok(true)
-}
-
 pub fn discover_macos_in(home: &Path, winmac_env: Option<&Path>) -> Vec<Installation> {
     let mut found = Vec::new();
     let fds_root = home.join("Library/Application Support/Florida Driving Sim");
@@ -1422,166 +1244,6 @@ fn discover_explicit_with_xdg(
         search.probe_explicit_pengvin(&root, xdg_config, xdg_data);
     }
     search.finish(Some(path))
-}
-
-#[cfg(windows)]
-fn launcher_dirs() -> Vec<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use windows::{
-        core::{w, PWSTR},
-        Win32::{Foundation::ERROR_SUCCESS, System::Registry::*},
-    };
-
-    let mut dirs = Vec::new();
-    unsafe {
-        let mut key = HKEY::default();
-        let cache =
-            w!("Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache");
-        if RegOpenKeyExW(HKEY_CURRENT_USER, cache, 0, KEY_QUERY_VALUE, &mut key) != ERROR_SUCCESS {
-            return dirs;
-        }
-        let mut buf = vec![0u16; 16384];
-        for i in 0.. {
-            let mut len = buf.len() as u32;
-            if RegEnumValueW(
-                key,
-                i,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-                None,
-                None,
-                None,
-                None,
-            ) != ERROR_SUCCESS
-            {
-                break;
-            }
-            let value = OsString::from_wide(&buf[..len as usize]);
-            let path = Path::new(&value);
-            let Some(exe) = path.file_stem() else {
-                continue;
-            };
-            if path.is_absolute()
-                && (exe.eq_ignore_ascii_case(GAME)
-                    || LAYERS.iter().any(|file| exe.eq_ignore_ascii_case(file)))
-            {
-                let file = path.with_file_name(exe);
-                if file.is_file() {
-                    if let Some(dir) = path.parent() {
-                        dirs.push(dir.to_owned());
-                    }
-                }
-            }
-        }
-        let _ = RegCloseKey(key);
-    }
-    dirs
-}
-
-#[cfg(windows)]
-fn wide_path(buf: &[u16]) -> PathBuf {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    PathBuf::from(OsString::from_wide(
-        &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
-    ))
-}
-
-#[cfg(windows)]
-fn process_image(pid: u32) -> Option<PathBuf> {
-    use windows::{
-        core::PWSTR,
-        Win32::{
-            Foundation::CloseHandle,
-            System::Threading::{
-                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-            },
-        },
-    };
-    let mut buf = vec![0u16; 32768];
-    let mut len = buf.len() as u32;
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let result = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        );
-        let _ = CloseHandle(process);
-        result.ok()?;
-    }
-    Some(wide_path(&buf[..len as usize]))
-}
-
-#[cfg(windows)]
-pub fn running(target: &Installation) -> bool {
-    use windows::Win32::{Foundation::CloseHandle, System::Diagnostics::ToolHelp::*};
-
-    let game = target.game.as_ref().map(|dir| dir.join(GAME));
-    let hook = target.mods.join(HOOK);
-    let same = |a: &Path, b: &Path| {
-        a == b
-            || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
-    };
-    unsafe {
-        let Ok(processes) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return false;
-        };
-        let mut proc = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut next = Process32FirstW(processes, &mut proc);
-        let mut found = false;
-        while !found && next.is_ok() {
-            let name = wide_path(&proc.szExeFile);
-            let is_game = name.as_os_str().eq_ignore_ascii_case(GAME);
-            if is_game
-                && game.as_ref().is_some_and(|exe| {
-                    process_image(proc.th32ProcessID).is_none_or(|path| same(&path, exe))
-                })
-            {
-                found = true;
-                break;
-            }
-            if is_game
-                || LAYERS
-                    .iter()
-                    .any(|exe| name.as_os_str().eq_ignore_ascii_case(exe))
-            {
-                if let Ok(modules) = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, proc.th32ProcessID)
-                {
-                    let mut module = MODULEENTRY32W {
-                        dwSize: size_of::<MODULEENTRY32W>() as u32,
-                        ..Default::default()
-                    };
-                    let mut more = Module32FirstW(modules, &mut module);
-                    while !found && more.is_ok() {
-                        let path = wide_path(&module.szExePath);
-                        if let Some(file) = path.file_name() {
-                            found = (file.eq_ignore_ascii_case(HOOK) && same(&path, &hook))
-                                || (file.eq_ignore_ascii_case(GAME)
-                                    && game.as_ref().is_some_and(|p| same(&path, p)));
-                        }
-                        more = Module32NextW(modules, &mut module);
-                    }
-                    let _ = CloseHandle(modules);
-                }
-            }
-            next = Process32NextW(processes, &mut proc);
-        }
-        let _ = CloseHandle(processes);
-        found
-    }
-}
-
-#[cfg(not(windows))]
-pub fn running(_target: &Installation) -> bool {
-    let _ = LAYERS;
-    false
 }
 
 #[cfg(test)]

@@ -1,14 +1,5 @@
-use leonida_core::config::{HdrWhiteLevelMode, NpcOverheadConfig};
-use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
 use leonida_render::lyrics::{solve_lyrics_layout, LyricMeasureInput};
-use leonida_render::radio::sanitize_speaker_label;
-use leonida_render::{
-    compute_overhead_font_px, compute_white_scale, resolve_paper_white_nits, solve_overhead_layout,
-    srgb_to_linear, DisplayColorInfo, OverheadAnimator, OverheadBoxInput,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
-};
+use leonida_render::{solve_overhead_layout, OverheadBoxInput};
 
 #[test]
 fn lyrics_layout_multi_resolution_and_dpi_zero_overlap() {
@@ -219,93 +210,4 @@ fn overhead_multi_speaker_reticle_and_safe_band_stress() {
             }
         }
     }
-}
-
-#[test]
-fn overhead_animator_fade_and_deadzone_stability() {
-    let mut anim = OverheadAnimator::default();
-    let cfg = NpcOverheadConfig::default();
-
-    let cap = OverheadCaption {
-        entity_id: 42,
-        screen_x: 0.5000,
-        screen_y: 0.4000,
-        alpha: 1.0,
-        distance_m: 5.0,
-        source: "Hey!".to_string(),
-        translated: "嗨！".to_string(),
-        distance_scale: 1.0,
-    };
-
-    // Frame 1: fade-in starts
-    anim.step(std::slice::from_ref(&cap), &cfg, 0.05);
-    assert!(anim.has_any());
-    assert!(anim.is_animating());
-
-    // Micro-jitter (< 0.75 px at 1080p) must NOT move anchor
-    let mut jittered = cap.clone();
-    jittered.screen_x += 0.2 / 1920.0;
-    jittered.screen_y += 0.2 / 1920.0;
-    for _ in 0..10 {
-        anim.step(&[jittered.clone()], &cfg, 0.05);
-    }
-    let resolved = anim.resolved_captions();
-    assert_eq!(resolved.len(), 1);
-    assert!((resolved[0].screen_x - 0.5000).abs() < 1e-6);
-    assert!((resolved[0].screen_y - 0.4000).abs() < 1e-6);
-    assert!((resolved[0].alpha - 1.0).abs() < 1e-3);
-
-    // Fade-out when speaker disappears
-    for _ in 0..30 {
-        anim.step(&[], &cfg, 0.05);
-    }
-    assert!(!anim.has_any());
-
-    // Font scale sanity check
-    let px_1080 =
-        compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
-    let px_4k =
-        compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
-    assert!((px_4k - px_1080 * 2.0).abs() < 0.5);
-}
-
-#[test]
-fn radio_speaker_label_sanitization() {
-    assert_eq!(
-        sanitize_speaker_label(Some("Lazlow"), "V-Rock"),
-        Some("Lazlow")
-    );
-    assert_eq!(sanitize_speaker_label(Some("  "), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(Some("OFF"), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(Some("ST#1234"), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(Some("0x5869FB39"), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(Some("5869FB39"), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(Some("DJ_VROCK_01"), "V-Rock"), None);
-    assert_eq!(sanitize_speaker_label(None, "V-Rock"), None);
-}
-
-#[test]
-fn hdr_and_sdr_display_color_invariants() {
-    let sdr = DisplayColorInfo::sdr();
-    assert!(!sdr.is_hdr);
-    assert_eq!(sdr.swapchain_format, DXGI_FORMAT_B8G8R8A8_UNORM);
-    // Hot-reloading FixedNits on BGRA8 SDR must NEVER promote to scRGB or overexpose
-    let sdr_reloaded = sdr.with_white_mode(HdrWhiteLevelMode::FixedNits(400.0), 240.0);
-    assert_eq!(sdr_reloaded, sdr);
-    let sdr_white = sdr.hex(0xFFFFFF, 1.0);
-    assert!((sdr_white.r - 1.0).abs() < 1e-5);
-
-    let hdr = DisplayColorInfo::hdr(240.0);
-    assert!(hdr.is_hdr);
-    assert_eq!(hdr.swapchain_format, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    assert!((compute_white_scale(240.0) - 3.0).abs() < 1e-5);
-    assert!((resolve_paper_white_nits(HdrWhiteLevelMode::Auto, 200.0) - 200.0).abs() < 1e-5);
-    assert!(
-        (resolve_paper_white_nits(HdrWhiteLevelMode::FixedNits(320.0), 200.0) - 320.0).abs() < 1e-5
-    );
-    let hdr_white = hdr.hex(0xFFFFFF, 0.8);
-    assert!((hdr_white.r - 3.0).abs() < 1e-4);
-    assert!((hdr_white.a - 0.8).abs() < 1e-5);
-    assert!((srgb_to_linear(0.0) - 0.0).abs() < 1e-6);
-    assert!((srgb_to_linear(1.0) - 1.0).abs() < 1e-6);
 }

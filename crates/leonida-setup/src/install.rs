@@ -46,7 +46,9 @@ fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
         reader.read_exact(&mut size)?;
         let size = u64::from_le_bytes(size);
         let path = destination.join(name);
-        fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut file = File::create_new(path)?;
         ensure!(
             size > 0 && io::copy(&mut reader.by_ref().take(size), &mut file)? == size,
@@ -57,12 +59,20 @@ fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+fn program_file_dest(mods: &Path, name: &str) -> PathBuf {
+    if name == "LeonidaSub.asi" {
+        program::plugin_dest_for_mods(mods)
+    } else {
+        mods.join(name)
+    }
+}
+
 pub fn preflight(target: &Installation) -> Result<()> {
     let mods = &target.mods;
     discovery::validate(mods)?;
     path_exists(&mods.join("LeonidaSub"), true)?;
     for name in FILES.lines().chain([CONFIG, RECEIPT]) {
-        path_exists(&mods.join(name), false)?;
+        path_exists(&program_file_dest(mods, name), false)?;
     }
     Ok(())
 }
@@ -82,7 +92,8 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>
         .stderr(Stdio::piped());
     apply_no_window(&mut cmd);
     let mut child = cmd.spawn().context("无法启动字幕下载工具")?;
-    let reader = BufReader::new(child.stdout.take().unwrap());
+    let stdout = child.stdout.take().context("无法捕获下载工具输出")?;
+    let reader = BufReader::new(stdout);
     let mut hashes = Vec::new();
     let result = std::thread::scope(|scope| -> Result<_> {
         let wait = scope.spawn(move || child.wait_with_output());
@@ -196,10 +207,9 @@ fn commit(
         } else {
             None
         };
+        let res = fs::rename(&from, &to).with_context(|| format!("无法安装 {}", to.display()));
         changes.push(Change { to, previous, from });
-        let change = changes.last().unwrap();
-        fs::rename(&change.from, &change.to)
-            .with_context(|| format!("无法安装 {}", change.to.display()))
+        res
     };
     let result = (|| -> Result<()> {
         if let Some((plan, config)) = install {
@@ -221,10 +231,13 @@ fn commit(
             let temp = stage.path().join("recovered");
             for name in &program.custom {
                 let copy = temp.join(name);
-                fs::create_dir_all(copy.parent().unwrap())?;
-                fs::copy(mods.join(name), &copy)?;
+                if let Some(parent) = copy.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(program_file_dest(mods, name), &copy)?;
+                let digest = program::digest(&copy)?;
                 ensure!(
-                    program::digest(&copy)? == program.before.files[name],
+                    program.before.files.get(name).map(String::as_str) == Some(digest.as_str()),
                     "文件已改变，请重试：{name}"
                 );
             }
@@ -239,7 +252,7 @@ fn commit(
             .filter(|n| program.updated.iter().any(|item| item == n))
             .chain([RECEIPT])
         {
-            replace(stage.path().join(name), mods.join(name), true)?;
+            replace(stage.path().join(name), program_file_dest(mods, name), true)?;
         }
         Ok(())
     })();
@@ -281,20 +294,7 @@ fn find_audio_rpf(target: &Installation) -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    for root in target.mods.ancestors().take(3) {
-        let candidate = root.join("audio.rpf");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
-            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
-            let candidate = root.join(path).join("audio.rpf");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    leonida_pack::index_radio::find_audio_rpf_for_mods(&target.mods)
 }
 
 fn index_radio_best_effort(
@@ -393,7 +393,7 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
 fn uninstall(mods: &Path, stage: tempfile::TempDir, remove: &[String]) -> Result<()> {
     let mut done = Vec::new();
     for name in remove {
-        let from = mods.join(name);
+        let from = program_file_dest(mods, name);
         let to = stage.path().join(done.len().to_string());
         if let Err(err) = fs::rename(&from, &to) {
             let mut failed = false;
@@ -462,12 +462,12 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
         if repair {
             program.permit(save)?;
             recovered = commit(mods, stage, None, &program)?;
-            index_radio_best_effort(
-                &mods.join("leonidasub-pack.exe"),
-                target,
-                &mods.join("db"),
-                &|_| {},
-            );
+            if let Some(db) = [mods.join("LeonidaSub/db"), mods.join("db")]
+                .into_iter()
+                .find(|d| d.is_dir())
+            {
+                index_radio_best_effort(&mods.join("leonidasub-pack.exe"), target, &db, &|_| {});
+            }
         } else {
             uninstall(mods, stage, &list)?;
         }

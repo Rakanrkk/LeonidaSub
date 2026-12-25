@@ -58,7 +58,7 @@ leonidasub-pack verify-pack <path> --json
 Check for or apply the latest verified release and refresh installed community language packs (preserving `LeonidaSub.toml` and `db/`):
 ```sh
 leonidasub-pack update [target_dir] --check --json
-leonidasub-pack update [target_dir] --force --json
+leonidasub-pack update [target_dir] --json
 ```
 
 ## 4. Verification & Diagnostics

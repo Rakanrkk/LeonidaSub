@@ -95,9 +95,19 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     let tracks = if check {
         plan.tracks
     } else {
+        let config_existed = target.mods.join(library::CONFIG).is_file();
         let t = install::install(&target, &plan, |_| {})?;
         if !req_langs.is_empty() {
             leonida_pack::langs::fetch_language_packs(&plan.db, &req_langs, &[], false)?;
+            if !config_existed {
+                let cfg_path = target.mods.join(library::CONFIG);
+                if let Ok(text) = std::fs::read_to_string(&cfg_path) {
+                    if let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() {
+                        doc["general"]["language"] = toml_edit::value(req_langs[0].trim());
+                        let _ = std::fs::write(&cfg_path, doc.to_string());
+                    }
+                }
+            }
         }
         Some(t)
     };

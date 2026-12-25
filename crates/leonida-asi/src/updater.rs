@@ -1,15 +1,25 @@
 use leonida_core::config::AutoUpdateMode;
+use leonida_core::updater_protocol::{parse_update_output, ParsedUpdate};
+use std::ffi::c_void;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::System::LibraryLoader::FreeLibraryAndExitThread;
+use windows::Win32::System::Threading::{
+    CreateThread, WaitForSingleObject, INFINITE, THREAD_CREATION_FLAGS,
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const STARTUP_DELAY: Duration = Duration::from_secs(3);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdaterEvent {
@@ -33,15 +43,125 @@ pub enum UpdaterEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateJson {
-    pub status: String,
-    pub latest: Option<String>,
+impl UpdaterEvent {
+    fn with_manual(self, manual: bool) -> Self {
+        match self {
+            Self::Updated { latest, .. } => Self::Updated { latest, manual },
+            Self::UpdateAvailable { latest, .. } => Self::UpdateAvailable { latest, manual },
+            Self::UpToDate { .. } => Self::UpToDate { manual },
+            Self::Unavailable { .. } => Self::Unavailable { manual },
+            Self::Failed { error, .. } => Self::Failed { error, manual },
+        }
+    }
+}
+
+struct ThreadHandle(HANDLE);
+
+unsafe impl Send for ThreadHandle {}
+
+impl ThreadHandle {
+    fn is_finished(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+
+    fn join(self) {
+        unsafe {
+            let _ = WaitForSingleObject(self.0, INFINITE);
+        }
+    }
+}
+
+impl Drop for ThreadHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+struct PinnedWork {
+    module_raw: usize,
+    job: Box<dyn FnOnce() + Send + 'static>,
+}
+
+unsafe extern "system" fn pinned_thread_proc(param: *mut c_void) -> u32 {
+    let module_raw = {
+        let work = Box::from_raw(param.cast::<PinnedWork>());
+        let module_raw = work.module_raw;
+        (work.job)();
+        module_raw
+    };
+    if module_raw != 0 {
+        FreeLibraryAndExitThread(HMODULE(module_raw as *mut _), 0);
+    }
+    0
+}
+
+fn spawn_pinned<F: FnOnce() + Send + 'static>(job: F) -> Option<ThreadHandle> {
+    let module_raw = crate::lifetime::retain_module()
+        .ok()
+        .map_or(0usize, |m| m.0 as usize);
+    let work = Box::into_raw(Box::new(PinnedWork {
+        module_raw,
+        job: Box::new(job),
+    }));
+    match unsafe {
+        CreateThread(
+            None,
+            0,
+            Some(pinned_thread_proc),
+            Some(work.cast::<c_void>()),
+            THREAD_CREATION_FLAGS(0),
+            None,
+        )
+    } {
+        Ok(h) => Some(ThreadHandle(h)),
+        Err(_) => {
+            unsafe {
+                drop(Box::from_raw(work));
+                if module_raw != 0 {
+                    let _ = FreeLibrary(HMODULE(module_raw as *mut _));
+                }
+            }
+            None
+        }
+    }
+}
+
+struct TempOutputFile {
+    path: PathBuf,
+}
+
+impl TempOutputFile {
+    fn create(label: &str) -> std::io::Result<(Self, File)> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "leonidasub-updater-{}-{}-{label}.tmp",
+            std::process::id(),
+            id
+        ));
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .read(true)
+            .open(&path)?;
+        Ok((Self { path }, file))
+    }
+}
+
+impl Drop for TempOutputFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 pub struct Updater {
     stop: Arc<(Mutex<bool>, Condvar)>,
     in_flight: Arc<AtomicBool>,
+    manual_requested: Arc<AtomicBool>,
+    handles: Mutex<Vec<ThreadHandle>>,
     tx: Sender<UpdaterEvent>,
     rx: Receiver<UpdaterEvent>,
 }
@@ -50,81 +170,108 @@ impl Updater {
     pub fn spawn_startup(asi_dir: PathBuf, mode: AutoUpdateMode) -> Self {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let in_flight = Arc::new(AtomicBool::new(false));
+        let manual_requested = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::new();
 
         let stop_bg = Arc::clone(&stop);
         let in_flight_bg = Arc::clone(&in_flight);
+        let manual_req_bg = Arc::clone(&manual_requested);
         let tx_bg = tx.clone();
 
-        let _ = std::thread::Builder::new()
-            .name("leonida-updater".to_string())
-            .spawn(move || {
-                cleanup_old_backups(&asi_dir);
+        if let Some(handle) = spawn_pinned(move || {
+            cleanup_old_backups(&asi_dir);
 
-                if mode == AutoUpdateMode::Off {
-                    return;
-                }
-                if std::env::var_os("LEONIDASUB_DISABLE_AUTO_UPDATE").is_some_and(|v| v == "1") {
-                    return;
-                }
+            if mode == AutoUpdateMode::Off {
+                return;
+            }
+            if std::env::var_os("LEONIDASUB_DISABLE_AUTO_UPDATE").is_some_and(|v| v == "1") {
+                return;
+            }
 
-                let (lock, cvar) = &*stop_bg;
-                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let (guard, _) = cvar
-                    .wait_timeout_while(guard, STARTUP_DELAY, |stopped| !*stopped)
-                    .unwrap_or_else(|e| e.into_inner());
-                if *guard {
-                    return;
-                }
-                drop(guard);
+            let (lock, cvar) = &*stop_bg;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (guard, _) = cvar
+                .wait_timeout_while(guard, STARTUP_DELAY, |stopped| !*stopped)
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard {
+                return;
+            }
+            drop(guard);
 
-                let Some(exe) = find_pack_exe(&asi_dir, false) else {
-                    return;
-                };
-                if in_flight_bg
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    return;
-                }
-                let event = run_pack_update(&exe, &asi_dir, mode, false);
-                in_flight_bg.store(false, Ordering::Release);
-                let _ = tx_bg.send(event);
-            });
+            let Some(exe) = find_pack_exe(&asi_dir, false) else {
+                return;
+            };
+            if in_flight_bg
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            let event = run_pack_update(&exe, &asi_dir, mode, false, &stop_bg);
+            let promoted = manual_req_bg.swap(false, Ordering::AcqRel);
+            in_flight_bg.store(false, Ordering::Release);
+            if !is_stopped(&stop_bg) {
+                let _ = tx_bg.send(if promoted {
+                    event.with_manual(true)
+                } else {
+                    event
+                });
+            }
+        }) {
+            handles.push(handle);
+        }
 
         Self {
             stop,
             in_flight,
+            manual_requested,
+            handles: Mutex::new(handles),
             tx,
             rx,
         }
     }
 
     pub fn trigger_manual(&self, asi_dir: PathBuf, mode: AutoUpdateMode) -> bool {
+        if is_stopped(&self.stop) {
+            return false;
+        }
         if self
             .in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            self.manual_requested.store(true, Ordering::Release);
             return false;
         }
+        self.manual_requested.store(false, Ordering::Release);
+        let stop = Arc::clone(&self.stop);
         let in_flight = Arc::clone(&self.in_flight);
+        let manual_req = Arc::clone(&self.manual_requested);
         let tx = self.tx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("leonida-updater-manual".to_string())
-            .spawn(move || {
-                let event = match find_pack_exe(&asi_dir, true) {
-                    Some(exe) => run_pack_update(&exe, &asi_dir, mode, true),
-                    None => UpdaterEvent::Unavailable { manual: true },
-                };
-                in_flight.store(false, Ordering::Release);
+        match spawn_pinned(move || {
+            let event = match find_pack_exe(&asi_dir, true) {
+                Some(exe) => run_pack_update(&exe, &asi_dir, mode, true, &stop),
+                None => UpdaterEvent::Unavailable { manual: true },
+            };
+            manual_req.store(false, Ordering::Release);
+            in_flight.store(false, Ordering::Release);
+            if !is_stopped(&stop) {
                 let _ = tx.send(event);
-            })
-            .is_ok();
-        if !spawned {
-            self.in_flight.store(false, Ordering::Release);
+            }
+        }) {
+            Some(handle) => {
+                if let Ok(mut list) = self.handles.lock() {
+                    list.retain(|h| !h.is_finished());
+                    list.push(handle);
+                }
+                true
+            }
+            None => {
+                self.in_flight.store(false, Ordering::Release);
+                false
+            }
         }
-        spawned
     }
 
     pub fn poll(&self) -> Vec<UpdaterEvent> {
@@ -135,13 +282,42 @@ impl Updater {
         out
     }
 
+    /// Non-blocking stop signal safe to invoke inside `DllMain(DLL_PROCESS_DETACH)`.
+    /// Detaches thread handles without joining; pinned threads call `FreeLibraryAndExitThread`.
+    pub fn signal_stop_nonblocking(&self) {
+        let (lock, cvar) = &*self.stop;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+            cvar.notify_all();
+        }
+        if let Ok(mut list) = self.handles.lock() {
+            list.clear();
+        }
+    }
+
     pub fn shutdown(&self) {
         let (lock, cvar) = &*self.stop;
         if let Ok(mut stopped) = lock.lock() {
             *stopped = true;
             cvar.notify_all();
         }
+        if !crate::SHUTDOWN_FLAG.load(Ordering::Acquire) {
+            let handles = self
+                .handles
+                .lock()
+                .map(|mut list| std::mem::take(&mut *list))
+                .unwrap_or_default();
+            for handle in handles {
+                handle.join();
+            }
+        } else if let Ok(mut list) = self.handles.lock() {
+            list.clear();
+        }
     }
+}
+
+fn is_stopped(stop: &(Mutex<bool>, Condvar)) -> bool {
+    *stop.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Drop for Updater {
@@ -224,17 +400,10 @@ fn run_pack_update(
     mods_dir: &Path,
     mode: AutoUpdateMode,
     manual: bool,
+    stop: &(Mutex<bool>, Condvar),
 ) -> UpdaterEvent {
-    let args = build_update_args(mods_dir, mode, manual);
-    let mut cmd = Command::new(exe);
-    cmd.args(&args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = match cmd.output() {
-        Ok(out) => out,
+    let (out_tmp, out_file) = match TempOutputFile::create("stdout") {
+        Ok(v) => v,
         Err(err) => {
             return UpdaterEvent::Failed {
                 error: err.to_string(),
@@ -242,80 +411,104 @@ fn run_pack_update(
             };
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let (err_tmp, err_file) = match TempOutputFile::create("stderr") {
+        Ok(v) => v,
+        Err(err) => {
+            return UpdaterEvent::Failed {
+                error: err.to_string(),
+                manual,
+            };
+        }
+    };
+
+    let args = build_update_args(mods_dir, mode, manual);
+    let mut cmd = Command::new(exe);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            return UpdaterEvent::Failed {
+                error: err.to_string(),
+                manual,
+            };
+        }
+    };
+
+    let deadline = Instant::now() + UPDATE_TIMEOUT;
+    let (lock, cvar) = stop;
+    let status = loop {
+        if is_stopped(stop) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return UpdaterEvent::Failed {
+                error: "shutdown".to_string(),
+                manual,
+            };
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return UpdaterEvent::Failed {
+                        error: "timeout".to_string(),
+                        manual,
+                    };
+                }
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar
+                    .wait_timeout_while(guard, POLL_INTERVAL, |stopped| !*stopped)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return UpdaterEvent::Failed {
+                    error: err.to_string(),
+                    manual,
+                };
+            }
+        }
+    };
+
+    let stdout_bytes = std::fs::read(&out_tmp.path).unwrap_or_default();
+    let stderr_bytes = std::fs::read(&err_tmp.path).unwrap_or_default();
+
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         let detail = if !stderr.trim().is_empty() {
             stderr.trim().to_string()
         } else {
-            format!("exit {}", output.status)
+            format!("exit {status}")
         };
         return UpdaterEvent::Failed {
             error: detail,
             manual,
         };
     }
-    let Some(parsed) = parse_update_json(&stdout) else {
-        return UpdaterEvent::Failed {
-            error: "invalid updater json output".to_string(),
-            manual,
-        };
-    };
-    match parsed.status.as_str() {
-        "updated" => UpdaterEvent::Updated {
-            latest: parsed.latest,
-            manual,
-        },
-        "update_available" => UpdaterEvent::UpdateAvailable {
-            latest: parsed.latest,
-            manual,
-        },
-        "up_to_date" => UpdaterEvent::UpToDate { manual },
-        other => UpdaterEvent::Failed {
-            error: format!("unexpected updater status: {other}"),
-            manual,
-        },
-    }
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    parse_update_event(&stdout, manual)
 }
 
-fn parse_update_json(raw: &str) -> Option<UpdateJson> {
-    let status = extract_json_string(raw, "status")?;
-    let latest = extract_json_string(raw, "latest");
-    Some(UpdateJson { status, latest })
-}
-
-fn extract_json_string(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let mut rest = raw;
-    while let Some(pos) = rest.find(&needle) {
-        rest = &rest[pos + needle.len()..];
-        let after_ws = rest.trim_start();
-        let Some(after_colon) = after_ws.strip_prefix(':') else {
-            continue;
-        };
-        let value = after_colon.trim_start();
-        let mut chars = value.strip_prefix('"').map(str::chars)?;
-        let mut out = String::new();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => {
-                    let esc = chars.next()?;
-                    match esc {
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        'n' => out.push('\n'),
-                        'r' => out.push('\r'),
-                        't' => out.push('\t'),
-                        other => out.push(other),
-                    }
-                }
-                '"' => return Some(out),
-                other => out.push(other),
-            }
+fn parse_update_event(stdout: &str, manual: bool) -> UpdaterEvent {
+    match parse_update_output(stdout, false) {
+        ParsedUpdate::Updated { latest } => UpdaterEvent::Updated { latest, manual },
+        ParsedUpdate::UpdateAvailable { latest } => {
+            UpdaterEvent::UpdateAvailable { latest, manual }
         }
-        return None;
+        ParsedUpdate::UpToDate => UpdaterEvent::UpToDate { manual },
+        ParsedUpdate::Failed(error) => UpdaterEvent::Failed { error, manual },
     }
-    None
 }
 
 #[cfg(test)]
@@ -324,18 +517,35 @@ mod tests {
 
     #[test]
     fn parse_update_json_handles_all_statuses() {
-        let updated = parse_update_json(r#"{"status":"updated","latest":"0.9.5"}"#).unwrap();
-        assert_eq!(updated.status, "updated");
-        assert_eq!(updated.latest.as_deref(), Some("0.9.5"));
-
-        let available =
-            parse_update_json(r#"{ "status" : "update_available", "latest" : "1.0.0" }"#).unwrap();
-        assert_eq!(available.status, "update_available");
-        assert_eq!(available.latest.as_deref(), Some("1.0.0"));
-
-        let up_to_date = parse_update_json(r#"{"status":"up_to_date","latest":null}"#).unwrap();
-        assert_eq!(up_to_date.status, "up_to_date");
-        assert_eq!(up_to_date.latest, None);
+        assert_eq!(
+            parse_update_event(r#"{"status":"updated","latest":"0.9.5"}"#, false),
+            UpdaterEvent::Updated {
+                latest: Some("0.9.5".to_string()),
+                manual: false,
+            }
+        );
+        assert_eq!(
+            parse_update_event(
+                r#"{ "status" : "update_available", "latest" : "1.0.0" }"#,
+                true
+            ),
+            UpdaterEvent::UpdateAvailable {
+                latest: Some("1.0.0".to_string()),
+                manual: true,
+            }
+        );
+        assert_eq!(
+            parse_update_event(r#"{"status":"up_to_date","latest":null}"#, true),
+            UpdaterEvent::UpToDate { manual: true }
+        );
+        assert_eq!(
+            parse_update_event(r#"{"status":"throttled"}"#, false),
+            UpdaterEvent::UpToDate { manual: false }
+        );
+        assert_eq!(
+            parse_update_event(r#"{"status":"skipped"}"#, false),
+            UpdaterEvent::UpToDate { manual: false }
+        );
     }
 
     #[test]

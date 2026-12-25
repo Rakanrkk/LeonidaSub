@@ -166,7 +166,7 @@ impl PengvinHud {
         snapshot: &HudSnapshot,
         panel: Option<&PanelView>,
     ) {
-        if overlay.width <= 1.0 || overlay.height <= 1.0 {
+        if overlay.width < 16.0 || overlay.height < 16.0 {
             return;
         }
         self.cache.begin_frame();
@@ -547,9 +547,14 @@ impl PengvinHud {
     }
 
     fn draw_settings_panel(&mut self, overlay: &Overlay, view: &PanelView) {
+        if overlay.width < 16.0 || overlay.height < 16.0 || view.tabs.is_empty() {
+            return;
+        }
         let scale = (overlay.height / 1080.0).clamp(0.7, 2.0);
-        let pw = (640.0 * scale).clamp(440.0, overlay.width * 0.86);
-        let ph = (480.0 * scale).clamp(320.0, overlay.height * 0.84);
+        let max_pw = (overlay.width * 0.86).max(1.0);
+        let pw = (640.0 * scale).clamp(440.0_f32.min(max_pw), max_pw);
+        let max_ph = (overlay.height * 0.84).max(1.0);
+        let ph = (480.0 * scale).clamp(320.0_f32.min(max_ph), max_ph);
         let px = (overlay.width - pw) * 0.5;
         let py = (overlay.height - ph) * 0.5;
 
@@ -1107,5 +1112,36 @@ pub(crate) mod test_overlay {
         snap.overhead_captions.clear();
         hud.render(&overlay, &cfg, &snap, None);
         assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn small_and_zero_viewports_render_hud_and_panel_without_panicking() {
+        let state = MockOverlayState::default();
+        let mut overlay = make_mock_overlay(&state);
+        let cfg = LeonidaConfig::default();
+        let mut hud = PengvinHud::new();
+        let mut snap = HudSnapshot::default();
+        snap.overhead_captions.push(OverheadCaption {
+            entity_id: 7,
+            screen_x: 0.5,
+            screen_y: 0.5,
+            distance_m: 5.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Small viewport test".to_owned(),
+            translated: "小窗口测试".to_owned(),
+        });
+        let mut settings = leonida_core::panel::Settings::default();
+        settings.open = true;
+        let panel = settings.view(&cfg, "en", &std::collections::BTreeMap::new());
+
+        overlay.width = 320.0;
+        overlay.height = 200.0;
+        hud.render(&overlay, &cfg, &snap, Some(&panel));
+        assert!(state.rect_calls.load(Ordering::Relaxed) > 0);
+
+        overlay.width = 0.0;
+        overlay.height = 0.0;
+        hud.render(&overlay, &cfg, &snap, Some(&panel));
     }
 }

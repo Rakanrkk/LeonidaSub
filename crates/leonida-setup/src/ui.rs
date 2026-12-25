@@ -276,7 +276,11 @@ mod win_ui {
                 SendMessageW(window, TDM_CLICK_BUTTON.0 as u32, WPARAM(100), LPARAM(0));
             }
             TDN_TIMER => {
-                let next = state.message.lock().unwrap().take();
+                let next = state
+                    .message
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 if let Some((text, percent)) = next {
                     let busy = WPARAM(usize::from(percent.is_none()));
                     SendMessageW(
@@ -440,7 +444,7 @@ mod win_ui {
             let worker = scope.spawn(|| {
                 let result = install::install(target, plan, |line| {
                     if let Some(message) = status(line, zh()) {
-                        *progress.message.lock().unwrap() = Some(message);
+                        *progress.message.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
                     }
                 });
                 if result.is_ok() {
@@ -469,9 +473,11 @@ mod win_ui {
 
     fn maintenance(target: &Installation, op: Maintenance) -> Result<bool> {
         let plan = install::maintain(target, op, true, false)?;
-        let custom = plan["custom"]
-            .as_array()
-            .unwrap()
+        let custom = plan
+            .get("custom")
+            .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>()

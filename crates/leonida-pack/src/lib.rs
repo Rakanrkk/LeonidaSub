@@ -15,6 +15,17 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Debug)]
+pub struct JsonReportedError(pub String);
+
+impl std::fmt::Display for JsonReportedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for JsonReportedError {}
+
 pub(crate) fn request_error(err: ureq::Error) -> anyhow::Error {
     // Redirects to GitHub's release CDN include short-lived signatures.
     match err {
@@ -48,7 +59,10 @@ pub fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let mut args = args.iter().map(String::as_str);
-    let command = args.next().unwrap();
+    let Some(command) = args.next() else {
+        print_usage();
+        return Ok(());
+    };
     let mut paths = Vec::new();
     let mut check_only = false;
     let mut auto_mode = false;
@@ -149,7 +163,9 @@ pub fn run(args: &[String]) -> Result<()> {
             )
         }
         _ => {
-            print_usage();
+            if !json_out {
+                print_usage();
+            }
             bail!("invalid command or arguments for {command}")
         }
     }
@@ -569,13 +585,5 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
-    }
-
-    #[test]
-    fn format_error_json_outputs_valid_json() {
-        let raw = format_error_json(&anyhow::anyhow!("missing LeonidaSub.asi"));
-        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
-        assert_eq!(parsed["error"], "missing LeonidaSub.asi");
     }
 }

@@ -17,6 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 use windows::core::{s, w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -30,7 +31,9 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapCacheOnDemand, WICBitmapLockRead, WICRect,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,7 +114,7 @@ pub fn backend_fallback_chain(
         }
     };
     match initial {
-        RenderBackend::Dcomp => {
+        RenderBackend::Auto | RenderBackend::Dcomp => {
             push(RenderBackend::Dcomp);
             push(RenderBackend::SingleSwapchain);
             push(RenderBackend::Layered);
@@ -138,7 +141,6 @@ pub fn backend_fallback_chain(
             }
             push(RenderBackend::Layered);
         }
-        RenderBackend::Auto => unreachable!(),
     }
     chain
 }
@@ -317,6 +319,7 @@ pub enum SlotKey {
     PoliceCard,
     PoliceBanner,
     LyricsPanel,
+    ProbeStatus,
     SettingsPanel,
     Overhead(u32),
 }
@@ -540,6 +543,16 @@ fn hash_str(h: &mut std::collections::hash_map::DefaultHasher, s: &str) {
     0u8.hash(h);
 }
 
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 pub struct VicehookRenderer<O: VicehookTextureOps> {
     ops: O,
     wic: IWICImagingFactory,
@@ -551,10 +564,20 @@ pub struct VicehookRenderer<O: VicehookTextureOps> {
     start_time: Instant,
     width: u32,
     height: u32,
+    _com_guard: ComGuard,
 }
 
 impl<O: VicehookTextureOps> VicehookRenderer<O> {
     pub fn new(ops: O, width: u32, height: u32, cfg: &LeonidaConfig) -> Result<Self> {
+        let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let com_guard = if com_hr == S_OK || com_hr == S_FALSE {
+            ComGuard(true)
+        } else if com_hr == RPC_E_CHANGED_MODE {
+            ComGuard(false)
+        } else {
+            com_hr.ok().context("CoInitializeEx failed")?;
+            ComGuard(false)
+        };
         let wic: IWICImagingFactory =
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
                 .context("CoCreateInstance(WICImagingFactory) failed")?;
@@ -581,6 +604,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             start_time: Instant::now(),
             width: width.max(1),
             height: height.max(1),
+            _com_guard: com_guard,
         })
     }
 
@@ -652,11 +676,21 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let mut buf_size = 0u32;
             let mut ptr = std::ptr::null_mut();
             lock.GetDataPointer(&mut buf_size, &mut ptr)?;
-            let mut pixels = vec![0u32; (w as usize) * (h as usize)];
-            for row in 0..(h as usize) {
-                let src =
-                    std::slice::from_raw_parts(ptr.add(row * stride).cast::<u32>(), w as usize);
-                pixels[row * (w as usize)..(row + 1) * (w as usize)].copy_from_slice(src);
+            let w_usize = w as usize;
+            let h_usize = h as usize;
+            let row_bytes = w_usize.saturating_mul(4);
+            let required = h_usize
+                .saturating_sub(1)
+                .saturating_mul(stride)
+                .saturating_add(row_bytes);
+            anyhow::ensure!(
+                !ptr.is_null() && stride >= row_bytes && required <= buf_size as usize,
+                "invalid WIC lock buffer"
+            );
+            let mut pixels = vec![0u32; w_usize * h_usize];
+            for row in 0..h_usize {
+                let src = std::slice::from_raw_parts(ptr.add(row * stride).cast::<u32>(), w_usize);
+                pixels[row * w_usize..(row + 1) * w_usize].copy_from_slice(src);
             }
             Ok(pixels)
         }
@@ -872,66 +906,6 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             }
         } else {
             self.overhead_animator.step(&[], &cfg.npc, dt_sec);
-        }
-
-        if let Some(ref view) = snap.settings {
-            let key = SlotKey::SettingsPanel;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            view.page.hash(&mut hasher);
-            view.tabs.hash(&mut hasher);
-            view.selected.hash(&mut hasher);
-            view.capturing.hash(&mut hasher);
-            view.notice.hash(&mut hasher);
-            hash_str(&mut hasher, &view.close_key);
-            view.hints.hash(&mut hasher);
-            self.width.hash(&mut hasher);
-            self.height.hash(&mut hasher);
-            for row in &view.rows {
-                hash_str(&mut hasher, row.label);
-                hash_str(&mut hasher, &row.language);
-                hash_str(&mut hasher, &row.value);
-                row.switch.hash(&mut hasher);
-            }
-            let hash = hasher.finish();
-            let (_row_h, _first_y, panel_h) = crate::settings::panel_row_metrics(view.rows.len());
-            let scale = (sh / 1080.0)
-                .max(0.80)
-                .min(sw / (620.0 + 48.0))
-                .min(sh / (panel_h + 64.0));
-            let px = ((sw - 620.0 * scale) * 0.5).round();
-            let py = ((sh - panel_h * scale) * 0.5).round();
-            let pad = 8.0;
-            let (rx, ry, rw, rh) = clamp_subrect(
-                sw,
-                sh,
-                px - pad,
-                py - pad,
-                px + 620.0 * scale + pad,
-                py + panel_h * scale + pad,
-            );
-            let display = self.display;
-            let text_ptr: *const TextEngine = &self.text;
-            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
-                let text = unsafe { &*text_ptr };
-                unsafe {
-                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
-                }
-                let res = crate::settings::draw(ctx, text, &display, view, sw, sh);
-                unsafe {
-                    ctx.SetTransform(&Matrix3x2::identity());
-                }
-                res
-            })? {
-                active.insert(key);
-                self.ops.draw_image(
-                    tex_id,
-                    rx as f32 / sw,
-                    ry as f32 / sh,
-                    tw as f32 / sw,
-                    th as f32 / sh,
-                    1.0,
-                );
-            }
         }
 
         if snap.visible && panel_visible(&snap.lyrics, &cfg.music, opacity) {
@@ -1195,6 +1169,108 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     cfg: &cfg.radio,
                 };
                 let res = broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px);
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
+                active.insert(key);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
+            }
+        }
+
+        if snap.visible && opacity > 0.01 {
+            if let Some(probe) = snap.probe_status.as_deref().filter(|s| !s.is_empty()) {
+                let key = SlotKey::ProbeStatus;
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                hash_str(&mut hasher, probe);
+                opacity.to_bits().hash(&mut hasher);
+                cfg.render.ui_scale.to_bits().hash(&mut hasher);
+                self.width.hash(&mut hasher);
+                self.height.hash(&mut hasher);
+                let hash = hasher.finish();
+                let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+                let s = (sw / 1920.0).min(sh / 1080.0) * ui_scale;
+                let (rx, ry, rw, rh) =
+                    clamp_subrect(sw, sh, sw * 0.40 - 4.0, 0.0, sw, (36.0 * s).max(32.0));
+                let display = self.display;
+                let text_ptr: *const TextEngine = &self.text;
+                if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                    let text = unsafe { &*text_ptr };
+                    unsafe {
+                        ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    }
+                    let res = crate::dcomp::draw_probe_status_line(
+                        ctx, text, &display, probe, sw, sh, ui_scale, opacity,
+                    );
+                    unsafe {
+                        ctx.SetTransform(&Matrix3x2::identity());
+                    }
+                    res
+                })? {
+                    active.insert(key);
+                    self.ops.draw_image(
+                        tex_id,
+                        rx as f32 / sw,
+                        ry as f32 / sh,
+                        tw as f32 / sw,
+                        th as f32 / sh,
+                        1.0,
+                    );
+                }
+            }
+        }
+
+        if let Some(ref view) = snap.settings {
+            let key = SlotKey::SettingsPanel;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            view.page.hash(&mut hasher);
+            view.tabs.hash(&mut hasher);
+            view.selected.hash(&mut hasher);
+            view.capturing.hash(&mut hasher);
+            view.notice.hash(&mut hasher);
+            hash_str(&mut hasher, &view.close_key);
+            view.hints.hash(&mut hasher);
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
+            for row in &view.rows {
+                hash_str(&mut hasher, row.label);
+                hash_str(&mut hasher, &row.language);
+                hash_str(&mut hasher, &row.value);
+                row.switch.hash(&mut hasher);
+            }
+            let hash = hasher.finish();
+            let (_row_h, _first_y, panel_h) = crate::settings::panel_row_metrics(view.rows.len());
+            let scale = (sh / 1080.0)
+                .max(0.80)
+                .min(sw / (620.0 + 48.0))
+                .min(sh / (panel_h + 64.0));
+            let px = ((sw - 620.0 * scale) * 0.5).round();
+            let py = ((sh - panel_h * scale) * 0.5).round();
+            let pad = 8.0;
+            let (rx, ry, rw, rh) = clamp_subrect(
+                sw,
+                sh,
+                px - pad,
+                py - pad,
+                px + 620.0 * scale + pad,
+                py + panel_h * scale + pad,
+            );
+            let display = self.display;
+            let text_ptr: *const TextEngine = &self.text;
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let res = crate::settings::draw(ctx, text, &display, view, sw, sh);
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::identity());
                 }

@@ -17,6 +17,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\LeonidaSub-Setup-windows-x64.exe
 Get-FileHash -Algorithm SHA256 -LiteralPath .\LeonidaSub-windows-x64.zip
 ```
 
+On Linux or macOS, verify downloaded release archives against `SHA256SUMS.txt`:
+
+```sh
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
 Compare the EXE with `LeonidaSub-Setup-windows-x64.exe.sha256` and the ZIP with `SHA256SUMS.txt`. If they differ, stop and download both files again from the same tag. Report a persistent mismatch privately with the tag, filename and both hashes.
 
 For a missing caption or a layout issue, use the [public issue forms](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose). Keep full logs, setup reports, dumps, game files, save files and external subtitle databases out of public reports.
@@ -34,6 +40,12 @@ For a missing caption or a layout issue, use the [public issue forms](https://gi
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\LeonidaSub-Setup-windows-x64.exe
 Get-FileHash -Algorithm SHA256 -LiteralPath .\LeonidaSub-windows-x64.zip
+```
+
+Linux 或 macOS 可直接对照 `SHA256SUMS.txt` 校验已下载的压缩包：
+
+```sh
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 EXE 对照 `LeonidaSub-Setup-windows-x64.exe.sha256`，ZIP 对照 `SHA256SUMS.txt`。不一致时请暂停安装，从同一版本标签重新下载程序和校验文件。仍不一致时请私密提交标签、文件名和两份摘要。

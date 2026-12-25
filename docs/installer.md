@@ -98,7 +98,7 @@ leonidasub-pack doctor --json
 leonidasub-pack langs ./LeonidaSub/db --json
 leonidasub-pack verify-pack ./pack.ko.zip --json
 leonidasub-pack update --check --json
-leonidasub-pack update --force --json
+leonidasub-pack update --json
 leonidasub-pack diag --out LeonidaSub.diag.txt
 ```
 

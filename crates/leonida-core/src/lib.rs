@@ -4,6 +4,7 @@ pub mod diag;
 pub mod i18n;
 pub mod panel;
 pub mod snapshot;
+pub mod updater_protocol;
 
 pub use config::{
     AutoUpdateMode, ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig, OverlayAnchor,

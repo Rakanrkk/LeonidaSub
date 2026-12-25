@@ -47,7 +47,7 @@ python -m unittest discover -s scripts -p "test_*.py"
 
 ## Data and translation
 
-For [in-game settings](docs/settings.md), edit the [message catalog](crates/leonida-core/src/i18n.rs). Each entry pairs a stable ID with English and Simplified Chinese text, as in `Outline: "Text outline", "文字描边";`. Keep labels short and leave configuration keys and language tags unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
+For [in-game settings](docs/settings.md), edit the [message catalog](crates/leonida-core/src/i18n.rs). Each entry pairs a stable ID with a 15-locale array covering all supported UI languages, as in `Outline: ["Text outline", "文字描边", "文字描邊", "文字縁取り", "외곽선", "Обводка", "Contour", "Kontur", "Contorno", "Obrys", "Contorno", "Contorno", "Contorno", "เส้นขอบ", "Kenarlık"];`. Keep labels short and leave configuration keys and language tags unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
 
 Run `cargo test --locked -p leonida-core` to check all 15 interface languages, English fallback and independent subtitle selection. Include a screenshot of the longest changed label. A new interface language also needs locale resolution, a menu choice and a round-trip test.
 

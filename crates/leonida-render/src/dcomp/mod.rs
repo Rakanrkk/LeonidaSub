@@ -6,6 +6,12 @@
 //!   - `overhead_slots[0..4]` (independent compact `IDCompositionSurface` + `IDCompositionAnimation`
 //!     GPU-interpolated 144 Hz layers for minimalist GTA VI native-style NPC 3D overhead captions)
 
+mod dxgi;
+mod visual_slots;
+
+pub(crate) use dxgi::{query_display_refresh_hz, select_adapter_for_rect};
+use visual_slots::*;
+
 use crate::hdr::{detect_display_color_info, DisplayColorInfo};
 use crate::lyrics::{
     draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible, select_lyric_lines,
@@ -20,8 +26,8 @@ use crate::police::{draw_tactical_board, PoliceView};
 use crate::radio::Broadcasts;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
-use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, MusicLyricsConfig};
-use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -41,458 +47,17 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup,
-    IDCompositionScaleTransform, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory2, IDXGISurface,
-    IDXGISwapChain1, IDXGISwapChain3, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
-    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_WAS_STILL_DRAWING,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain3,
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+    DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-
-const MAX_OVERHEAD_SLOTS: usize = 4;
-const MAX_OVERHEAD_SURFACE_W: u32 = 1280;
-
-const MAX_LYRICS_LINE_SLOTS: usize = 9;
-const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
-const MAX_LYRICS_LINE_SURFACE_H: u32 = 640;
-
-/// Helper to create a Cubic Ease-Out DComp animation: `f(t) = start + Δ * (1 - (1 - t/T)^3)`.
-unsafe fn create_cubic_ease_out(
-    dcomp: &IDCompositionDevice,
-    start: f32,
-    end: f32,
-    dur_sec: f64,
-) -> Result<windows::Win32::Graphics::DirectComposition::IDCompositionAnimation> {
-    let anim = dcomp.CreateAnimation()?;
-    let d = end - start;
-    let t = dur_sec.max(0.016) as f32;
-    let c1 = 3.0 * d / t;
-    let c2 = -3.0 * d / (t * t);
-    let c3 = d / (t * t * t);
-    anim.AddCubic(0.0, start, c1, c2, c3)?;
-    anim.End(dur_sec.max(0.016), end)?;
-    Ok(anim)
-}
-
-#[inline]
-fn eval_cubic_ease_out(
-    start: f32,
-    end: f32,
-    start_time: Instant,
-    dur_sec: f64,
-    now: Instant,
-) -> f32 {
-    if dur_sec <= 1e-6 {
-        return end;
-    }
-    let u =
-        (now.saturating_duration_since(start_time).as_secs_f64() / dur_sec).clamp(0.0, 1.0) as f32;
-    let inv = 1.0 - u;
-    start + (end - start) * (1.0 - inv * inv * inv)
-}
-
-struct LyricsHashes {
-    track: u64,
-    chrome: u64,
-    state: u64,
-}
-
-impl LyricsHashes {
-    fn new(
-        panel: &LyricsPanelState,
-        window: &LyricsWindow<'_>,
-        cfg: &LeonidaConfig,
-        size: (u32, u32),
-        white_scale: f32,
-        alpha: f32,
-    ) -> Self {
-        let mut hash = DefaultHasher::new();
-        panel.station_name.hash(&mut hash);
-        panel.track_title.hash(&mut hash);
-        panel.artist.hash(&mut hash);
-        panel.duration_sec.to_bits().hash(&mut hash);
-        let track = hash.finish();
-
-        size.hash(&mut hash);
-        white_scale.to_bits().hash(&mut hash);
-        cfg.render.ui_scale.to_bits().hash(&mut hash);
-        cfg.render.outline.hash(&mut hash);
-        cfg.music.width_px.to_bits().hash(&mut hash);
-        cfg.music.right_margin_px.to_bits().hash(&mut hash);
-        cfg.music.show_header_card.hash(&mut hash);
-        window.lines.is_empty().hash(&mut hash);
-        let chrome = hash.finish();
-
-        cfg.music.max_visible_lines.hash(&mut hash);
-        (cfg.music.display as u8).hash(&mut hash);
-        alpha.to_bits().hash(&mut hash);
-        window.anchor.hash(&mut hash);
-        window.active.hash(&mut hash);
-        for line in window.lines {
-            line.index.hash(&mut hash);
-            line.source.hash(&mut hash);
-            line.translated.hash(&mut hash);
-        }
-        Self {
-            track,
-            chrome,
-            state: hash.finish(),
-        }
-    }
-}
-
-struct LyricsViewport {
-    hud_scale: f32,
-    pad_x: f32,
-    pad_y: f32,
-    panel_x: f32,
-    panel_w: f32,
-    lyrics_y: f32,
-    lyrics_h: f32,
-    veil_left: f32,
-    veil_top: f32,
-    veil_bottom: f32,
-}
-
-impl LyricsViewport {
-    fn new(
-        w: f32,
-        h: f32,
-        ui_scale: f32,
-        music: &MusicLyricsConfig,
-        header: bool,
-        has_lines: bool,
-    ) -> Self {
-        // Match the right-side HUD lane above the radio caption band.
-        let top = (h * 0.26).ceil();
-        let bottom = (h * 0.69).floor();
-        let room = (bottom - top).max(1.0);
-        let header_pad = if header { 104.0 } else { 24.0 };
-        let footer_pad = 24.0;
-        let desired = (w / 1920.0).min(h / 1080.0) * ui_scale.clamp(0.5, 2.5);
-        let hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
-        let pad_x = (8.0 * hud_scale).ceil();
-        let pad_y = (6.0 * hud_scale).ceil();
-        let max_panel_w = (w * 0.33).min(MAX_LYRICS_LINE_SURFACE_W as f32) - 2.0 * pad_x;
-        let panel_w = (music.width_px.max(280.0) * hud_scale)
-            .min(max_panel_w)
-            .max(1.0);
-        let margin = (music.right_margin_px * hud_scale)
-            .clamp(pad_x, (w * 0.33 - panel_w - pad_x).max(pad_x));
-        let panel_x = w - margin - panel_w;
-        let header_h = if header {
-            // DirectWrite enforces an 8px font minimum, even at the smallest UI scale.
-            (header_pad * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
-        } else {
-            header_pad * hud_scale
-        };
-        let lyrics_y = (h * 0.32)
-            .min(bottom - (260.0 + footer_pad) * hud_scale)
-            .max(top + header_h);
-        let lyrics_h = if has_lines {
-            (h * 0.34)
-                .max(260.0 * hud_scale)
-                .min(bottom - lyrics_y - footer_pad * hud_scale)
-                .max(1.0)
-        } else {
-            0.0
-        };
-        let veil_left = (panel_x - 36.0 * hud_scale).max(0.0);
-        let veil_top = (lyrics_y - header_h).max(top);
-        let veil_bottom = (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom);
-        Self {
-            hud_scale,
-            pad_x,
-            pad_y,
-            panel_x,
-            panel_w,
-            lyrics_y,
-            lyrics_h,
-            veil_left,
-            veil_top,
-            veil_bottom,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LyricsLineCacheKey {
-    outline: bool,
-    track_hash: u64,
-    line_index: usize,
-    text_hash: u64,
-    is_active: bool,
-    white_scale_bits: u32,
-    panel_w_bits: u32,
-    hud_scale_bits: u32,
-}
-
-struct LyricsLineSlot {
-    visual: IDCompositionVisual,
-    effect_group: IDCompositionEffectGroup,
-    scale_transform: IDCompositionScaleTransform,
-    surface: Option<IDCompositionSurface>,
-    surface_w: u32,
-    surface_h: u32,
-    bound_key: Option<(u64, usize)>,
-    cache_key: Option<LyricsLineCacheKey>,
-    visible: bool,
-    has_state: bool,
-    y_start: f32,
-    y_end: f32,
-    y_time: Instant,
-    y_dur: f64,
-    op_start: f32,
-    op_end: f32,
-    op_time: Instant,
-    op_dur: f64,
-    sc_start: f32,
-    sc_end: f32,
-    sc_time: Instant,
-    sc_dur: f64,
-}
-
-impl LyricsLineSlot {
-    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
-        let visual = unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_line) failed")?;
-        let effect_group = unsafe { dcomp.CreateEffectGroup() }
-            .context("CreateEffectGroup(lyrics_line) failed")?;
-        let scale_transform = unsafe { dcomp.CreateScaleTransform() }
-            .context("CreateScaleTransform(lyrics_line) failed")?;
-        unsafe {
-            effect_group.SetOpacity2(0.0)?;
-            visual.SetEffect(&effect_group)?;
-            visual.SetTransform(&scale_transform)?;
-        }
-        let now = Instant::now();
-        Ok(Self {
-            visual,
-            effect_group,
-            scale_transform,
-            surface: None,
-            surface_w: 0,
-            surface_h: 0,
-            bound_key: None,
-            cache_key: None,
-            visible: false,
-            has_state: false,
-            y_start: 0.0,
-            y_end: 0.0,
-            y_time: now,
-            y_dur: 0.0,
-            op_start: 0.0,
-            op_end: 0.0,
-            op_time: now,
-            op_dur: 0.0,
-            sc_start: 1.0,
-            sc_end: 1.0,
-            sc_time: now,
-            sc_dur: 0.0,
-        })
-    }
-
-    fn hide(&mut self) -> Result<bool> {
-        if !self.visible {
-            return Ok(false);
-        }
-        unsafe {
-            self.effect_group.SetOpacity2(0.0)?;
-            self.visual.SetContent(None)?;
-        }
-        self.visible = false;
-        self.bound_key = None;
-        self.cache_key = None;
-        self.has_state = false;
-        Ok(true)
-    }
-}
-
-struct LyricsVisualTree {
-    root_visual: IDCompositionVisual,
-    root_effect: IDCompositionEffectGroup,
-    chrome_visual: IDCompositionVisual,
-    chrome_surface: Option<IDCompositionSurface>,
-    chrome_w: u32,
-    chrome_h: u32,
-    chrome_cache_hash: u64,
-    viewport_visual: IDCompositionVisual,
-    line_slots: Vec<LyricsLineSlot>,
-    visible: bool,
-    last_state_hash: u64,
-    last_active_index: Option<usize>,
-    last_active_change: Instant,
-}
-
-impl LyricsVisualTree {
-    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
-        let root_visual =
-            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_root) failed")?;
-        let root_effect = unsafe { dcomp.CreateEffectGroup() }
-            .context("CreateEffectGroup(lyrics_root) failed")?;
-        let chrome_visual =
-            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_chrome) failed")?;
-        let viewport_visual =
-            unsafe { dcomp.CreateVisual() }.context("CreateVisual(lyrics_viewport) failed")?;
-
-        let mut line_slots = Vec::with_capacity(MAX_LYRICS_LINE_SLOTS);
-        for _ in 0..MAX_LYRICS_LINE_SLOTS {
-            line_slots.push(LyricsLineSlot::new(dcomp)?);
-        }
-
-        unsafe {
-            root_effect.SetOpacity2(0.0)?;
-            root_visual.SetEffect(&root_effect)?;
-            root_visual.AddVisual(&chrome_visual, false, None)?;
-            root_visual.AddVisual(&viewport_visual, true, Some(&chrome_visual))?;
-            for slot in &line_slots {
-                viewport_visual.AddVisual(&slot.visual, false, None)?;
-            }
-        }
-
-        Ok(Self {
-            root_visual,
-            root_effect,
-            chrome_visual,
-            chrome_surface: None,
-            chrome_w: 0,
-            chrome_h: 0,
-            chrome_cache_hash: 0,
-            viewport_visual,
-            line_slots,
-            visible: false,
-            last_state_hash: u64::MAX,
-            last_active_index: None,
-            last_active_change: Instant::now() - std::time::Duration::from_secs(5),
-        })
-    }
-
-    fn invalidate(&mut self) {
-        self.chrome_cache_hash = 0;
-        self.last_state_hash = u64::MAX;
-        for slot in &mut self.line_slots {
-            slot.cache_key = None;
-            slot.has_state = false;
-        }
-    }
-
-    fn hide_all(&mut self) -> Result<bool> {
-        if !self.visible {
-            return Ok(false);
-        }
-        unsafe {
-            self.root_effect.SetOpacity2(0.0)?;
-            self.chrome_visual.SetContent(None)?;
-        }
-        for slot in &mut self.line_slots {
-            let _ = slot.hide();
-        }
-        self.visible = false;
-        self.chrome_cache_hash = 0;
-        self.last_state_hash = u64::MAX;
-        self.last_active_index = None;
-        Ok(true)
-    }
-}
-
-fn overhead_surface_size(w: f32, h: f32, pad: f32) -> (u32, u32) {
-    let aligned = |size: f32| ((size + pad * 2.0).ceil() as u32 + 63) & !63;
-    (aligned(w), aligned(h))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OverheadCacheKey {
-    outline: bool,
-    entity_id: u32,
-    text_hash: u64,
-    font_px: u32,
-    hud_scale_bits: u32,
-    white_scale_bits: u32,
-}
-
-struct OverheadVisualSlot {
-    visual: IDCompositionVisual,
-    effect_group: IDCompositionEffectGroup,
-    scale_transform: IDCompositionScaleTransform,
-    surface: Option<IDCompositionSurface>,
-    surface_w: u32,
-    surface_h: u32,
-    entity_id: Option<u32>,
-    cached_layout: Option<(OverheadCacheKey, OverheadLayout)>,
-    visible: bool,
-    has_pos: bool,
-    // C0-continuous GPU scale animation state
-    has_scale: bool,
-    scale_start: f32,
-    scale_end: f32,
-    scale_start_time: Instant,
-    scale_dur_sec: f64,
-}
-
-impl OverheadVisualSlot {
-    fn new(dcomp: &IDCompositionDevice) -> Result<Self> {
-        let visual = unsafe { dcomp.CreateVisual() }.context("CreateVisual(overhead) failed")?;
-        let effect_group =
-            unsafe { dcomp.CreateEffectGroup() }.context("CreateEffectGroup(overhead) failed")?;
-        let scale_transform = unsafe { dcomp.CreateScaleTransform() }
-            .context("CreateScaleTransform(overhead) failed")?;
-        unsafe {
-            effect_group.SetOpacity2(0.0)?;
-            visual.SetEffect(&effect_group)?;
-            visual.SetTransform(&scale_transform)?;
-        }
-        let now = Instant::now();
-        Ok(Self {
-            visual,
-            effect_group,
-            scale_transform,
-            surface: None,
-            surface_w: 0,
-            surface_h: 0,
-            entity_id: None,
-            cached_layout: None,
-            visible: false,
-            has_pos: false,
-            has_scale: false,
-            scale_start: 1.0,
-            scale_end: 1.0,
-            scale_start_time: now,
-            scale_dur_sec: 0.0,
-        })
-    }
-
-    fn current_displayed_scale(&self, now: Instant) -> f32 {
-        if !self.has_scale || self.scale_dur_sec <= 1e-6 {
-            return self.scale_end;
-        }
-        let elapsed = now
-            .saturating_duration_since(self.scale_start_time)
-            .as_secs_f64();
-        let t = (elapsed / self.scale_dur_sec).clamp(0.0, 1.0) as f32;
-        self.scale_start + (self.scale_end - self.scale_start) * t
-    }
-
-    fn hide(&mut self) -> Result<bool> {
-        if !self.visible {
-            return Ok(false);
-        }
-        unsafe {
-            self.effect_group.SetOpacity2(0.0)?;
-            self.visual.SetContent(None)?;
-        }
-        self.visible = false;
-        self.entity_id = None;
-        self.cached_layout = None;
-        self.has_pos = false;
-        self.has_scale = false;
-        Ok(true)
-    }
-}
 
 pub struct DCompRenderer {
     _d3d_device: ID3D11Device,
@@ -938,7 +503,8 @@ impl DCompRenderer {
         let pad_px = (12.0 * hud_scale).ceil().max(8.0);
         let max_box_w = (460.0 * hud_scale)
             .min(w * 0.36)
-            .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px);
+            .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px)
+            .max(1.0);
 
         let resolved = self.overhead_anim.resolved_captions();
         let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
@@ -2143,61 +1709,6 @@ impl Drop for DCompRenderer {
     }
 }
 
-pub(crate) fn select_adapter_for_rect(rect: RECT) -> Option<IDXGIAdapter1> {
-    let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory1() }.ok()?;
-    let mut best_adapter: Option<IDXGIAdapter1> = None;
-    let mut best_area: i64 = 0;
-
-    let mut adapter_idx = 0u32;
-    while let Ok(adapter) = unsafe { factory.EnumAdapters1(adapter_idx) } {
-        adapter_idx += 1;
-        let mut output_idx = 0u32;
-        while let Ok(output) = unsafe { adapter.EnumOutputs(output_idx) } {
-            output_idx += 1;
-            if let Ok(desc) = unsafe { output.GetDesc() } {
-                let coords = desc.DesktopCoordinates;
-                let ox = (rect.right.min(coords.right) - rect.left.max(coords.left)).max(0) as i64;
-                let oy = (rect.bottom.min(coords.bottom) - rect.top.max(coords.top)).max(0) as i64;
-                let area = ox * oy;
-                if area > best_area {
-                    best_area = area;
-                    best_adapter = Some(adapter.clone());
-                }
-            }
-        }
-    }
-    best_adapter
-}
-
-pub(crate) fn query_display_refresh_hz(rect: RECT) -> u32 {
-    use windows::Win32::Graphics::Gdi::{
-        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromRect, DEVMODEW, ENUM_CURRENT_SETTINGS,
-        MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
-    };
-    unsafe {
-        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
-            let mut mode = DEVMODEW {
-                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-                ..Default::default()
-            };
-            if EnumDisplaySettingsW(
-                windows::core::PCWSTR(info.szDevice.as_ptr()),
-                ENUM_CURRENT_SETTINGS,
-                &mut mode,
-            )
-            .as_bool()
-                && mode.dmDisplayFrequency >= 30
-            {
-                return mode.dmDisplayFrequency.clamp(60, 240);
-            }
-        }
-    }
-    60
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_probe_status_line(
     ctx: &ID2D1DeviceContext,
@@ -2508,7 +2019,8 @@ pub(crate) fn draw_overhead_inline(
     let pad_px = (12.0 * hud_scale).ceil().max(8.0);
     let max_box_w = (460.0 * hud_scale)
         .min(width * 0.36)
-        .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px);
+        .min(MAX_OVERHEAD_SURFACE_W as f32 - 2.0 * pad_px)
+        .max(1.0);
 
     let resolved = overhead_anim.resolved_captions();
     let limit = cfg.npc.max_simultaneous.clamp(1, MAX_OVERHEAD_SLOTS);
@@ -2685,6 +2197,8 @@ pub fn draw_hud_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leonida_core::config::MusicLyricsConfig;
+    use leonida_core::snapshot::LyricsPanelState;
 
     #[test]
     fn overhead_surface_holds_wrapped_bilingual_dialogue_at_4k() -> Result<()> {

@@ -1,7 +1,9 @@
 //! Background auto-update runner and leftover cleanup for the Linux PengVIn plugin.
 
 use leonida_core::config::AutoUpdateMode;
+use leonida_core::updater_protocol::{parse_update_output, ParsedUpdate};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,12 +64,10 @@ fn cleanup_old_in_dir(dir: &Path) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.contains(".old_") {
-            if path.is_file() {
-                let _ = fs::remove_file(&path);
-            } else if path.is_dir() {
-                let _ = fs::remove_dir_all(&path);
-            }
+        if name.contains(".old_")
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
+        {
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -171,86 +171,62 @@ fn run_update_command(
         Err(e) => return UpdateOutcome::Failed(e.to_string()),
     };
 
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let deadline = Instant::now() + UPDATE_TIMEOUT;
-    loop {
+    let status = loop {
         if stop_flag.load(Ordering::Acquire) {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(h) = stdout_reader {
+                let _ = h.join();
+            }
             return UpdateOutcome::Failed("shutdown".to_owned());
         }
         match child.try_wait() {
-            Ok(Some(_status)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_reader {
+                        let _ = h.join();
+                    }
                     return UpdateOutcome::Failed("timeout".to_owned());
                 }
                 thread::sleep(POLL_INTERVAL);
             }
-            Err(e) => return UpdateOutcome::Failed(e.to_string()),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_reader {
+                    let _ = h.join();
+                }
+                return UpdateOutcome::Failed(e.to_string());
+            }
         }
-    }
-
-    let output = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(e) => return UpdateOutcome::Failed(e.to_string()),
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_update_json(&stdout, output.status.success())
+
+    let stdout_bytes = stdout_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    parse_update_json(&stdout, status.success())
 }
 
 pub fn parse_update_json(raw: &str, exit_ok: bool) -> UpdateOutcome {
-    let trimmed = raw.trim();
-    let status = extract_json_string(trimmed, "status");
-    let latest = extract_json_string(trimmed, "latest");
-
-    match status.as_deref() {
-        Some("updated") => UpdateOutcome::Updated { latest },
-        Some("update_available") => UpdateOutcome::UpdateAvailable { latest },
-        Some("up_to_date") => UpdateOutcome::UpToDate,
-        Some(other) => UpdateOutcome::Failed(other.to_owned()),
-        None if exit_ok => UpdateOutcome::UpToDate,
-        None => UpdateOutcome::Failed("invalid response".to_owned()),
+    match parse_update_output(raw, exit_ok) {
+        ParsedUpdate::Updated { latest } => UpdateOutcome::Updated { latest },
+        ParsedUpdate::UpdateAvailable { latest } => UpdateOutcome::UpdateAvailable { latest },
+        ParsedUpdate::UpToDate => UpdateOutcome::UpToDate,
+        ParsedUpdate::Failed(err) => UpdateOutcome::Failed(err),
     }
-}
-
-fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let pattern = format!("\"{key}\"");
-    let mut search = json;
-    while let Some(pos) = search.find(&pattern) {
-        let after_key = &search[pos + pattern.len()..];
-        let after_ws = after_key.trim_start();
-        let Some(after_colon) = after_ws.strip_prefix(':') else {
-            search = after_key;
-            continue;
-        };
-        let value = after_colon.trim_start();
-        let rest = value.strip_prefix('"')?;
-        let mut out = String::new();
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => {
-                    if let Some(escaped) = chars.next() {
-                        match escaped {
-                            '"' => out.push('"'),
-                            '\\' => out.push('\\'),
-                            '/' => out.push('/'),
-                            'n' => out.push('\n'),
-                            'r' => out.push('\r'),
-                            't' => out.push('\t'),
-                            other => out.push(other),
-                        }
-                    }
-                }
-                '"' => return Some(out),
-                other => out.push(other),
-            }
-        }
-        return None;
-    }
-    None
 }
 
 #[cfg(test)]
@@ -279,8 +255,16 @@ mod tests {
             UpdateOutcome::UpToDate
         );
         assert_eq!(
+            parse_update_json(r#"{"status":"throttled"}"#, true),
+            UpdateOutcome::UpToDate
+        );
+        assert_eq!(
+            parse_update_json(r#"{"status":"skipped"}"#, true),
+            UpdateOutcome::UpToDate
+        );
+        assert_eq!(
             parse_update_json(r#"{"status":"error"}"#, false),
-            UpdateOutcome::Failed("error".to_owned())
+            UpdateOutcome::Failed("unexpected updater status: error".to_owned())
         );
     }
 
@@ -291,12 +275,15 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let old_file = dir.join("libleonidasub_pengvin.so.old_123");
         let keep_file = dir.join("libleonidasub_pengvin.so");
+        let old_dir = dir.join("backup.old_dir");
         fs::write(&old_file, b"old").unwrap();
         fs::write(&keep_file, b"keep").unwrap();
+        fs::create_dir_all(&old_dir).unwrap();
 
         cleanup_old_in_dir(&dir);
         assert!(!old_file.exists());
         assert!(keep_file.exists());
+        assert!(old_dir.is_dir());
         let _ = fs::remove_dir_all(&dir);
     }
 }

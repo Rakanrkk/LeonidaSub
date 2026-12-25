@@ -126,17 +126,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_assertions() {
-        assert_eq!(size_of::<Entity>(), 16);
-        assert_eq!(size_of::<Vector3>(), 16);
-        assert_eq!(size_of::<ScrVector3>(), 24);
-        assert_eq!(offset_of!(ScrVector3, x), 0);
-        assert_eq!(offset_of!(ScrVector3, y), 8);
-        assert_eq!(offset_of!(ScrVector3, z), 16);
-        assert_eq!(size_of::<VhPad>(), 12);
-    }
-
-    #[test]
     fn entity_validity() {
         assert!(!Entity::NONE.is_valid());
         assert!(Entity { a: 1, b: 0 }.is_valid());

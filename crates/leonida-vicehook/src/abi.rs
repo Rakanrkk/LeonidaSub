@@ -157,12 +157,7 @@ unsafe fn resolve_req<T>(
 impl ViceHook {
     /// Resolve `ViceHook.dll` from the current process and initialize the global singleton.
     pub fn init() -> Result<&'static Self, ViceHookError> {
-        if let Some(vh) = INSTANCE.get() {
-            return Ok(vh);
-        }
-        let vh = Self::load_from_process()?;
-        let _ = INSTANCE.set(vh);
-        Ok(INSTANCE.get().expect("OnceCell set"))
+        INSTANCE.get_or_try_init(Self::load_from_process)
     }
 
     /// Get the initialized global singleton, if `init()` has succeeded.

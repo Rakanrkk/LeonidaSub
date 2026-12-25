@@ -61,6 +61,13 @@ impl Default for Reception {
 
 // Audio storage may disappear between region checks and the next instruction.
 fn copy(host: &dyn RuntimeHost, address: usize, buf: &mut [u8]) -> Option<()> {
+    if !(crate::memory::MIN_USER_ADDR..crate::memory::MAX_USER_ADDR).contains(&address)
+        || address
+            .checked_add(buf.len())
+            .is_none_or(|end| end > crate::memory::MAX_USER_ADDR)
+    {
+        return None;
+    }
     unsafe { host.read_bytes_raw(address, buf) }.then_some(())
 }
 
@@ -73,13 +80,28 @@ impl<const N: usize> Block<N> {
         Some(Self(bytes))
     }
     fn word(&self, offset: usize) -> u16 {
-        u16::from_le_bytes(self.0[offset..offset + 2].try_into().unwrap())
+        self.0
+            .get(offset..)
+            .and_then(|s| s.first_chunk::<2>())
+            .copied()
+            .map(u16::from_le_bytes)
+            .unwrap_or(0)
     }
     fn dword(&self, offset: usize) -> u32 {
-        u32::from_le_bytes(self.0[offset..offset + 4].try_into().unwrap())
+        self.0
+            .get(offset..)
+            .and_then(|s| s.first_chunk::<4>())
+            .copied()
+            .map(u32::from_le_bytes)
+            .unwrap_or(0)
     }
     fn ptr(&self, offset: usize) -> usize {
-        usize::from_le_bytes(self.0[offset..offset + 8].try_into().unwrap())
+        self.0
+            .get(offset..)
+            .and_then(|s| s.first_chunk::<8>())
+            .copied()
+            .map(usize::from_le_bytes)
+            .unwrap_or(0)
     }
 }
 

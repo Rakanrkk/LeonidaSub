@@ -10,10 +10,44 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn run(archive: &Path, db: &Path) -> Result<()> {
     run_with_progress(archive, db, false)
+}
+
+pub fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
+    for root in mods_dir.ancestors().take(3) {
+        let candidate = root.join("audio.rpf");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
+            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
+            let candidate = root.join(path).join("audio.rpf");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn index_radio_best_effort(mods_dir: &Path, progress_to_stderr: bool) -> bool {
+    let db_dir = [mods_dir.join("db"), mods_dir.join("LeonidaSub").join("db")]
+        .into_iter()
+        .find(|db| {
+            let radio_dir = db.join("radio");
+            radio_dir.join("tracks.sqlite").is_file()
+                && !radio_dir.join("recordings.v1.json").is_file()
+        });
+    let Some(db_dir) = db_dir else {
+        return false;
+    };
+    let Some(archive) = find_audio_rpf_for_mods(mods_dir) else {
+        return false;
+    };
+    run_with_progress(&archive, &db_dir, progress_to_stderr).is_ok()
 }
 
 pub fn run_with_progress(archive: &Path, db: &Path, progress_to_stderr: bool) -> Result<()> {

@@ -640,7 +640,12 @@ def package_linux(
     if so_path.is_file() and mod_toml.is_file():
         entries[LINUX_PENGVIN_SO] = so_path.read_bytes()
         entries[LINUX_PENGVIN_TOML] = unix_text_payload("crates/leonida-pengvin/mod.toml")
-    if asi_path is not None and asi_path.is_file():
+    elif has_pengvin_crate():
+        missing = [str(p) for p in (so_path, mod_toml) if not p.is_file()]
+        raise FileNotFoundError(f"Missing PengVIn plugin files: {', '.join(missing)}")
+    if asi_path is not None:
+        if not asi_path.is_file():
+            raise FileNotFoundError(f"Missing LeonidaSub.asi at {asi_path}")
         entries["LeonidaSub.asi"] = asi_path.read_bytes()
 
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
@@ -676,7 +681,9 @@ def package_macos(directory: Path, *, asi_path: Path | None = None) -> None:
     for name, rel in MACOS_FILES.items():
         entries[name] = unix_text_payload(rel)
     entries[LICENSES] = third_party_licenses("macos-arm64")
-    if asi_path is not None and asi_path.is_file():
+    if asi_path is not None:
+        if not asi_path.is_file():
+            raise FileNotFoundError(f"Missing LeonidaSub.asi at {asi_path}")
         entries["LeonidaSub.asi"] = asi_path.read_bytes()
 
     with tempfile.TemporaryDirectory(dir=directory) as tmp:

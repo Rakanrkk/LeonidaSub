@@ -8,14 +8,14 @@ pub mod updater;
 
 use abi::{
     ActionDesc, ActionId, ConfigId, HostApi, HostHandle, KeyChord, LogLevel, ModCallbacks, Overlay,
-    Pad, PadChord, Utf8, BLOCK_KEYBOARD, BLOCK_PAD_NAV, PAD_A, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT,
-    PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_LEFT_SHOULDER, PAD_NAV_MASK, PAD_RIGHT_SHOULDER, VK_OEM_1,
-    VK_OEM_5,
+    Pad, PadChord, Utf8, BLOCK_KEYBOARD, BLOCK_PAD_NAV, MOD_ALT, MOD_CTRL, MOD_SHIFT, PAD_A, PAD_B,
+    PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_LEFT_SHOULDER, PAD_NAV_MASK,
+    PAD_RIGHT_SHOULDER, VK_END, VK_NEXT, VK_OEM_1, VK_OEM_5, VK_PRIOR,
 };
 use host::PengvinHost;
 use hud::PengvinHud;
 use leonida_core::config::{AutoUpdateMode, ChannelDisplayMode, LeonidaConfig};
-use leonida_core::controls::Chord;
+use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
 use leonida_core::diag::{format_diagnostic_report, ChannelHealth, DiagnosticReportInput};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::{Event as PanelEvent, PanelView, Settings};
@@ -25,9 +25,9 @@ use leonida_probe::{LiveProbeEngine, ProbeChannelHealth, ResolvedAnchors, Runtim
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use updater::{
     resolve_mods_dir, spawn_cleanup_old_files, spawn_update, UpdateOutcome, UpdaterTask,
@@ -77,6 +77,11 @@ struct ActionIds {
     check_update: ActionId,
 }
 
+enum PendingConfig {
+    Bool(ConfigId, bool),
+    Choice(ConfigId, u32),
+}
+
 struct ConfigIds {
     enabled: ConfigId,
     ui_language: ConfigId,
@@ -88,33 +93,40 @@ struct ConfigIds {
     auto_update: ConfigId,
 }
 
+struct PluginRuntime {
+    config: LeonidaConfig,
+    settings: Settings,
+    panel_notice: Option<(Message, bool)>,
+    preview_active: bool,
+    anchors: Option<ResolvedAnchors>,
+    engine: Option<LiveProbeEngine>,
+    snapshot: HudSnapshot,
+    loader_threads: Vec<JoinHandle<()>>,
+    cleanup_thread: Option<JoinHandle<()>>,
+    updater_task: Option<UpdaterTask>,
+    auto_update_started: bool,
+    last_pad_buttons: u32,
+}
+
 struct PluginState {
     host: PengvinHost,
     plugin_dir: PathBuf,
     mods_dir: PathBuf,
     config_path: PathBuf,
     db_root: PathBuf,
-    config: LeonidaConfig,
-    settings: Settings,
-    panel_notice: Option<(Message, bool)>,
-    preview_active: bool,
     installed_languages: Vec<String>,
-    anchors: Option<ResolvedAnchors>,
-    engine: Option<LiveProbeEngine>,
     probe_log_path: PathBuf,
-    snapshot: HudSnapshot,
     db: Arc<Mutex<Option<Arc<SubtitleDatabase>>>>,
+    db_notices: Arc<Mutex<Vec<(LogLevel, String)>>>,
+    db_generation: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
-    loader_thread: Option<JoinHandle<()>>,
-    cleanup_thread: Option<JoinHandle<()>>,
-    updater_task: Option<UpdaterTask>,
-    auto_update_started: bool,
     render_state: Arc<Mutex<SharedRenderState>>,
     hud: Mutex<PengvinHud>,
     pending: PendingActionFlags,
-    action_ids: Option<ActionIds>,
-    config_ids: Option<ConfigIds>,
-    last_pad_buttons: u32,
+    pending_config: Mutex<Vec<PendingConfig>>,
+    action_ids: OnceLock<ActionIds>,
+    config_ids: OnceLock<ConfigIds>,
+    runtime: Mutex<PluginRuntime>,
 }
 
 impl PluginState {
@@ -133,20 +145,21 @@ impl PluginState {
         };
         let mods_dir = resolve_mods_dir(&plugin_dir);
         let cleanup_thread = spawn_cleanup_old_files(plugin_dir.clone(), mods_dir.clone());
-        let config_path = base_dir.join("LeonidaSub.toml");
+        let config_path = resolve_config_path(&base_dir, &plugin_dir, &mods_dir);
         let config = load_config(&config_path);
-        let db_root = config
-            .general
-            .db_dir
-            .clone()
-            .unwrap_or_else(|| base_dir.join("db"));
-        let installed_languages = vec!["en".to_owned(), "zh-Hans".to_owned(), "zh-Hant".to_owned()];
+        let db_root = resolve_db_root(&config, &base_dir, &plugin_dir, &mods_dir);
+        let installed_languages = discover_installed_languages(&db_root);
         let db = Arc::new(Mutex::new(None));
+        let db_notices = Arc::new(Mutex::new(Vec::new()));
+        let db_generation = Arc::new(AtomicU64::new(1));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let loader_thread = spawn_db_loader(
             db_root.clone(),
             config.general.language.clone(),
+            1,
+            Arc::clone(&db_generation),
             Arc::clone(&db),
+            Arc::clone(&db_notices),
             Arc::clone(&stop_flag),
         );
         let render_state = Arc::new(Mutex::new(SharedRenderState {
@@ -162,91 +175,105 @@ impl PluginState {
             mods_dir,
             config_path,
             db_root,
-            config,
-            settings: Settings::default(),
-            panel_notice: None,
-            preview_active: false,
             installed_languages,
-            anchors: None,
-            engine: None,
             probe_log_path,
-            snapshot: HudSnapshot::default(),
             db,
+            db_notices,
+            db_generation,
             stop_flag,
-            loader_thread: Some(loader_thread),
-            cleanup_thread: Some(cleanup_thread),
-            updater_task: None,
-            auto_update_started: false,
             render_state,
             hud: Mutex::new(PengvinHud::new()),
             pending: PendingActionFlags::default(),
-            action_ids: None,
-            config_ids: None,
-            last_pad_buttons: 0,
+            pending_config: Mutex::new(Vec::new()),
+            action_ids: OnceLock::new(),
+            config_ids: OnceLock::new(),
+            runtime: Mutex::new(PluginRuntime {
+                config,
+                settings: Settings::default(),
+                panel_notice: None,
+                preview_active: false,
+                anchors: None,
+                engine: None,
+                snapshot: HudSnapshot::default(),
+                loader_threads: vec![loader_thread],
+                cleanup_thread: Some(cleanup_thread),
+                updater_task: None,
+                auto_update_started: false,
+                last_pad_buttons: 0,
+            }),
         }
     }
 
-    fn register_host_integrations(&mut self, user_ptr: usize) {
+    fn register_host_integrations(&self, user_ptr: usize) {
+        let config = self.runtime.lock().config.clone();
         let handle = self.host.handle();
         let raw = handle.raw();
 
-        let register_action = |id: &str, label: &str, desc: &str, key: KeyChord| -> ActionId {
-            let ad = ActionDesc {
-                size: std::mem::size_of::<ActionDesc>() as u32,
-                id: Utf8::new(id),
-                label: Utf8::new(label),
-                description: Utf8::new(desc),
-                default_key: key,
-                consume: true,
-                default_pad: PadChord::UNBOUND,
-                callback: Some(on_action_triggered),
-                user: user_ptr,
+        let register_action =
+            |id: &str, label: &str, desc: &str, key: KeyChord, consume: bool| -> ActionId {
+                let ad = ActionDesc {
+                    size: std::mem::size_of::<ActionDesc>() as u32,
+                    id: Utf8::new(id),
+                    label: Utf8::new(label),
+                    description: Utf8::new(desc),
+                    default_key: key,
+                    consume,
+                    default_pad: PadChord::UNBOUND,
+                    callback: Some(on_action_triggered),
+                    user: user_ptr,
+                };
+                unsafe { (raw.actions.register)(raw.actions.ctx, &ad) }
             };
-            unsafe { (raw.actions.register)(raw.actions.ctx, &ad) }
-        };
 
-        self.action_ids = Some(ActionIds {
+        let _ = self.action_ids.set(ActionIds {
             panel: register_action(
                 "leonidasub.panel",
                 "Toggle Settings Panel",
                 "Open or close the LeonidaSub settings panel",
                 KeyChord::key(VK_OEM_5),
+                true,
             ),
             toggle: register_action(
                 "leonidasub.toggle",
                 "Toggle Subtitles",
                 "Enable or disable all LeonidaSub subtitles",
-                KeyChord::key(VK_OEM_1),
+                KeyChord::key(VK_PRIOR),
+                false,
             ),
             bilingual: register_action(
                 "leonidasub.bilingual",
                 "Cycle Bilingual Mode",
                 "Switch between target-only and bilingual subtitles",
-                KeyChord::UNBOUND,
+                KeyChord::key(VK_NEXT),
+                false,
             ),
             language: register_action(
                 "leonidasub.language",
                 "Cycle Subtitle Language",
                 "Switch between installed subtitle languages",
-                KeyChord::UNBOUND,
+                KeyChord::key(VK_OEM_1),
+                false,
             ),
             preview: register_action(
                 "leonidasub.preview",
                 "Toggle Layout Preview",
                 "Show or hide sample subtitles for layout adjustment",
-                KeyChord::UNBOUND,
+                KeyChord::key(VK_END),
+                false,
             ),
             export_diag: register_action(
                 "leonidasub.export_diag",
                 "Export Diagnostics",
                 "Write a sanitized diagnostic report to the mod data folder",
                 KeyChord::UNBOUND,
+                true,
             ),
             check_update: register_action(
                 "leonidasub.check_update",
                 "Check for Updates",
                 "Check for or apply LeonidaSub updates",
                 KeyChord::UNBOUND,
+                true,
             ),
         });
 
@@ -256,7 +283,7 @@ impl PluginState {
         let ui_views: Vec<Utf8> = ui_locales.iter().map(|s| Utf8::new(s)).collect();
         let ui_idx = ui_locales
             .iter()
-            .position(|s| s.eq_ignore_ascii_case(&self.config.general.ui_language))
+            .position(|s| s.eq_ignore_ascii_case(&config.general.ui_language))
             .unwrap_or(0) as u32;
 
         let sub_views: Vec<Utf8> = self
@@ -267,7 +294,7 @@ impl PluginState {
         let sub_idx = self
             .installed_languages
             .iter()
-            .position(|s| s.eq_ignore_ascii_case(&self.config.general.language))
+            .position(|s| s.eq_ignore_ascii_case(&config.general.language))
             .unwrap_or(0) as u32;
 
         let mode_views: [Utf8; 4] = MODE_LABELS.map(Utf8::new);
@@ -278,7 +305,7 @@ impl PluginState {
                 Utf8::new("enabled"),
                 Utf8::new("Enable Subtitles"),
                 Utf8::new("Master switch for all LeonidaSub channels"),
-                self.config.general.enabled,
+                config.general.enabled,
                 Some(on_config_bool),
                 user_ptr,
             )
@@ -334,30 +361,26 @@ impl PluginState {
                 Utf8::new("Automatic update behavior on session start"),
                 auto_update_views.as_ptr(),
                 auto_update_views.len(),
-                auto_update_to_index(self.config.general.auto_update),
+                auto_update_to_index(config.general.auto_update),
                 Some(on_config_choice),
                 user_ptr,
             )
         };
 
-        self.config_ids = Some(ConfigIds {
+        let _ = self.config_ids.set(ConfigIds {
             enabled,
             ui_language,
             subtitle_language,
-            music_mode: register_mode("music_mode", "Music Lyrics", self.config.music.display),
-            radio_mode: register_mode("radio_mode", "Radio Subtitles", self.config.radio.display),
-            npc_mode: register_mode("npc_mode", "Pedestrian Subtitles", self.config.npc.display),
-            police_mode: register_mode(
-                "police_mode",
-                "Police Dispatch",
-                self.config.police.display,
-            ),
+            music_mode: register_mode("music_mode", "Music Lyrics", config.music.display),
+            radio_mode: register_mode("radio_mode", "Radio Subtitles", config.radio.display),
+            npc_mode: register_mode("npc_mode", "Pedestrian Subtitles", config.npc.display),
+            police_mode: register_mode("police_mode", "Police Dispatch", config.police.display),
             auto_update,
         });
     }
 
-    fn persist_config(&self) {
-        if let Ok(text) = toml::to_string_pretty(&self.config) {
+    fn persist_config(&self, config: &LeonidaConfig) {
+        if let Ok(text) = toml::to_string_pretty(config) {
             if let Some(parent) = self.config_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -365,28 +388,28 @@ impl PluginState {
         }
     }
 
-    fn export_diagnostics(&self) {
+    fn export_diagnostics(&self, rt: &PluginRuntime) {
         let diag_path = self
             .config_path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("LeonidaSub.diag.txt");
-        let channels = if let Some(anchors) = &self.anchors {
+        let channels = if let Some(anchors) = &rt.anchors {
             let h = anchors.channel_health();
             vec![
                 (
                     "radio_lyrics".to_owned(),
-                    self.config.general.language.clone(),
+                    rt.config.general.language.clone(),
                     map_health(&h.radio_lyrics),
                 ),
                 (
                     "pedestrians".to_owned(),
-                    self.config.general.language.clone(),
+                    rt.config.general.language.clone(),
                     map_health(&h.pedestrians),
                 ),
                 (
                     "police".to_owned(),
-                    self.config.general.language.clone(),
+                    rt.config.general.language.clone(),
                     map_health(&h.police),
                 ),
             ]
@@ -400,8 +423,8 @@ impl PluginState {
             requested_backend: "pengvin-overlay-canvas".to_owned(),
             active_backend: "pengvin-overlay-canvas".to_owned(),
             backend_fallbacks: Vec::new(),
-            ui_language: self.config.general.ui_language.clone(),
-            subtitle_language: self.config.general.language.clone(),
+            ui_language: rt.config.general.ui_language.clone(),
+            subtitle_language: rt.config.general.language.clone(),
             channels,
             anchor_rvas: Vec::new(),
             probe_log_tail: Vec::new(),
@@ -410,104 +433,184 @@ impl PluginState {
         };
         let report = format_diagnostic_report(&input);
         if std::fs::write(&diag_path, report).is_ok() {
-            let loc = Locale::resolve(&self.config.general.ui_language, "en");
+            let loc = Locale::resolve(&rt.config.general.ui_language, "en");
             self.host.handle().toast(loc.text(Message::DiagSaved), 3000);
         }
     }
 
-    fn on_tick(&mut self, _frame: u32, _dt: f64, player_ready: bool) {
-        let mut changed = false;
+    fn drain_pending_config(&self, config: &mut LeonidaConfig) -> (bool, bool) {
+        let queued = std::mem::take(&mut *self.pending_config.lock());
+        if queued.is_empty() {
+            return (false, false);
+        }
+        let Some(ids) = self.config_ids.get() else {
+            return (false, false);
+        };
+        apply_pending_config_items(queued, ids, &self.installed_languages, config)
+    }
+
+    fn reload_db(&self, rt: &mut PluginRuntime) {
+        rt.loader_threads.retain(|h| !h.is_finished());
+        if let Some(engine) = rt.engine.as_mut() {
+            engine.reset_for_database();
+        }
+        let next_gen = self.db_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        rt.loader_threads.push(spawn_db_loader(
+            self.db_root.clone(),
+            rt.config.general.language.clone(),
+            next_gen,
+            Arc::clone(&self.db_generation),
+            Arc::clone(&self.db),
+            Arc::clone(&self.db_notices),
+            Arc::clone(&self.stop_flag),
+        ));
+    }
+
+    fn on_tick(&self, _frame: u32, _dt: f64, player_ready: bool) {
+        let mut rt = self.runtime.lock();
+        for (level, msg) in std::mem::take(&mut *self.db_notices.lock()) {
+            self.host.handle().log(level, &msg);
+        }
+        let (mut changed, mut language_changed) = self.drain_pending_config(&mut rt.config);
 
         if self.pending.toggle_panel.swap(false, Ordering::AcqRel) {
-            self.settings.open = !self.settings.open;
+            if rt.settings.open {
+                rt.settings.dismiss();
+            } else {
+                rt.settings.open = true;
+            }
             let handle = self.host.handle();
             let raw = handle.raw();
-            (raw.input.focus)(raw.input.ctx, self.settings.open);
+            (raw.input.focus)(raw.input.ctx, rt.settings.open);
         }
-        if self.pending.toggle_enabled.swap(false, Ordering::AcqRel) {
-            self.config.general.enabled = !self.config.general.enabled;
-            changed = true;
-        }
-        if self.pending.cycle_bilingual.swap(false, Ordering::AcqRel) {
-            for mode in [
-                &mut self.config.npc.display,
-                &mut self.config.radio.display,
-                &mut self.config.police.display,
-            ] {
-                *mode = match *mode {
-                    ChannelDisplayMode::TargetOnly => ChannelDisplayMode::Bilingual,
-                    ChannelDisplayMode::Bilingual => ChannelDisplayMode::TargetOnly,
-                    other => other,
-                };
+        let toggle_enabled = self.pending.toggle_enabled.swap(false, Ordering::AcqRel);
+        let cycle_bilingual = self.pending.cycle_bilingual.swap(false, Ordering::AcqRel);
+        let cycle_language = self.pending.cycle_language.swap(false, Ordering::AcqRel);
+        let toggle_preview = self.pending.toggle_preview.swap(false, Ordering::AcqRel);
+        if !rt.settings.open {
+            if toggle_enabled {
+                rt.config.general.enabled = !rt.config.general.enabled;
+                changed = true;
             }
-            changed = true;
-        }
-        if self.pending.cycle_language.swap(false, Ordering::AcqRel)
-            && !self.installed_languages.is_empty()
-        {
-            let idx = self
-                .installed_languages
-                .iter()
-                .position(|l| l == &self.config.general.language)
-                .map(|i| (i + 1) % self.installed_languages.len())
-                .unwrap_or(0);
-            self.config.general.language = self.installed_languages[idx].clone();
-            changed = true;
-        }
-        if self.pending.toggle_preview.swap(false, Ordering::AcqRel) {
-            self.preview_active = !self.preview_active;
+            if cycle_bilingual {
+                let cfg = &mut rt.config;
+                for mode in [
+                    &mut cfg.npc.display,
+                    &mut cfg.radio.display,
+                    &mut cfg.police.display,
+                ] {
+                    *mode = match *mode {
+                        ChannelDisplayMode::TargetOnly => ChannelDisplayMode::Bilingual,
+                        ChannelDisplayMode::Bilingual => ChannelDisplayMode::TargetOnly,
+                        other => other,
+                    };
+                }
+                changed = true;
+            }
+            if cycle_language && !self.installed_languages.is_empty() {
+                let idx = self
+                    .installed_languages
+                    .iter()
+                    .position(|l| l == &rt.config.general.language)
+                    .map(|i| (i + 1) % self.installed_languages.len())
+                    .unwrap_or(0);
+                let next_lang = self.installed_languages[idx].clone();
+                if next_lang != rt.config.general.language {
+                    rt.config.general.language = next_lang;
+                    language_changed = true;
+                }
+                changed = true;
+            }
+            if toggle_preview {
+                rt.preview_active = !rt.preview_active;
+            }
         }
         if self.pending.export_diag.swap(false, Ordering::AcqRel) {
-            self.export_diagnostics();
+            self.export_diagnostics(&rt);
         }
         if self.pending.check_update.swap(false, Ordering::AcqRel) {
-            self.trigger_update(true);
+            self.trigger_update(&mut rt, true);
         }
 
-        if !self.auto_update_started && self.config.general.auto_update != AutoUpdateMode::Off {
-            self.auto_update_started = true;
-            self.trigger_update(false);
+        if !rt.auto_update_started {
+            rt.auto_update_started = true;
+            let env_disabled =
+                std::env::var_os("LEONIDASUB_DISABLE_AUTO_UPDATE").is_some_and(|v| v == "1");
+            if rt.config.general.auto_update != AutoUpdateMode::Off && !env_disabled {
+                self.trigger_update(&mut rt, false);
+            }
         }
-        self.poll_updater();
+        self.poll_updater(&mut rt);
 
         if changed {
-            self.persist_config();
+            self.persist_config(&rt.config);
+        }
+        if language_changed {
+            self.reload_db(&mut rt);
         }
 
-        if self.settings.open {
+        if rt.settings.open {
             let handle = self.host.handle();
             let raw = handle.raw();
             (raw.input.block_title)(raw.input.ctx, BLOCK_KEYBOARD | BLOCK_PAD_NAV);
         }
 
-        if player_ready && self.anchors.is_none() && self.host.game_base() != 0 {
+        if player_ready && rt.anchors.is_none() && self.host.game_base() != 0 {
             let anchors = ResolvedAnchors::resolve(&self.host);
-            self.engine = Some(LiveProbeEngine::new(
+            rt.engine = Some(LiveProbeEngine::new(
                 anchors.clone(),
                 self.probe_log_path.clone(),
             ));
-            self.anchors = Some(anchors);
+            rt.anchors = Some(anchors);
         }
 
-        if self.config.general.enabled && player_ready {
+        if rt.config.general.enabled && player_ready {
             let db_opt = self.db.lock().clone();
-            if let Some(engine) = self.engine.as_mut() {
+            let preview_active = rt.preview_active;
+            let PluginRuntime {
+                engine,
+                config,
+                snapshot,
+                ..
+            } = &mut *rt;
+            if let Some(engine) = engine.as_mut() {
                 engine.tick(
                     &self.host,
                     db_opt.as_deref(),
-                    &self.config,
-                    &mut self.snapshot,
+                    config,
+                    snapshot,
                     false,
-                    self.preview_active,
+                    preview_active,
                 );
+            } else if preview_active {
+                let loc = Locale::resolve(&config.general.ui_language, "en");
+                *snapshot = HudSnapshot {
+                    visible: true,
+                    probe_status: Some(format!("LeonidaSub  ·  {}", loc.text(Message::Preview))),
+                    ..Default::default()
+                };
+                leonida_probe::engine::fill_smoke_preview_snapshot_for_locale(
+                    snapshot,
+                    config.npc.native_subtitle_size,
+                    loc,
+                );
+            } else {
+                *snapshot = HudSnapshot::default();
             }
+        } else if !rt.config.general.enabled {
+            rt.snapshot = HudSnapshot::default();
         }
 
-        let panel_view = if self.settings.open {
-            let channels = BTreeMap::new();
-            let mut view = self.settings.view(&self.config, "en", &channels);
-            if let Some((msg, is_err)) = self.panel_notice {
-                let loc = Locale::resolve(&self.config.general.ui_language, "en");
+        let panel_view = if rt.settings.open {
+            let db_guard = self.db.lock();
+            let empty = BTreeMap::new();
+            let channels = db_guard
+                .as_ref()
+                .map(|db| &db.stats.channel_languages)
+                .unwrap_or(&empty);
+            let mut view = rt.settings.view(&rt.config, "en", channels);
+            if let Some((msg, is_err)) = rt.panel_notice {
+                let loc = Locale::resolve(&rt.config.general.ui_language, "en");
                 view.notice = Some((loc.text(msg), is_err));
             }
             Some(view)
@@ -516,8 +619,8 @@ impl PluginState {
         };
 
         let mut shared = self.render_state.lock();
-        shared.config = self.config.clone();
-        shared.snapshot = self.snapshot.clone();
+        shared.config = rt.config.clone();
+        shared.snapshot = rt.snapshot.clone();
         shared.panel = panel_view;
     }
 
@@ -534,30 +637,37 @@ impl PluginState {
         hud.render(overlay, &cfg, &snapshot, panel.as_ref());
     }
 
-    fn on_key(&mut self, vk: u8, down: bool) -> bool {
-        if !self.settings.open {
+    fn on_key(&self, vk: u8, down: bool, modifiers: u8) -> bool {
+        let mut rt = self.runtime.lock();
+        if !rt.settings.open {
             return false;
         }
         if !down {
             return true;
         }
-        self.panel_notice = None;
-        let ev = self.settings.input(
+        rt.panel_notice = None;
+        let prev_lang = rt.config.general.language.clone();
+        let PluginRuntime {
+            settings, config, ..
+        } = &mut *rt;
+        let ev = settings.input(
             Chord {
                 vk: u32::from(vk),
-                mods: 0,
+                mods: map_pengvin_mods(modifiers),
             },
-            &mut self.config,
+            config,
             &self.installed_languages,
         );
-        self.apply_panel_event(ev);
+        let lang_changed = prev_lang != rt.config.general.language;
+        self.apply_panel_event(&mut rt, ev, lang_changed);
         true
     }
 
-    fn on_gamepad(&mut self, pad: &Pad) -> u32 {
-        let prev = self.last_pad_buttons;
-        self.last_pad_buttons = pad.buttons;
-        if !self.settings.open {
+    fn on_gamepad(&self, pad: &Pad) -> u32 {
+        let mut rt = self.runtime.lock();
+        let prev = rt.last_pad_buttons;
+        rt.last_pad_buttons = pad.buttons;
+        if !rt.settings.open {
             return 0;
         }
         let newly_pressed = pad.buttons & !prev;
@@ -574,29 +684,30 @@ impl PluginState {
         } else if (newly_pressed & PAD_B) != 0 {
             Some(0xC4u32)
         } else if (newly_pressed & PAD_LEFT_SHOULDER) != 0 {
-            Some(0xC8u32)
-        } else if (newly_pressed & PAD_RIGHT_SHOULDER) != 0 {
             Some(0xC7u32)
+        } else if (newly_pressed & PAD_RIGHT_SHOULDER) != 0 {
+            Some(0xC8u32)
         } else {
             None
         };
         if let Some(vk) = mapped_vk {
-            self.panel_notice = None;
-            let ev = self.settings.input(
-                Chord { vk, mods: 0 },
-                &mut self.config,
-                &self.installed_languages,
-            );
-            self.apply_panel_event(ev);
+            rt.panel_notice = None;
+            let prev_lang = rt.config.general.language.clone();
+            let PluginRuntime {
+                settings, config, ..
+            } = &mut *rt;
+            let ev = settings.input(Chord { vk, mods: 0 }, config, &self.installed_languages);
+            let lang_changed = prev_lang != rt.config.general.language;
+            self.apply_panel_event(&mut rt, ev, lang_changed);
         }
         PAD_NAV_MASK
     }
 
-    fn trigger_update(&mut self, manual: bool) {
-        if self.updater_task.is_some() {
+    fn trigger_update(&self, rt: &mut PluginRuntime, manual: bool) {
+        if rt.updater_task.is_some() {
             if manual {
-                self.panel_notice = Some((Message::UpdateChecking, false));
-                let loc = Locale::resolve(&self.config.general.ui_language, "en");
+                rt.panel_notice = Some((Message::UpdateChecking, false));
+                let loc = Locale::resolve(&rt.config.general.ui_language, "en");
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateChecking), 2500);
@@ -604,114 +715,283 @@ impl PluginState {
             return;
         }
         if manual {
-            self.panel_notice = Some((Message::UpdateChecking, false));
+            rt.panel_notice = Some((Message::UpdateChecking, false));
         }
-        self.updater_task = Some(spawn_update(
+        rt.updater_task = Some(spawn_update(
             self.plugin_dir.clone(),
             self.mods_dir.clone(),
-            self.config.general.auto_update,
+            rt.config.general.auto_update,
             manual,
             Arc::clone(&self.stop_flag),
         ));
     }
 
-    fn poll_updater(&mut self) {
-        let Some(task) = self.updater_task.as_ref() else {
+    fn poll_updater(&self, rt: &mut PluginRuntime) {
+        let Some(task) = rt.updater_task.as_ref() else {
             return;
         };
         let Some(outcome) = task.try_recv() else {
             return;
         };
         let manual = task.is_manual();
-        if let Some(finished) = self.updater_task.take() {
+        if let Some(finished) = rt.updater_task.take() {
             finished.join();
         }
-        let loc = Locale::resolve(&self.config.general.ui_language, "en");
+        let loc = Locale::resolve(&rt.config.general.ui_language, "en");
         match outcome {
             UpdateOutcome::Updated { .. } => {
-                self.panel_notice = Some((Message::UpdateApplied, false));
+                rt.panel_notice = Some((Message::UpdateApplied, false));
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateApplied), 4000);
             }
             UpdateOutcome::UpdateAvailable { .. } => {
-                self.panel_notice = Some((Message::UpdateAvailable, false));
+                rt.panel_notice = Some((Message::UpdateAvailable, false));
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateAvailable), 4000);
             }
             UpdateOutcome::UpToDate if manual => {
-                self.panel_notice = Some((Message::UpdateUpToDate, false));
+                rt.panel_notice = Some((Message::UpdateUpToDate, false));
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateUpToDate), 3000);
             }
             UpdateOutcome::Unavailable if manual => {
-                self.panel_notice = Some((Message::UpdateUnavailable, true));
+                rt.panel_notice = Some((Message::UpdateUnavailable, true));
                 self.host
                     .handle()
                     .toast(loc.text(Message::UpdateUnavailable), 3500);
             }
-            UpdateOutcome::Failed(_) if manual => {
-                self.panel_notice = Some((Message::UpdateFailed, true));
+            UpdateOutcome::Failed(err) => {
                 self.host
                     .handle()
-                    .toast(loc.text(Message::UpdateFailed), 3500);
+                    .log(LogLevel::Warn, &format!("Updater: failed: {err}"));
+                if manual {
+                    rt.panel_notice = Some((Message::UpdateFailed, true));
+                    self.host
+                        .handle()
+                        .toast(loc.text(Message::UpdateFailed), 3500);
+                }
             }
-            UpdateOutcome::UpToDate | UpdateOutcome::Unavailable | UpdateOutcome::Failed(_) => {}
+            UpdateOutcome::UpToDate | UpdateOutcome::Unavailable => {}
         }
     }
 
-    fn apply_panel_event(&mut self, ev: PanelEvent) {
+    fn apply_panel_event(&self, rt: &mut PluginRuntime, ev: PanelEvent, language_changed: bool) {
         match ev {
-            PanelEvent::Changed => self.persist_config(),
-            PanelEvent::Preview => self.preview_active = !self.preview_active,
-            PanelEvent::ExportDiag => self.export_diagnostics(),
-            PanelEvent::CheckUpdate => self.trigger_update(true),
+            PanelEvent::Changed => {
+                self.persist_config(&rt.config);
+                if language_changed {
+                    self.reload_db(rt);
+                }
+            }
+            PanelEvent::Preview => rt.preview_active = !rt.preview_active,
+            PanelEvent::ExportDiag => self.export_diagnostics(rt),
+            PanelEvent::CheckUpdate => self.trigger_update(rt, true),
             PanelEvent::None | PanelEvent::Reload | PanelEvent::Dump => {}
         }
-        if !self.settings.open {
+        if !rt.settings.open {
             let handle = self.host.handle();
             let raw = handle.raw();
             (raw.input.focus)(raw.input.ctx, false);
         }
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(task) = self.updater_task.take() {
+        let (updater_task, cleanup_thread, loader_threads, config) = {
+            let mut rt = self.runtime.lock();
+            (
+                rt.updater_task.take(),
+                rt.cleanup_thread.take(),
+                std::mem::take(&mut rt.loader_threads),
+                rt.config.clone(),
+            )
+        };
+        if let Some(task) = updater_task {
             task.join();
         }
-        if let Some(handle) = self.cleanup_thread.take() {
+        if let Some(handle) = cleanup_thread {
             let _ = handle.join();
         }
-        if let Some(handle) = self.loader_thread.take() {
+        for handle in loader_threads {
             let _ = handle.join();
         }
-        self.persist_config();
+        self.persist_config(&config);
     }
 }
 
-fn load_config(path: &PathBuf) -> LeonidaConfig {
+fn resolve_config_path(base_dir: &Path, plugin_dir: &Path, mods_dir: &Path) -> PathBuf {
+    for candidate in [
+        base_dir.join("LeonidaSub.toml"),
+        plugin_dir.join("LeonidaSub.toml"),
+        mods_dir.join("LeonidaSub.toml"),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    base_dir.join("LeonidaSub.toml")
+}
+
+fn resolve_db_root(
+    config: &LeonidaConfig,
+    base_dir: &Path,
+    plugin_dir: &Path,
+    mods_dir: &Path,
+) -> PathBuf {
+    if let Some(dir) = &config.general.db_dir {
+        return dir.clone();
+    }
+    if base_dir != plugin_dir && base_dir.join("db").is_dir() {
+        return base_dir.join("db");
+    }
+    for candidate in [
+        mods_dir.join("LeonidaSub").join("db"),
+        plugin_dir.join("db"),
+        mods_dir.join("leonidasub").join("db"),
+        mods_dir.join("db"),
+    ] {
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    if mods_dir.join("LeonidaSub").is_dir() {
+        mods_dir.join("LeonidaSub").join("db")
+    } else {
+        base_dir.join("db")
+    }
+}
+
+fn discover_installed_languages(db_root: &Path) -> Vec<String> {
+    let mut out = vec!["en".to_owned()];
+    for lang in leonida_db::discover_languages(db_root) {
+        if !lang.eq_ignore_ascii_case("en") {
+            out.push(lang);
+        }
+    }
+    out
+}
+
+fn apply_pending_config_items(
+    queued: Vec<PendingConfig>,
+    ids: &ConfigIds,
+    installed_languages: &[String],
+    config: &mut LeonidaConfig,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut language_changed = false;
+    for item in queued {
+        match item {
+            PendingConfig::Bool(id, value) => {
+                if id == ids.enabled {
+                    config.general.enabled = value;
+                    changed = true;
+                }
+            }
+            PendingConfig::Choice(id, index) => {
+                if id == ids.ui_language {
+                    if index == 0 {
+                        config.general.ui_language = "auto".to_owned();
+                        changed = true;
+                    } else if let Some(loc) = Locale::ALL.get((index - 1) as usize) {
+                        config.general.ui_language = loc.bcp47().to_owned();
+                        changed = true;
+                    }
+                } else if id == ids.subtitle_language {
+                    if let Some(lang) = installed_languages.get(index as usize) {
+                        if config.general.language != *lang {
+                            config.general.language = lang.clone();
+                            language_changed = true;
+                        }
+                        changed = true;
+                    }
+                } else if id == ids.music_mode {
+                    config.music.display = index_to_mode(index);
+                    changed = true;
+                } else if id == ids.radio_mode {
+                    config.radio.display = index_to_mode(index);
+                    changed = true;
+                } else if id == ids.npc_mode {
+                    config.npc.display = index_to_mode(index);
+                    changed = true;
+                } else if id == ids.police_mode {
+                    config.police.display = index_to_mode(index);
+                    changed = true;
+                } else if id == ids.auto_update {
+                    config.general.auto_update = index_to_auto_update(index);
+                    changed = true;
+                }
+            }
+        }
+    }
+    (changed, language_changed)
+}
+
+fn load_config(path: &Path) -> LeonidaConfig {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| toml::from_str(&s).ok())
         .unwrap_or_default()
 }
 
+fn map_pengvin_mods(modifiers: u8) -> u8 {
+    let mut mods = 0u8;
+    if (modifiers & MOD_CTRL) != 0 {
+        mods |= CTRL;
+    }
+    if (modifiers & MOD_SHIFT) != 0 {
+        mods |= SHIFT;
+    }
+    if (modifiers & MOD_ALT) != 0 {
+        mods |= ALT;
+    }
+    mods
+}
+
 fn spawn_db_loader(
     db_root: PathBuf,
     language: String,
+    my_gen: u64,
+    generation: Arc<AtomicU64>,
     slot: Arc<Mutex<Option<Arc<SubtitleDatabase>>>>,
+    notices: Arc<Mutex<Vec<(LogLevel, String)>>>,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        if stop.load(Ordering::Acquire) || !db_root.is_dir() {
+        if stop.load(Ordering::Acquire)
+            || generation.load(Ordering::Acquire) != my_gen
+            || !db_root.is_dir()
+        {
             return;
         }
-        if let Ok(db) = SubtitleDatabase::open(&db_root, &language) {
-            if !stop.load(Ordering::Acquire) {
-                *slot.lock() = Some(Arc::new(db));
+        match SubtitleDatabase::open(&db_root, &language) {
+            Ok(db) => {
+                let stored = {
+                    let mut guard = slot.lock();
+                    if !stop.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == my_gen
+                    {
+                        *guard = Some(Arc::new(db));
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if stored {
+                    notices.lock().push((
+                        LogLevel::Info,
+                        format!("DB Ready: lang={language} path={}", db_root.display()),
+                    ));
+                }
+            }
+            Err(err) => {
+                if !stop.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == my_gen {
+                    notices.lock().push((
+                        LogLevel::Warn,
+                        format!("DB Load Failed: lang={language} err={err:#}"),
+                    ));
+                }
             }
         }
     })
@@ -765,7 +1045,7 @@ unsafe extern "C" fn on_action_triggered(user: usize, id: ActionId) {
             return;
         }
         let state = &*(user as *const PluginState);
-        if let Some(ids) = &state.action_ids {
+        if let Some(ids) = state.action_ids.get() {
             if id == ids.panel {
                 state.pending.toggle_panel.store(true, Ordering::Release);
             } else if id == ids.toggle {
@@ -790,13 +1070,11 @@ unsafe extern "C" fn on_config_bool(user: usize, id: ConfigId, value: bool) {
         if user == 0 {
             return;
         }
-        let state = &mut *(user as *mut PluginState);
-        if let Some(ids) = &state.config_ids {
-            if id == ids.enabled {
-                state.config.general.enabled = value;
-                state.persist_config();
-            }
-        }
+        let state = &*(user as *const PluginState);
+        state
+            .pending_config
+            .lock()
+            .push(PendingConfig::Bool(id, value));
     }));
 }
 
@@ -805,39 +1083,18 @@ unsafe extern "C" fn on_config_choice(user: usize, id: ConfigId, index: u32) {
         if user == 0 {
             return;
         }
-        let state = &mut *(user as *mut PluginState);
-        let Some(ids) = &state.config_ids else {
-            return;
-        };
-        if id == ids.ui_language {
-            if index == 0 {
-                state.config.general.ui_language = "auto".to_owned();
-            } else if let Some(loc) = Locale::ALL.get((index - 1) as usize) {
-                state.config.general.ui_language = loc.bcp47().to_owned();
-            }
-        } else if id == ids.subtitle_language {
-            if let Some(lang) = state.installed_languages.get(index as usize) {
-                state.config.general.language = lang.clone();
-            }
-        } else if id == ids.music_mode {
-            state.config.music.display = index_to_mode(index);
-        } else if id == ids.radio_mode {
-            state.config.radio.display = index_to_mode(index);
-        } else if id == ids.npc_mode {
-            state.config.npc.display = index_to_mode(index);
-        } else if id == ids.police_mode {
-            state.config.police.display = index_to_mode(index);
-        } else if id == ids.auto_update {
-            state.config.general.auto_update = index_to_auto_update(index);
-        }
-        state.persist_config();
+        let state = &*(user as *const PluginState);
+        state
+            .pending_config
+            .lock()
+            .push(PendingConfig::Choice(id, index));
     }));
 }
 
 unsafe extern "C" fn on_tick(user: usize, frame: u32, dt: f64, player_ready: bool) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if user != 0 {
-            (*(user as *mut PluginState)).on_tick(frame, dt, player_ready);
+            (*(user as *const PluginState)).on_tick(frame, dt, player_ready);
         }
     }));
 }
@@ -850,18 +1107,12 @@ unsafe extern "C" fn on_overlay(user: usize, surface: *const Overlay) {
     }));
 }
 
-unsafe extern "C" fn on_key(
-    user: usize,
-    vk: u8,
-    down: bool,
-    _repeats: u16,
-    _modifiers: u8,
-) -> bool {
+unsafe extern "C" fn on_key(user: usize, vk: u8, down: bool, _repeats: u16, modifiers: u8) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
         if user == 0 {
             return false;
         }
-        (*(user as *mut PluginState)).on_key(vk, down)
+        (*(user as *const PluginState)).on_key(vk, down, modifiers)
     }))
     .unwrap_or(false)
 }
@@ -871,7 +1122,7 @@ unsafe extern "C" fn on_gamepad(user: usize, _slot: u32, connected: bool, pad: *
         if user == 0 || !connected || pad.is_null() {
             return 0;
         }
-        (*(user as *mut PluginState)).on_gamepad(&*pad)
+        (*(user as *const PluginState)).on_gamepad(&*pad)
     }))
     .unwrap_or(0)
 }
@@ -879,7 +1130,7 @@ unsafe extern "C" fn on_gamepad(user: usize, _slot: u32, connected: bool, pad: *
 unsafe extern "C" fn on_shutdown(user: usize) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if user != 0 {
-            let mut boxed = Box::from_raw(user as *mut PluginState);
+            let boxed = Box::from_raw(user as *mut PluginState);
             boxed.shutdown();
         }
     }));
@@ -902,13 +1153,12 @@ pub unsafe extern "C" fn pengvin_mod_entry(
             return false;
         };
         handle.log(LogLevel::Info, "LeonidaSub PengVIn plugin initializing");
-        let mut plugin = Box::new(PluginState::new(handle));
-        let user_ptr = (&mut *plugin as *mut PluginState) as usize;
-        plugin.register_host_integrations(user_ptr);
-        let raw_ptr = Box::into_raw(plugin) as usize;
+        let plugin = Box::new(PluginState::new(handle));
+        let raw_ptr = Box::into_raw(plugin);
+        (*raw_ptr).register_host_integrations(raw_ptr as usize);
 
         let cb = &mut *callbacks;
-        cb.user = raw_ptr;
+        cb.user = raw_ptr as usize;
         cb.tick = Some(on_tick);
         cb.overlay = Some(on_overlay);
         cb.on_key = Some(on_key);
@@ -925,27 +1175,118 @@ mod tests {
     use crate::abi::*;
     use crate::hud::test_overlay::{make_mock_overlay, MockOverlayState};
     use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
+
+    fn minimal_cue_sqlite_bytes() -> Vec<u8> {
+        let mut buf = vec![0u8; 2048];
+        const RUNS: &[(usize, &[u8])] = &[
+            (
+                0x0,
+                &[
+                    83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0, 2, 0, 1,
+                    1, 0, 64, 32, 32,
+                ],
+            ),
+            (0x1b, &[4]),
+            (0x1f, &[4]),
+            (0x2b, &[2]),
+            (0x2f, &[4]),
+            (0x3b, &[1]),
+            (
+                0x5f,
+                &[
+                    4, 0, 46, 149, 201, 13, 1, 248, 0, 3, 0, 197, 0, 1, 69, 1, 183, 0, 197,
+                ],
+            ),
+            (
+                0xc5,
+                &[
+                    126, 3, 7, 23, 37, 37, 1, 129, 63, 116, 97, 98, 108, 101, 115, 117, 98, 116,
+                    105, 116, 108, 101, 95, 99, 117, 101, 115, 117, 98, 116, 105, 116, 108, 101,
+                    95, 99, 117, 101, 4, 67, 82, 69, 65, 84, 69, 32, 84, 65, 66, 76, 69, 32, 115,
+                    117, 98, 116, 105, 116, 108, 101, 95, 99, 117, 101, 40, 97, 117, 100, 105, 111,
+                    95, 105, 100, 32, 84, 69, 88, 84, 44, 32, 97, 32, 82, 69, 65, 76, 44, 32, 98,
+                    32, 82, 69, 65, 76, 44, 32, 115, 114, 99, 32, 84, 69, 88, 84, 44, 32, 122, 104,
+                    32, 84, 69, 88, 84, 44, 32, 115, 112, 101, 97, 107, 101, 114, 32, 84, 69, 88,
+                    84, 41, 112, 1, 7, 23, 45, 45, 1, 129, 19, 116, 97, 98, 108, 101, 115, 117, 98,
+                    116, 105, 116, 108, 101, 95, 115, 111, 117, 114, 99, 101, 115, 115, 117, 98,
+                    116, 105, 116, 108, 101, 95, 115, 111, 117, 114, 99, 101, 115, 2, 67, 82, 69,
+                    65, 84, 69, 32, 84, 65, 66, 76, 69, 32, 115, 117, 98, 116, 105, 116, 108, 101,
+                    95, 115, 111, 117, 114, 99, 101, 115, 40, 99, 97, 110, 111, 110, 105, 99, 97,
+                    108, 95, 115, 111, 117, 114, 99, 101, 95, 105, 100, 32, 84, 69, 88, 84, 32, 80,
+                    82, 73, 77, 65, 82, 89, 32, 75, 69, 89, 41, 63, 2, 6, 23, 83, 45, 1, 0, 105,
+                    110, 100, 101, 120, 115, 113, 108, 105, 116, 101, 95, 97, 117, 116, 111, 105,
+                    110, 100, 101, 120, 95, 115, 117, 98, 116, 105, 116, 108, 101, 95, 115, 111,
+                    117, 114, 99, 101, 115, 95, 49, 115, 117, 98, 116, 105, 116, 108, 101, 95, 115,
+                    111, 117, 114, 99, 101, 115, 3,
+                ],
+            ),
+            (0x1fb, &[8]),
+            (0x200, &[13]),
+            (0x204, &[1, 1, 250, 0, 1, 250]),
+            (0x3fa, &[4, 1, 2, 17, 97, 49, 10]),
+            (0x404, &[1, 1, 250, 0, 1, 250]),
+            (0x5fa, &[5, 3, 17, 9, 97, 49, 13]),
+            (0x604, &[1, 1, 241, 0, 1, 241]),
+            (
+                0x7f1,
+                &[13, 1, 7, 17, 8, 9, 17, 17, 13, 97, 49, 104, 105, 111, 107],
+            ),
+        ];
+        for &(offset, bytes) in RUNS {
+            buf[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        buf
+    }
+
+    type RecordedAction = (ActionId, KeyChord, bool, ActionFn, usize);
+
+    #[derive(Default)]
+    struct TestHostHooks {
+        next_action: AtomicU32,
+        next_config: AtomicU32,
+        actions: Mutex<BTreeMap<String, RecordedAction>>,
+        panel_action: Mutex<Option<(ActionId, ActionFn, usize)>>,
+        enabled_cb: Mutex<Option<(ConfigId, ConfigBoolFn, usize)>>,
+        sub_lang_cb: Mutex<Option<(ConfigId, ConfigChoiceFn, usize)>>,
+    }
 
     #[test]
-    fn pengvin_mod_entry_tick_overlay_shutdown_roundtrip() {
-        static ACTIONS_REGISTERED: AtomicU32 = AtomicU32::new(0);
-        static CONFIGS_REGISTERED: AtomicU32 = AtomicU32::new(0);
-
+    fn pengvin_mod_entry_loads_mixed_case_db_handles_callbacks_and_draws_overlay() {
         unsafe extern "C" fn log(_: usize, _: u8, _: Utf8) {}
         unsafe extern "C" fn toast(_: usize, _: Utf8, _: u32) {}
-        unsafe extern "C" fn reg_action(_: usize, _: *const ActionDesc) -> ActionId {
-            ACTIONS_REGISTERED.fetch_add(1, Ordering::Relaxed) + 1
+        unsafe extern "C" fn reg_action(ctx: usize, desc: *const ActionDesc) -> ActionId {
+            let h = &*(ctx as *const TestHostHooks);
+            let id = h.next_action.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(d) = desc.as_ref() {
+                if let (Some(name), Some(cb)) = (d.id.text(128), d.callback) {
+                    h.actions
+                        .lock()
+                        .insert(name.to_owned(), (id, d.default_key, d.consume, cb, d.user));
+                    if name == "leonidasub.panel" {
+                        *h.panel_action.lock() = Some((id, cb, d.user));
+                    }
+                }
+            }
+            id
         }
         unsafe extern "C" fn reg_bool(
-            _: usize,
-            _: Utf8,
+            ctx: usize,
+            key: Utf8,
             _: Utf8,
             _: Utf8,
             _: bool,
-            _: Option<ConfigBoolFn>,
-            _: usize,
+            cb: Option<ConfigBoolFn>,
+            user: usize,
         ) -> ConfigId {
-            CONFIGS_REGISTERED.fetch_add(1, Ordering::Relaxed) + 1
+            let h = &*(ctx as *const TestHostHooks);
+            let id = h.next_config.fetch_add(1, Ordering::Relaxed) + 1;
+            if key.text(64) == Some("enabled") {
+                if let Some(f) = cb {
+                    *h.enabled_cb.lock() = Some((id, f, user));
+                }
+            }
+            id
         }
         unsafe extern "C" fn reg_int(
             _: usize,
@@ -976,17 +1317,24 @@ mod tests {
             1
         }
         unsafe extern "C" fn reg_choice(
-            _: usize,
-            _: Utf8,
+            ctx: usize,
+            key: Utf8,
             _: Utf8,
             _: Utf8,
             _: *const Utf8,
             _: usize,
             _: u32,
-            _: Option<ConfigChoiceFn>,
-            _: usize,
+            cb: Option<ConfigChoiceFn>,
+            user: usize,
         ) -> ConfigId {
-            CONFIGS_REGISTERED.fetch_add(1, Ordering::Relaxed) + 1
+            let h = &*(ctx as *const TestHostHooks);
+            let id = h.next_config.fetch_add(1, Ordering::Relaxed) + 1;
+            if key.text(64) == Some("subtitle_language") {
+                if let Some(f) = cb {
+                    *h.sub_lang_cb.lock() = Some((id, f, user));
+                }
+            }
+            id
         }
         unsafe extern "C" fn reg_button(
             _: usize,
@@ -1192,9 +1540,33 @@ mod tests {
             *h = 1080;
         }
 
-        let tmp = std::env::temp_dir().join("leonidasub_pengvin_test");
-        let _ = std::fs::create_dir_all(&tmp);
-        let dir_str = tmp.to_string_lossy().into_owned();
+        let root = std::env::temp_dir().join(format!(
+            "leonidasub_pengvin_contract_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods_dir = root.join("mods");
+        let plugin_dir = mods_dir.join("leonidasub");
+        let data_dir = root.join("data");
+        let db_dir = mods_dir.join("LeonidaSub").join("db");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(db_dir.join("languages/ru")).unwrap();
+        std::fs::write(
+            db_dir.join("languages/ru/radio.sqlite"),
+            minimal_cue_sqlite_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("LeonidaSub.toml"),
+            "[general]\nauto_update = \"off\"\n",
+        )
+        .unwrap();
+
+        let mod_str = plugin_dir.to_string_lossy().into_owned();
+        let data_str = data_dir.to_string_lossy().into_owned();
+        let hooks = TestHostHooks::default();
+        let ctx = &hooks as *const TestHostHooks as usize;
 
         let host_api = HostApi {
             abi_version: ABI_VERSION,
@@ -1203,16 +1575,16 @@ mod tests {
             title_image_size: 0,
             title_timestamp: 1794606036,
             mod_id: Utf8::new("leonidasub"),
-            data_dir: Utf8::new(&dir_str),
-            ctx: 0,
+            data_dir: Utf8::new(&data_str),
+            ctx,
             log,
             toast,
             actions: ActionsApi {
-                ctx: 0,
+                ctx,
                 register: reg_action,
             },
             config: ConfigApi {
-                ctx: 0,
+                ctx,
                 register_bool: reg_bool,
                 register_int: reg_int,
                 register_float: reg_float,
@@ -1267,7 +1639,7 @@ mod tests {
             audio: OpaqueTable::default(),
             events: OpaqueTable::default(),
             world: OpaqueTable::default(),
-            mod_dir: Utf8::new(&dir_str),
+            mod_dir: Utf8::new(&mod_str),
             actions_ext: ActionsExtApi {
                 ctx: 0,
                 is_down,
@@ -1311,19 +1683,226 @@ mod tests {
         };
 
         let mut cbs = ModCallbacks::default();
-        let ok = unsafe { pengvin_mod_entry(&host_api, &mut cbs) };
-        assert!(ok);
+        assert!(unsafe { pengvin_mod_entry(&host_api, &mut cbs) });
         assert_ne!(cbs.user, 0);
-        assert!(ACTIONS_REGISTERED.load(Ordering::Relaxed) >= 7);
-        assert!(CONFIGS_REGISTERED.load(Ordering::Relaxed) >= 8);
+
+        let state = unsafe { &*(cbs.user as *const PluginState) };
+        assert_eq!(state.db_root, db_dir);
+        assert_eq!(state.installed_languages, vec!["en", "ru"]);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while state.db.lock().is_none() && Instant::now() < deadline {
+            unsafe { (cbs.tick.unwrap())(cbs.user, 1, 0.016, false) };
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state.db.lock().is_some(), "DB loader did not finish");
+
+        let (enabled_id, enabled_fn, enabled_user) = hooks.enabled_cb.lock().unwrap();
+        let (lang_id, lang_fn, lang_user) = hooks.sub_lang_cb.lock().unwrap();
+        let (panel_id, panel_fn, panel_user) = hooks.panel_action.lock().unwrap();
+        unsafe {
+            enabled_fn(enabled_user, enabled_id, false);
+            enabled_fn(enabled_user, enabled_id, true);
+            lang_fn(lang_user, lang_id, 1);
+            panel_fn(panel_user, panel_id);
+            (cbs.tick.unwrap())(cbs.user, 2, 0.016, false);
+        }
+        assert!(state.runtime.lock().config.general.enabled);
+        assert_eq!(state.runtime.lock().config.general.language, "ru");
+
+        // Verify default action bindings & consume flags match LeonidaConfig + panel nav isolation.
+        let actions = hooks.actions.lock().clone();
+        assert_eq!(actions["leonidasub.panel"].1, KeyChord::key(VK_OEM_5));
+        assert!(actions["leonidasub.panel"].2);
+        assert_eq!(actions["leonidasub.language"].1, KeyChord::key(VK_OEM_1));
+        assert!(!actions["leonidasub.language"].2);
+        assert_eq!(actions["leonidasub.toggle"].1, KeyChord::key(VK_PRIOR));
+        assert!(!actions["leonidasub.toggle"].2);
+        assert_eq!(actions["leonidasub.bilingual"].1, KeyChord::key(VK_NEXT));
+        assert!(!actions["leonidasub.bilingual"].2);
+        assert_eq!(actions["leonidasub.preview"].1, KeyChord::key(VK_END));
+        assert!(!actions["leonidasub.preview"].2);
+
+        // Panel is open: non-panel global actions must be suppressed and not toggle subtitles/preview.
+        let (toggle_id, _, _, toggle_fn, toggle_user) = actions["leonidasub.toggle"];
+        let (preview_id, _, _, preview_fn, preview_user) = actions["leonidasub.preview"];
+        unsafe {
+            toggle_fn(toggle_user, toggle_id);
+            preview_fn(preview_user, preview_id);
+            (cbs.tick.unwrap())(cbs.user, 3, 0.016, false);
+        }
+        assert!(state.runtime.lock().config.general.enabled);
+        assert!(!state.runtime.lock().preview_active);
+
+        // Gamepad LB (prev tab -> wrap 0->4) and RB (next tab -> wrap 4->0).
+        let mut lb_pad = Pad {
+            buttons: PAD_LEFT_SHOULDER,
+            ..Default::default()
+        };
+        let mut rb_pad = Pad {
+            buttons: PAD_RIGHT_SHOULDER,
+            ..Default::default()
+        };
+        unsafe {
+            (cbs.on_gamepad.unwrap())(cbs.user, 0, true, &mut lb_pad);
+            (cbs.tick.unwrap())(cbs.user, 4, 0.016, false);
+        }
+        assert_eq!(state.render_state.lock().panel.as_ref().unwrap().page, 4);
+        unsafe {
+            (cbs.on_gamepad.unwrap())(cbs.user, 0, true, &mut rb_pad);
+            (cbs.tick.unwrap())(cbs.user, 5, 0.016, false);
+        }
+        assert_eq!(state.render_state.lock().panel.as_ref().unwrap().page, 0);
 
         let ov_state = MockOverlayState::default();
         let overlay = make_mock_overlay(&ov_state);
         unsafe {
-            (cbs.tick.unwrap())(cbs.user, 1, 0.016, false);
             (cbs.overlay.unwrap())(cbs.user, &overlay);
+            // Close panel via toggle_panel and verify preview works when panel is closed.
+            panel_fn(panel_user, panel_id);
+            (cbs.tick.unwrap())(cbs.user, 6, 0.016, false);
+        }
+        assert!(!state.runtime.lock().settings.open);
+        unsafe {
+            preview_fn(preview_user, preview_id);
+            (cbs.tick.unwrap())(cbs.user, 7, 0.016, false);
+        }
+        assert!(state.runtime.lock().preview_active);
+        unsafe {
             (cbs.shutdown.unwrap())(cbs.user);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            ov_state.draw_calls.load(Ordering::Relaxed) > 0,
+            "Expected non-zero canvas_draw calls for settings panel"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_db_loader_generation_is_discarded() {
+        let root =
+            std::env::temp_dir().join(format!("leonidasub_pengvin_gen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let generation = Arc::new(AtomicU64::new(2));
+        let slot = Arc::new(Mutex::new(None));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        // Spawn with stale generation 1 while current generation is already 2.
+        let handle = spawn_db_loader(
+            root.clone(),
+            "en".to_owned(),
+            1,
+            Arc::clone(&generation),
+            Arc::clone(&slot),
+            Arc::clone(&notices),
+            Arc::clone(&stop),
+        );
+        handle.join().unwrap();
+
+        assert!(slot.lock().is_none());
+        assert!(notices.lock().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn map_pengvin_mods_translates_all_modifier_bits() {
+        assert_eq!(map_pengvin_mods(0), 0);
+        assert_eq!(map_pengvin_mods(MOD_CTRL), CTRL);
+        assert_eq!(map_pengvin_mods(MOD_SHIFT), SHIFT);
+        assert_eq!(map_pengvin_mods(MOD_ALT), ALT);
+        assert_eq!(
+            map_pengvin_mods(MOD_CTRL | MOD_SHIFT | MOD_ALT),
+            CTRL | SHIFT | ALT
+        );
+    }
+
+    #[test]
+    fn resolve_config_and_db_root_handles_case_sensitive_linux_layout() {
+        let root =
+            std::env::temp_dir().join(format!("leonidasub_pengvin_paths_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods_dir = root.join("mods");
+        let plugin_dir = mods_dir.join("leonidasub");
+        let base_dir = root.join("data");
+        let mixed_db = mods_dir.join("LeonidaSub").join("db");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&base_dir).unwrap();
+        std::fs::create_dir_all(&mixed_db).unwrap();
+        let mods_cfg = mods_dir.join("LeonidaSub.toml");
+        std::fs::write(&mods_cfg, "").unwrap();
+
+        let cfg = LeonidaConfig::default();
+        assert_eq!(
+            resolve_config_path(&base_dir, &plugin_dir, &mods_dir),
+            mods_cfg
+        );
+        assert_eq!(
+            resolve_db_root(&cfg, &base_dir, &plugin_dir, &mods_dir),
+            mixed_db
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discover_installed_languages_scans_legacy_and_spec_v1_layouts() {
+        let root =
+            std::env::temp_dir().join(format!("leonidasub_pengvin_langs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("music")).unwrap();
+        std::fs::create_dir_all(root.join("police")).unwrap();
+        std::fs::create_dir_all(root.join("languages/ru")).unwrap();
+        std::fs::create_dir_all(root.join("languages/ko")).unwrap();
+        std::fs::create_dir_all(root.join("languages/empty")).unwrap();
+        let sqlite_fixture = minimal_cue_sqlite_bytes();
+        std::fs::write(root.join("music/subtitles.zh-Hans.sqlite"), &sqlite_fixture).unwrap();
+        std::fs::write(
+            root.join("police/unified.subtitles.zh-Hant.sqlite"),
+            &sqlite_fixture,
+        )
+        .unwrap();
+        std::fs::write(root.join("languages/ru/radio.sqlite"), &sqlite_fixture).unwrap();
+        std::fs::write(root.join("languages/ko/npc.sqlite"), &sqlite_fixture).unwrap();
+
+        let langs = discover_installed_languages(&root);
+        assert_eq!(langs, vec!["en", "ko", "ru", "zh-Hans", "zh-Hant"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_config_queue_updates_config_and_flags_language_reload() {
+        let ids = ConfigIds {
+            enabled: 1,
+            ui_language: 2,
+            subtitle_language: 3,
+            music_mode: 4,
+            radio_mode: 5,
+            npc_mode: 6,
+            police_mode: 7,
+            auto_update: 8,
+        };
+        let installed = vec!["en".to_owned(), "ru".to_owned(), "zh-Hans".to_owned()];
+        let mut cfg = LeonidaConfig::default();
+        cfg.general.language = "zh-Hans".to_owned();
+
+        let (changed, lang_changed) = apply_pending_config_items(
+            vec![
+                PendingConfig::Bool(1, false),
+                PendingConfig::Choice(3, 1),
+                PendingConfig::Choice(8, 2),
+            ],
+            &ids,
+            &installed,
+            &mut cfg,
+        );
+        assert!(changed);
+        assert!(lang_changed);
+        assert!(!cfg.general.enabled);
+        assert_eq!(cfg.general.language, "ru");
+        assert_eq!(cfg.general.auto_update, AutoUpdateMode::Off);
     }
 }

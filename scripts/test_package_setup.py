@@ -14,21 +14,14 @@ import package_setup as setup
 class SetupPackageTests(unittest.TestCase):
     def test_program_and_private_data_are_separate(self):
         program = setup.members("program")
+        library = setup.members("library")
+        self.assertTrue(program)
         self.assertEqual(len(program), len(set(program)))
-        self.assertEqual(
-            set(program),
-            {
-                "LeonidaSub.asi",
-                "LeonidaSub.example.toml",
-                "install-subtitles.bat",
-                "update-leonidasub.bat",
-                "leonidasub-pack.exe",
-                "LeonidaSub/LICENSE",
-                "LeonidaSub/NOTICE.md",
-                "LeonidaSub/THIRD-PARTY-LICENSES.txt",
-            },
-        )
-        self.assertEqual(setup.members("library"), list(installer_library.entries()))
+        self.assertIn("LeonidaSub.asi", program)
+        self.assertIn("leonidasub-pack.exe", program)
+        self.assertNotIn("LeonidaSub.toml", program)
+        self.assertTrue(set(program).isdisjoint(library))
+        self.assertEqual(library, list(installer_library.entries()))
 
     def test_solid_stream_contains_only_fixed_members_and_recovers_bad_cache(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):

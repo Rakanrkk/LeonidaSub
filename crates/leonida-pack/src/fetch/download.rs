@@ -1,6 +1,6 @@
 use super::ZipCdEntry;
 use crate::{request_error, TempFileGuard};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -115,7 +115,9 @@ pub(super) fn finish(manifest: &Manifest, police: bool, to_stderr: bool) {
 }
 
 fn save(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::create_dir_all(path.parent().unwrap())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let (guard, mut file) = TempFileGuard::create(path)?;
     file.write_all(bytes)?;
     drop(file);
@@ -135,7 +137,7 @@ struct Progress {
 
 impl Progress {
     fn report(&mut self) {
-        let rate = self.received as f64 / self.start.elapsed().as_secs_f64();
+        let rate = self.received as f64 / self.start.elapsed().as_secs_f64().max(1e-6);
         let line = if env::var_os("LEONIDASUB_SETUP").is_some() {
             format!(
                 "[download] {} {} {} {:.0} {}",
@@ -192,11 +194,15 @@ struct Part<'a> {
 impl Part<'_> {
     fn valid(&self) -> bool {
         self.sha.len() == 64
+            && self.sha.is_ascii()
             && Sha256::digest(&*self.output)
                 .iter()
                 .enumerate()
                 .all(|(index, &byte)| {
-                    u8::from_str_radix(&self.sha[index * 2..index * 2 + 2], 16) == Ok(byte)
+                    self.sha
+                        .get(index * 2..index * 2 + 2)
+                        .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                        == Some(byte)
                 })
     }
 
@@ -223,7 +229,11 @@ impl Part<'_> {
                 .as_ref()
                 .is_some_and(|p| self.read_file(p, self.offset, self.archive.size).is_ok())
         {
-            client.progress.lock().unwrap().record(len, true);
+            client
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(len, true);
             return Ok(());
         }
         let direct = format!(
@@ -238,7 +248,7 @@ impl Part<'_> {
             .archive
             .redirect
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(|| direct.clone());
         self.transfer(client, &[&first, &api, &direct])?;
@@ -256,7 +266,7 @@ impl Part<'_> {
         let mut received = 0;
         for (attempt, url) in urls.iter().enumerate() {
             if attempt > 0 {
-                let mut progress = client.progress.lock().unwrap();
+                let mut progress = client.progress.lock().unwrap_or_else(|e| e.into_inner());
                 progress.retries += 1;
                 if progress.retries == 1 || progress.last.elapsed() >= Duration::from_millis(250) {
                     progress.report();
@@ -270,16 +280,21 @@ impl Part<'_> {
                     .with_context(|| format!("{} at byte {}", self.archive.asset, self.offset));
             }
             if received == self.output.len() {
-                client.progress.lock().unwrap().received -= received;
+                let mut progress = client.progress.lock().unwrap_or_else(|e| e.into_inner());
+                progress.received = progress.received.saturating_sub(received);
                 received = 0;
             }
         }
-        unreachable!()
+        bail!("no download URLs configured for {}", self.archive.asset)
     }
 
     fn request(&mut self, client: &Client, url: &str, received: &mut usize) -> Result<()> {
+        ensure!(!self.output.is_empty(), "empty download chunk");
         let start = self.offset + *received as u64;
-        let end = self.offset + self.output.len() as u64 - 1;
+        let end = self
+            .offset
+            .checked_add(self.output.len() as u64 - 1)
+            .context("download range overflow")?;
         let response = client
             .agent
             .get(url)
@@ -295,11 +310,19 @@ impl Part<'_> {
             let count = reader.read(&mut self.output[*received..])?;
             ensure!(count > 0, "truncated range");
             *received += count;
-            client.progress.lock().unwrap().record(count, false);
+            client
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(count, false);
         }
         ensure!(reader.read(&mut [0])? == 0, "oversized range");
         ensure!(self.valid(), "SHA-256 mismatch");
-        *self.archive.redirect.lock().unwrap() = Some(redirect);
+        *self
+            .archive
+            .redirect
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(redirect);
         Ok(())
     }
 }
@@ -353,7 +376,11 @@ pub(super) fn fetch(
             to_stderr,
         }),
     };
-    client.progress.lock().unwrap().report();
+    client
+        .progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .report();
     let mut parts = Vec::new();
     for (target, bytes) in targets.iter().zip(&mut data) {
         let entry = target.entry;
@@ -381,12 +408,13 @@ pub(super) fn fetch(
             .map(|_| {
                 scope.spawn(|| -> Result<()> {
                     loop {
-                        let part = queue.lock().unwrap().next();
+                        let part = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
                         let Some((_, mut part)) = part else {
                             return Ok(());
                         };
                         if let Err(error) = part.fetch(&client, &manifest.version) {
-                            *queue.lock().unwrap() = Vec::new().into_iter();
+                            *queue.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Vec::new().into_iter();
                             return Err(error);
                         }
                     }

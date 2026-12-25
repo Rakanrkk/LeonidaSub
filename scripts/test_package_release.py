@@ -375,6 +375,12 @@ class ReleaseTests(unittest.TestCase):
             fake_release.mkdir(parents=True)
             (fake_release / "leonidasub-pack").write_bytes(elf_fixture())
             (fake_release / "leonidasub-setup").write_bytes(elf_fixture())
+            (fake_release / "libleonidasub_pengvin.so").write_bytes(elf_fixture())
+            mod_toml_dst = root / "crates" / "leonida-pengvin" / "mod.toml"
+            mod_toml_dst.parent.mkdir(parents=True, exist_ok=True)
+            mod_toml_dst.write_bytes(
+                (release.ROOT / "crates" / "leonida-pengvin" / "mod.toml").read_bytes()
+            )
             asi_path = root / "LeonidaSub.asi"
             asi_path.write_bytes(fixture("LeonidaSub.asi"))
             out = root / "dist"
@@ -397,6 +403,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(modes["leonidasub-pack"], 0o755)
                 self.assertEqual(modes["leonidasub-setup"], 0o755)
                 self.assertEqual(modes["install.sh"], 0o755)
+                self.assertEqual(modes[release.LINUX_PENGVIN_SO], 0o755)
+                self.assertEqual(modes[release.LINUX_PENGVIN_TOML], 0o644)
                 self.assertIn("LeonidaSub.asi", modes)
                 self.assertIn("llms.txt", modes)
 

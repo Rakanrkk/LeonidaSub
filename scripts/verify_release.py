@@ -1,4 +1,4 @@
-"""Usage from the tagged checkout: python scripts/verify_release.py v0.1.3 --output target/verified/v0.1.3"""
+"""Usage from the tagged checkout: python scripts/verify_release.py v1.0.0 --output target/verified/v1.0.0"""
 
 import argparse
 import hashlib

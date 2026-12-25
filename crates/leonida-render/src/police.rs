@@ -694,8 +694,9 @@ impl Placement {
             0.69
         };
         let scale = desired
-            .min((end - top) / stack_h)
-            .min((w * 0.33 - margin) / stack_w);
+            .min((end - top).max(1.0) / stack_h.max(1e-3))
+            .min((w * 0.33 - margin).max(1.0) / stack_w.max(1e-3))
+            .max(1e-3);
         let bottom = matches!(
             anchor,
             OverlayAnchor::BottomLeft | OverlayAnchor::BottomRight | OverlayAnchor::AboveMinimap
@@ -730,7 +731,7 @@ pub(crate) fn draw_tactical_board(
     ui_scale: f32,
     elapsed_sec: f32,
 ) -> Result<()> {
-    if view.card_alpha == 0.0 && view.event_alpha == 0.0 {
+    if (view.card_alpha == 0.0 && view.event_alpha == 0.0) || width < 16.0 || height < 16.0 {
         return Ok(());
     }
     let fonts = Fonts::new(text, view.locale)?;

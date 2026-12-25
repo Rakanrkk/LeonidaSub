@@ -557,3 +557,75 @@ fn evasion_reads_active_stars_from_wanted_object_when_direct_level_is_zero() {
     assert!(live.visible && live.caption_visible);
     assert_eq!(live.caption_translated, "调度");
 }
+
+#[test]
+fn evasion_native_fallback_does_not_flap_between_250ms_polls() {
+    struct EvasionScoreHost(LocalTestHost);
+
+    impl RuntimeHost for EvasionScoreHost {
+        fn game_base(&self) -> usize {
+            self.0.game_base()
+        }
+        fn game_version(&self) -> u32 {
+            self.0.game_version()
+        }
+        fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+            self.0.query_readable_region(addr)
+        }
+        unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+            self.0.read_bytes_raw(addr, dst)
+        }
+        fn native_exists(&self, hash: u64) -> bool {
+            hash == natives::HASH_GET_WANTED_SCORE || self.0.native_exists(hash)
+        }
+        unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+            if hash == natives::HASH_GET_WANTED_SCORE {
+                if let Some(slot) = results.first_mut() {
+                    *slot = 500;
+                }
+                return 1;
+            }
+            self.0.invoke_native(hash, args, results)
+        }
+        unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+            self.0.call_win64(func_va, args)
+        }
+    }
+
+    unsafe extern "win64" fn always_zero(_ped: *mut c_void) -> i32 {
+        0
+    }
+
+    let mut s = Scanner::new();
+    s.engine.anchors.fn_get_ped_wanted_level = Some(always_zero as *const () as usize);
+    s.engine.anchors.fn_get_ped_wanted_object = None;
+    s.engine.anchors.wanted_level_offset = None;
+
+    let host = EvasionScoreHost(LocalTestHost::default());
+    let db = database();
+
+    s.engine.poll_police_scanner(
+        &host,
+        Ped { a: 0, b: 1 },
+        Some(&db),
+        &s.cfg,
+        &mut s.snapshot,
+        0.08,
+        false,
+    );
+    assert!(s.snapshot.police.visible && s.snapshot.police.caption_visible);
+    assert_eq!(s.snapshot.police.location_text.as_deref(), Some("港口"));
+
+    // Second tick within 250ms skips native poll; must keep wanted=1 and NOT wipe FSM.
+    s.engine.poll_police_scanner(
+        &host,
+        Ped { a: 0, b: 1 },
+        Some(&db),
+        &s.cfg,
+        &mut s.snapshot,
+        0.08,
+        false,
+    );
+    assert!(s.snapshot.police.visible && s.snapshot.police.caption_visible);
+    assert_eq!(s.snapshot.police.location_text.as_deref(), Some("港口"));
+}

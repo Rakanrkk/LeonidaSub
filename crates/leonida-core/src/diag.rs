@@ -86,7 +86,9 @@ fn replace_case_insensitive_normalized(input: &str, needle: &str, replacement: &
             out.push_str(replacement);
             cursor += n_bytes.len();
         } else {
-            let ch = input[cursor..].chars().next().unwrap();
+            let Some(ch) = input.get(cursor..).and_then(|s| s.chars().next()) else {
+                break;
+            };
             let len = ch.len_utf8();
             out.push_str(&input[cursor..cursor + len]);
             cursor += len;

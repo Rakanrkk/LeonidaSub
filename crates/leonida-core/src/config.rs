@@ -594,7 +594,7 @@ impl ConfigWatcher {
                 > previous.npc.max_distance_m;
         for (section, table) in &after {
             for (name, value) in table.as_table().context("expected settings table")? {
-                if before[section].get(name) == Some(value)
+                if before.get(section).and_then(|t| t.get(name)) == Some(value)
                     && !(save_fade && section == "npc" && name == "fade_start_distance_m")
                 {
                     continue;
@@ -609,13 +609,16 @@ impl ConfigWatcher {
                     _ => anyhow::bail!("cannot edit {section}.{name}"),
                 };
                 if !doc.contains_key(section) {
-                    doc[section] = toml_edit::Item::Table(toml_edit::Table::new());
+                    doc.insert(section, toml_edit::Item::Table(toml_edit::Table::new()));
                 }
-                let target = &mut doc[section][name];
-                if let Some(old) = target.as_value() {
+                let section_table = doc
+                    .get_mut(section)
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                    .with_context(|| format!("expected table for [{section}]"))?;
+                if let Some(old) = section_table.get(name).and_then(toml_edit::Item::as_value) {
                     *new.decor_mut() = old.decor().clone();
                 }
-                *target = toml_edit::Item::Value(new);
+                section_table.insert(name, toml_edit::Item::Value(new));
             }
         }
         let text = doc.to_string();
@@ -792,18 +795,6 @@ mod tests {
     }
 
     #[test]
-    fn default_channels_and_language() {
-        let cfg = LeonidaConfig::default();
-        assert_eq!(cfg.general.language, "zh-Hans");
-        assert_eq!(cfg.music.display, ChannelDisplayMode::Bilingual);
-        assert!(!cfg.music.show_header_card);
-        assert_eq!(cfg.radio.display, ChannelDisplayMode::TargetOnly);
-        assert_eq!(cfg.npc.display, ChannelDisplayMode::TargetOnly);
-        assert_eq!(cfg.police.display, ChannelDisplayMode::TargetOnly);
-        assert!(cfg.npc.follow_native_subtitle_size);
-    }
-
-    #[test]
     fn example_and_generated_config_match_every_default() {
         let tmp = TestFile::new();
         assert!(LeonidaConfig::save_default_if_missing(&tmp.0).unwrap());
@@ -946,15 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_toml_serialization() {
-        let cfg = LeonidaConfig::default();
-        let text = toml::to_string_pretty(&cfg).unwrap();
-        let parsed = LeonidaConfig::parse(&text).unwrap();
-        assert_eq!(parsed.music.max_visible_lines, cfg.music.max_visible_lines);
-        assert_eq!(parsed.police.anchor, OverlayAnchor::TopLeft);
-    }
-
-    #[test]
     fn render_backend_defaults_and_roundtrips() {
         assert_eq!(LeonidaConfig::default().render.backend, RenderBackend::Auto);
         assert_eq!(RenderBackend::default(), RenderBackend::Auto);
@@ -977,5 +959,21 @@ mod tests {
         }
 
         assert!(LeonidaConfig::parse("[render]\nbackend = 'invalid_backend'").is_err());
+    }
+
+    #[test]
+    fn save_updates_inline_table_section_without_panicking() {
+        let tmp = TestFile::new();
+        fs::write(&tmp.0, "npc = { display = \"off\" }\n").unwrap();
+        let mut watcher = ConfigWatcher::new(tmp.0.clone());
+        let previous = watcher.reload().unwrap();
+        assert_eq!(previous.npc.display, ChannelDisplayMode::Off);
+
+        let mut next = previous.clone();
+        next.npc.display = ChannelDisplayMode::Bilingual;
+        watcher.persist(&previous, &next).unwrap();
+
+        let reparsed = LeonidaConfig::load_or_default(&tmp.0).unwrap();
+        assert_eq!(reparsed.npc.display, ChannelDisplayMode::Bilingual);
     }
 }

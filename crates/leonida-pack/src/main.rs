@@ -8,7 +8,12 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if json_out {
-                println!("{}", leonida_pack::format_error_json(&err));
+                if err
+                    .downcast_ref::<leonida_pack::JsonReportedError>()
+                    .is_none()
+                {
+                    println!("{}", leonida_pack::format_error_json(&err));
+                }
             } else {
                 eprintln!("Error: {err:#}");
             }

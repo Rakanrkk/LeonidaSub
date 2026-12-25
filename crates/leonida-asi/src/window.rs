@@ -102,3 +102,14 @@ pub fn find_game_window() -> Option<usize> {
     let hwnd = state.best_hwnd;
     (hwnd != 0 && !unsafe { IsIconic(HWND(hwnd as *mut _)).as_bool() }).then_some(hwnd)
 }
+
+pub fn window_client_size(hwnd: usize) -> Option<(u32, u32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(HWND(hwnd as *mut _), &mut rect) }.ok()?;
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    (w >= 16 && h >= 16).then_some((w as u32, h as u32))
+}

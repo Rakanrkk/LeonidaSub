@@ -161,6 +161,7 @@ pub struct LiveProbeEngine {
     police_fsm: PoliceDispatchFsm,
     last_wanted_level: i32,
     last_wanted_poll: Instant,
+    evasion_score_active: bool,
     police_playback: police::Playback,
     // Per-phase microsecond profiler (logs once every 3s)
     perf_window_start: Instant,
@@ -227,6 +228,7 @@ impl LiveProbeEngine {
             police_fsm: PoliceDispatchFsm::default(),
             last_wanted_level: 0,
             last_wanted_poll: Instant::now() - std::time::Duration::from_secs(1),
+            evasion_score_active: false,
             police_playback: police::Playback::default(),
             perf_window_start: Instant::now(),
             perf_ticks: 0,
@@ -486,7 +488,8 @@ impl LiveProbeEngine {
             let mut buf = [0u8; 0x200];
             if read_bytes(host, tracklist_ptr, &mut buf) {
                 for entry in buf.as_chunks::<0x20>().0 {
-                    let bank_hash = u32::from_le_bytes(entry[0x14..0x18].try_into().unwrap());
+                    let bank_hash =
+                        u32::from_le_bytes([entry[0x14], entry[0x15], entry[0x16], entry[0x17]]);
                     // Ignore cross-station transition context hashes (to_news / to_ads)
                     if bank_hash != 0
                         && bank_hash != 0xFFFF_FFFF

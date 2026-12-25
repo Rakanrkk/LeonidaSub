@@ -232,6 +232,9 @@ pub fn cmd_doctor(explicit: Option<&Path>, json_out: bool) -> Result<()> {
         }
     }
     if !report.healthy {
+        if json_out {
+            return Err(crate::JsonReportedError("doctor reported issues".to_string()).into());
+        }
         bail!("doctor reported issues");
     }
     Ok(())
@@ -251,16 +254,63 @@ pub struct InstallOutput {
     pub hints: Vec<String>,
 }
 
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn copy_file_atomic(src: &Path, dst: &Path, executable: bool) -> Result<()> {
+    if same_file_path(src, dst) {
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let (guard, mut out) = crate::TempFileGuard::create(dst)?;
+    let mut input = fs::File::open(src)?;
+    io::copy(&mut input, &mut out)?;
+    out.sync_all()?;
+    drop(out);
+    if executable {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&guard.0, fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    fs::rename(&guard.0, dst)?;
+    Ok(())
+}
+
+fn write_install_receipt(mods_dir: &Path, files: &crate::program::Files) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let receipt_path = mods_dir.join(crate::program::RECEIPT);
+    let bytes = crate::program::receipt(env!("CARGO_PKG_VERSION"), files)?;
+    let (guard, mut out) = crate::TempFileGuard::create(&receipt_path)?;
+    out.write_all(&bytes)?;
+    out.sync_all()?;
+    drop(out);
+    fs::rename(&guard.0, &receipt_path)?;
+    Ok(())
+}
+
 fn install_pengvin_plugin(mods_dir: &Path, exe_dir: Option<&Path>) -> Result<PathBuf> {
     let mod_dir = mods_dir.join(PENGVIN_MOD_ID);
     fs::create_dir_all(&mod_dir)?;
     let mod_toml = mod_dir.join("mod.toml");
     let bundled_toml = exe_dir.map(|d| d.join("pengvin").join(PENGVIN_MOD_ID).join("mod.toml"));
-    if let Some(src_toml) = bundled_toml.filter(|p| p.is_file() && p != &mod_toml) {
-        fs::copy(src_toml, &mod_toml)?;
+    if let Some(src_toml) = bundled_toml.filter(|p| p.is_file()) {
+        copy_file_atomic(&src_toml, &mod_toml, false)?;
     } else if !mod_toml.is_file() {
-        fs::write(
-            &mod_toml,
+        let (guard, mut out) = crate::TempFileGuard::create(&mod_toml)?;
+        out.write_all(
             concat!(
                 "name = \"LeonidaSub\"\n",
                 "version = \"",
@@ -271,8 +321,12 @@ fn install_pengvin_plugin(mods_dir: &Path, exe_dir: Option<&Path>) -> Result<Pat
                 "library = \"libleonidasub_pengvin.so\"\n",
                 "abi = \"1.8\"\n",
                 "enabled = false\n"
-            ),
+            )
+            .as_bytes(),
         )?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&guard.0, &mod_toml)?;
     }
     let so_dst = mod_dir.join(PENGVIN_LIBRARY);
     if let Some(src_dir) = exe_dir {
@@ -286,9 +340,7 @@ fn install_pengvin_plugin(mods_dir: &Path, exe_dir: Option<&Path>) -> Result<Pat
         .into_iter()
         .find(|p| p.is_file());
         if let Some(src_so) = src_so {
-            if src_so != so_dst {
-                fs::copy(&src_so, &so_dst)?;
-            }
+            copy_file_atomic(&src_so, &so_dst, true)?;
         }
     }
     if !so_dst.is_file() {
@@ -306,14 +358,7 @@ fn copy_pack_helper_if_present(src_dir: Option<&Path>, dst_dir: &Path) -> Result
         let src = src_dir.join(name);
         if src.is_file() {
             let dst = dst_dir.join(name);
-            if src != dst {
-                fs::copy(&src, &dst)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o755));
-                }
-            }
+            copy_file_atomic(&src, &dst, true)?;
         }
     }
     Ok(())
@@ -370,11 +415,31 @@ fn cmd_install_with_io(
     let mut vicehook_ini_updated = false;
     let mut pengvin_enabled = false;
     let mut hints = target.hints;
+    let mut recorded = crate::program::Files::new();
     let plugin_path = match target.kind {
         RuntimeKind::PengVIn => {
             let so_dst = install_pengvin_plugin(&target.mods, exe_dir)?;
             enable_pengvin_mod(&target.mods)?;
             pengvin_enabled = true;
+            let mod_dir = target.mods.join(PENGVIN_MOD_ID);
+            recorded.insert(
+                format!("{PENGVIN_MOD_ID}/{PENGVIN_LIBRARY}"),
+                crate::program::digest(&so_dst)?,
+            );
+            let mod_toml = mod_dir.join("mod.toml");
+            if mod_toml.is_file() {
+                recorded.insert(
+                    format!("{PENGVIN_MOD_ID}/mod.toml"),
+                    crate::program::digest(&mod_toml)?,
+                );
+            }
+            let pack_helper = mod_dir.join("leonidasub-pack");
+            if pack_helper.is_file() {
+                recorded.insert(
+                    format!("{PENGVIN_MOD_ID}/leonidasub-pack"),
+                    crate::program::digest(&pack_helper)?,
+                );
+            }
             so_dst
         }
         _ => {
@@ -390,9 +455,7 @@ fn cmd_install_with_io(
                 .find(|p| p.is_file());
                 if let Some(src_asi) = src_asi {
                     found_src = true;
-                    if src_asi != asi_dst {
-                        fs::copy(&src_asi, &asi_dst)?;
-                    }
+                    copy_file_atomic(&src_asi, &asi_dst, false)?;
                 }
             }
             if !found_src {
@@ -407,9 +470,20 @@ fn cmd_install_with_io(
                 vicehook_ini_updated = ensure_vicehook_in_frame(&target.mods.join("ViceHook.ini"))?;
             }
             copy_pack_helper_if_present(exe_dir, &target.mods)?;
+            recorded.insert(
+                "LeonidaSub.asi".to_string(),
+                crate::program::digest(&asi_dst)?,
+            );
+            for helper in ["leonidasub-pack.exe", "leonidasub-pack"] {
+                let helper_path = target.mods.join(helper);
+                if helper_path.is_file() {
+                    recorded.insert(helper.to_string(), crate::program::digest(&helper_path)?);
+                }
+            }
             asi_dst
         }
     };
+    write_install_receipt(&target.mods, &recorded)?;
 
     let db_dir = target.mods.join("LeonidaSub").join("db");
     fetch::cmd_fetch_with_sink(
@@ -696,6 +770,12 @@ mod tests {
         assert_eq!(parsed["kind"], "peng_v_in");
         assert_eq!(parsed["pengvin_enabled"], serde_json::Value::Bool(true));
         assert!(!stdout_str.contains("[verify]"));
+        assert!(mods_dir.join(crate::program::RECEIPT).is_file());
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(mods_dir.join(crate::program::RECEIPT)).unwrap())
+                .unwrap();
+        assert_eq!(receipt["version"], env!("CARGO_PKG_VERSION"));
+        assert!(receipt["sha256"]["leonidasub/libleonidasub_pengvin.so"].is_string());
 
         let captured = progress_lines.lock().unwrap();
         assert!(captured.iter().any(|l| l == "[verify]"), "{captured:?}");

@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- | --- |
 | [汽车电台](../crates/leonida-probe/src/engine.rs) | 先确定电台和当前播放槽，再查条目哈希或音频流 ID。部分音轨还能按唯一时长识别。 | 显示当前节目字幕或歌曲的滚动歌词。即使播放器复用了同一对象，稍后才读到的 ID 也会触发重新匹配。 |
 | [路人语音](../crates/leonida-probe/src/engine/npc.rs) | 根据正在播放的声音实例及音频标识查找音轨。无法区分多条候选时跳过。 | 按时间显示字幕，逐帧将说话人的位置投影到屏幕上。回退到附近行人查询时，若能取得游戏原生实体句柄，还可检查视线遮挡。仅凭空间网格无法做这项检查。 |
-| [警用电台](../crates/leonida-probe/src/engine/police.rs) | 核对当前短语和声音实例，等待已播时长大于零。多条音频共用 ID 时按时长区分。 | 按语音进度选择字幕。[本轮追捕的情报](../crates/leonida-db/src/police_fsm.rs)只在通报生效时更新，重大事件单独计时。 |
+| [警用电台](../crates/leonida-probe/src/engine/police.rs) | 核对当前短语和声音实例，等待已播时长大于零。多条音频共用 ID 时按时长区分。 | 按语音进度选择字幕。[本轮追捕的情报](../crates/leonida-db/src/police_fsm/mod.rs)只在通报生效时更新，重大事件单独计时。 |
 
 无星时，自动模式会从车辆池和行人池[检查警频接收器](../crates/leonida-probe/src/engine/police/receiver.rs)。混音绑定用于筛选候选路径，再检查声音句柄是否有效、所属实体是否活动、播放请求是否运行。前台声音的所属车辆必须与玩家 `CPed` 指向的所乘车辆一致。缺少玩家或车辆指针时，只排除前台接收。空间接收要求车辆或其他行人身上的接收器与最近有效监听点之间的距离在配置范围内（`distance² ≤ max²`）。
 
@@ -34,7 +34,7 @@ flowchart LR
 
 [战术板](../crates/leonida-render/src/police.rs) 先测量各行，再确定位置。靠左显示时，顶部留出屏幕高度的 15.5%，靠右时留出 26%。面板和事件条的下沿不超过屏幕高度的 69%，使用 `above_minimap` 时不超过 65.5%。[歌词面板](../crates/leonida-render/src/lyrics.rs) 出现时，右侧战术板会移到左侧对应的位置。这些固定比例按标准 HUD 设计，使用自定义 HUD 时可能需要换一个锚点。
 
-原生 Windows 下，[DirectComposition](../crates/leonida-render/src/dcomp.rs) 为歌词和头顶字幕分别建立图层。`auto` 后端在原生 Windows 优先选用 `dcomp`（失败时按 `single_swapchain` → `layered` → `vicehook` 降级），在 Wine/Proton/Gamescope、macOS `Florida Driving Sim` 与 `WinMac` 上自动选用紧凑包围盒 `vicehook` 内存纹理后端，仅在内容或样式变化时调用 `setTexturePixels`，移动与淡入淡出帧零像素拷贝。原生 Linux `PengVIn` 使用 `cosmic-text` 排版并通过 GPU `Overlay` 画布合成。SDR 和 HDR 各有渲染路径，纸白亮度设置作用于 HDR。
+原生 Windows 下，[DirectComposition](../crates/leonida-render/src/dcomp/mod.rs) 为歌词和头顶字幕分别建立图层。`auto` 后端在原生 Windows 优先选用 `dcomp`（失败时按 `single_swapchain` → `layered` → `vicehook` 降级），在 Wine/Proton/Gamescope、macOS `Florida Driving Sim` 与 `WinMac` 上自动选用紧凑包围盒 `vicehook` 内存纹理后端，仅在内容或样式变化时调用 `setTexturePixels`，移动与淡入淡出帧零像素拷贝。原生 Linux `PengVIn` 使用 `cosmic-text` 排版并通过 GPU `Overlay` 画布合成。SDR 和 HDR 各有渲染路径，纸白亮度设置作用于 HDR。
 
 ## 生命周期与兼容性
 

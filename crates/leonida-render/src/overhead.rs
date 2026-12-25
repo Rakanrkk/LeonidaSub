@@ -737,6 +737,12 @@ mod tests {
         let resolved = anim.resolved_captions();
         assert!((resolved[0].screen_x - 0.40).abs() < 1e-5);
 
+        let px_1080 =
+            compute_overhead_font_px(1920.0, 1080.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+        let px_4k =
+            compute_overhead_font_px(3840.0, 2160.0, 1.0, NativeSubtitleSize::Medium, &cfg, 1.0);
+        assert!((px_4k - px_1080 * 2.0).abs() < 0.5);
+
         // Real movement smoothly converges toward target without snapping
         let mut moved = cap.clone();
         moved.screen_x = 0.42;

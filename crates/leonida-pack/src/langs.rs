@@ -102,6 +102,7 @@ pub fn load_fallback_index() -> Result<TranslationsIndex> {
 
 pub fn fetch_index() -> Result<(TranslationsIndex, bool)> {
     let agent = ureq::AgentBuilder::new()
+        .https_only(true)
         .timeout(Duration::from_secs(10))
         .build();
     match agent

@@ -47,7 +47,7 @@ python -m unittest discover -s scripts -p "test_*.py"
 
 ## 数据与翻译
 
-[游戏内设置](docs/settings.zh-CN.md)的文字集中在[界面词库](crates/leonida-core/src/i18n.rs)。词条依次写固定标识、英文和简体中文，例如 `Outline: "Text outline", "文字描边";`。标签尽量简短，保留配置键和语言标记。[面板逻辑](crates/leonida-core/src/panel.rs)负责选词，渲染器负责排版。
+[游戏内设置](docs/settings.zh-CN.md)的文字集中在[界面词库](crates/leonida-core/src/i18n.rs)。每条词条将固定标识映射到 15 门界面语言的字符串数组，例如 `Outline: ["Text outline", "文字描边", "文字描邊", "文字縁取り", "외곽선", "Обводка", "Contour", "Kontur", "Contorno", "Obrys", "Contorno", "Contorno", "Contorno", "เส้นขอบ", "Kenarlık"];`。标签尽量简短，保留配置键和语言标记。[面板逻辑](crates/leonida-core/src/panel.rs)负责选词，渲染器负责排版。
 
 运行 `cargo test --locked -p leonida-core` 检查全部 15 门界面语言、缺译回退英文和字幕语言的独立切换。提交时附上改动中最长标签的截图。增加界面语言还需补齐语言识别、菜单选项和来回切换测试。
 

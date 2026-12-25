@@ -93,6 +93,8 @@ def verify_startup(data: str, resolved: int, *, require_dispatch: bool = False) 
     startup, _, events = latest.partition("\n")
     if not marker or not startup.rstrip().endswith(" " + expected):
         raise RuntimeError(f"Expected {expected} in the latest startup")
+    if "Updater: failed" in latest:
+        raise RuntimeError("Unexpected updater failure in the latest startup")
     if require_dispatch:
         if not has_dispatch(events):
             raise RuntimeError(
@@ -1219,6 +1221,7 @@ def host(with_view: bool, quiet_seconds: int):
                 time.monotonic() - started > 20
                 or "[OVERLAY_ERR]" in data
                 or "init failed:" in data
+                or "Updater: failed" in data
             ):
                 raise RuntimeError(f"Waiting for {name}\n{data[-1100:]}")
             if ready(data[offset:]):
@@ -1245,6 +1248,8 @@ def host(with_view: bool, quiet_seconds: int):
         "overlay closed on fiber deletion",
         lambda: not ui.FindWindowW("LeonidaSubDCompOverlay", None),
     )
+    if "Updater: failed" in log.read_text(encoding="utf-8"):
+        raise RuntimeError("Updater reported a failure during smoke run")
 
 
 def synthetic_pack(root: Path) -> Path:
@@ -1366,6 +1371,11 @@ def main():
         help="Also require a live police caption matched to audio after startup",
     )
     parser.add_argument(
+        "--pack",
+        type=Path,
+        help="Optional leonidasub-pack.exe path (defaults to sibling of plugin if present)",
+    )
+    parser.add_argument(
         "--quiet-seconds",
         type=int,
         default=0,
@@ -1396,6 +1406,25 @@ def main():
         db = args.db.resolve() if args.db else synthetic_pack(work / "db")
         if not args.db:
             (work / "LeonidaSub/db").mkdir(parents=True)
+        else:
+            (work / "LeonidaSub").mkdir(parents=True, exist_ok=True)
+        pack_bin = args.pack or args.plugin.with_name("leonidasub-pack.exe")
+        if pack_bin.is_file():
+            shutil.copyfile(pack_bin, work / "leonidasub-pack.exe")
+            version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))[
+                "workspace"
+            ]["package"]["version"]
+            (work / "LeonidaSub" / ".update-state.json").write_text(
+                json.dumps(
+                    {
+                        "last_checked_unix": int(time.time()),
+                        "last_status": "up_to_date",
+                        "current": version,
+                        "latest": version,
+                    }
+                ),
+                encoding="utf-8",
+            )
         local = work / "LeonidaSub.asi"
         shutil.copyfile(args.plugin, local)
         shutil.copyfile(local, work / "LeonidaSub-early.asi")

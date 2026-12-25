@@ -475,6 +475,7 @@ impl Session {
             match result {
                 Ok(Some(next)) => {
                     self.apply_config(next, force_reload);
+                    self.sync_pause_row(vh);
                     self.engine
                         .logger
                         .line("Config: hot-reloaded LeonidaSub.toml");

@@ -49,7 +49,21 @@ python -m unittest discover -s scripts -p "test_*.py"
 
 For [in-game settings](docs/settings.md), edit the [message catalog](crates/leonida-core/src/i18n.rs). Each entry pairs a stable ID with English and Simplified Chinese text, as in `Outline: "Text outline", "文字描边";`. Keep labels short and leave configuration keys and language tags unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
 
-Run `cargo test --locked -p leonida-core` to check both translations, English fallback and independent subtitle selection. Include a screenshot of the longest changed label. A new interface language also needs locale resolution, a menu choice and a round-trip test.
+Run `cargo test --locked -p leonida-core` to check all 15 interface languages, English fallback and independent subtitle selection. Include a screenshot of the longest changed label. A new interface language also needs locale resolution, a menu choice and a round-trip test.
+
+### Community language packs (`SPEC.md v1`)
+
+Place translated SQLite databases under `<db_root>/languages/<locale>/` using the standard resource filenames (`music.sqlite`, `radio.sqlite`, `npc.sqlite`, `police_unified.sqlite`). Each file uses the `SPEC.md v1` schema:
+
+- `meta` table required keys: `resource_id`, `audio_revision`, `subtitle_revision`, `language`, `pack_tier`, `schema_version` (`"1"`).
+- `subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT)` with index `cue_time(audio_id, a)` (`police_unified.sqlite` also includes `subtitle_sources(canonical_source_id)`). `target` is accepted as a column alias for `zh`.
+- Validate a `.sqlite` file, `<locale>/` directory, or `pack.<locale>.zip` locally before submitting:
+
+```text
+leonidasub-pack verify-pack ./pack.ko.zip --json
+```
+
+`verify-pack` checks SQLite integrity, required `meta` keys, timestamp ordering, UTF-8 validity, and translation coverage statistics. Missing channels or rows on non-Chinese locales automatically fall back to clean English `src` lines from the base library.
 
 Use invented lines and synthetic fixtures in this repository. Keep game binaries, saves, font files, ripped dialogue, lyrics and database archives out of commits. For upstream code, data definitions or design work, credit the authors in both languages in [NOTICE.md](NOTICE.md#english). Link the source revision and license, and describe what you adapted.
 

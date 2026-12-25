@@ -49,7 +49,21 @@ python -m unittest discover -s scripts -p "test_*.py"
 
 [游戏内设置](docs/settings.zh-CN.md)的文字集中在[界面词库](crates/leonida-core/src/i18n.rs)。词条依次写固定标识、英文和简体中文，例如 `Outline: "Text outline", "文字描边";`。标签尽量简短，保留配置键和语言标记。[面板逻辑](crates/leonida-core/src/panel.rs)负责选词，渲染器负责排版。
 
-运行 `cargo test --locked -p leonida-core` 检查两种译文、缺译回退英文和字幕语言的独立切换。提交时附上改动中最长标签的截图。增加界面语言还需补齐语言识别、菜单选项和来回切换测试。
+运行 `cargo test --locked -p leonida-core` 检查全部 15 门界面语言、缺译回退英文和字幕语言的独立切换。提交时附上改动中最长标签的截图。增加界面语言还需补齐语言识别、菜单选项和来回切换测试。
+
+### 社区多语种语言包（`SPEC.md v1`）
+
+将译文 SQLite 数据库放在 `<db_root>/languages/<locale>/` 目录下，文件名与频道资源一一对应（`music.sqlite`、`radio.sqlite`、`npc.sqlite`、`police_unified.sqlite`）。每个库遵循 `SPEC.md v1` 表结构：
+
+- `meta` 表必需键：`resource_id`、`audio_revision`、`subtitle_revision`、`language`、`pack_tier`、`schema_version`（`"1"`）。
+- 数据表 `subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT)` 及索引 `cue_time(audio_id, a)`（`police_unified.sqlite` 另含 `subtitle_sources(canonical_source_id)`）。加载时同时兼容 `zh` 与 `target` 译文列名。
+- 提交前可在本地校验单个 `.sqlite`、`<locale>/` 目录或 `pack.<locale>.zip`：
+
+```text
+leonidasub-pack verify-pack ./pack.ko.zip --json
+```
+
+`verify-pack` 会校验 SQLite 完整性、`meta` 必需键、时间戳顺序、UTF-8 有效性以及翻译覆盖率统计。非中文语种缺少频道或行时，播放器会自动回退显示基准库的纯净英文 `src` 原文。
 
 使用自拟台词和合成测试数据。提交内容不要包含游戏文件、存档、字体、提取的游戏对白、歌词或数据库压缩包。沿用上游代码、数据定义或界面设计时，请在[中英文署名页](NOTICE.md#简体中文)写明作者、原始版本、许可和本项目的改动。
 

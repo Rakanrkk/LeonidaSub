@@ -2,7 +2,7 @@
 
 English · [简体中文](design.zh-CN.md)
 
-LeonidaSub runs as a Windows x64 ViceHook plugin. It matches audio playback state to a local GameSub database. The ASI does not record desktop audio or contact a server. The separate pack utility accesses GitHub when the player requests a download or update.
+LeonidaSub runs as a Windows x64 / Wine / macOS `.asi` plugin (`ViceHook` and pure `VISE`) and as a native Linux `PengVIn 0.3.2` `.so` plugin (`libleonidasub_pengvin.so`). Both share the cross-platform `leonida-probe` core and match audio playback state to a local SQLite database. The runtime plugins do not record desktop audio or contact a server. The separate `leonidasub-pack` utility and installers access GitHub only when the player requests a download, language pack, or update.
 
 ## From a sound to the screen
 
@@ -34,7 +34,7 @@ The [radio renderer](../crates/leonida-render/src/radio.rs) measures both channe
 
 The [board](../crates/leonida-render/src/police.rs) measures each row before placement. Its left side starts below the top 15.5% of the screen. Right-side anchors start below 26%. The panel and event strip end by 69% of screen height, or 65.5% for `above_minimap`. A right-side board moves to the corresponding left edge while the [lyrics panel](../crates/leonida-render/src/lyrics.rs) is visible. These margins target the standard HUD. They are fixed proportions, so custom HUDs may need another anchor.
 
-[DirectComposition](../crates/leonida-render/src/dcomp.rs) gives lyrics and overhead text separate visuals. The main surface redraws on visible content changes, viewport or configuration changes, and during the lost-sighting pulse. The text engine selects available fonts or a configured font file. SDR and HDR display paths are separate. The paper-white option controls luminance on the HDR path.
+[DirectComposition](../crates/leonida-render/src/dcomp.rs) gives lyrics and overhead text separate visuals on native Windows. The `auto` backend selects `dcomp` on native Windows (falling back through `single_swapchain` → `layered` → `vicehook` on failure), and selects the compact bounding-box `vicehook` texture backend on Wine/Proton/Gamescope, macOS `Florida Driving Sim`, and `WinMac`. Only changed slots call `setTexturePixels`, keeping movement and fades free of pixel uploads. Native Linux `PengVIn` renders text with `cosmic-text` onto GPU `Overlay` canvases. SDR and HDR display paths are separate. The paper-white option controls luminance on the HDR path.
 
 ## Lifetime and compatibility
 

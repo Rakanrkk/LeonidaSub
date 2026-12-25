@@ -10,8 +10,8 @@ Press `\` to open or close settings, even with subtitles hidden. **End** changes
 
 ![Subtitles page with Traditional Chinese selected and Simplified Chinese for pedestrians and police](assets/settings-en-subtitles.png)
 
-- **Interface language** defaults to Simplified Chinese on Chinese-language Windows and English elsewhere. Choose English or 简体中文 to override it. Missing labels use English.
-- **Subtitle language** cycles through installed translations. The middle column shows the library each channel uses. In the screenshot, lyrics and car radio use Traditional Chinese. Pedestrians and police fall back to Simplified Chinese.
+- **Interface language** follows your system locale by default and supports 15 languages: `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, and `tr`. Missing labels use English.
+- **Subtitle language** cycles through installed translations. The middle column shows the library each channel uses. Non-Chinese locales fall back to clean English source lines when a channel translation is missing.
 - Select a channel to show the original, translation, both or neither. Turning **Police dispatch** off also hides the board and event banner.
 
 ## Appearance
@@ -32,7 +32,7 @@ Choose the board position, banner duration and intel lifetime. **Keep until purs
 
 ## Advanced
 
-On [Advanced](assets/settings-en-advanced.png), switch immediately between DirectComposition (`dcomp`), Single swap chain (`single_swapchain`) and Layered window (`layered`). You can also hide subtitles when the game loses focus and adjust pedestrian visibility checks, distance, fade start and speaker count. Reducing the maximum distance brings the fade start within that range.
+On [Advanced](assets/settings-en-advanced.png), switch immediately between Auto (`auto`), DirectComposition (`dcomp`), Single swap chain (`single_swapchain`), Layered window (`layered`), and ViceHook texture overlay (`vicehook`). You can also hide subtitles when the game loses focus, toggle the pause-menu entry (`pause_menu_entry`), export a sanitized diagnostic report (`LeonidaSub.diag.txt`), and adjust pedestrian visibility checks, distance, fade start and speaker count. Reducing the maximum distance brings the fade start within that range.
 
 **Diagnostic logging** adds details about dispatch, nearby speech, car radio and performance to `LeonidaSub.probe.log`. To check reception, press **Pause** and look for `reason` in [`[M3_RX]`](police.en.md#reading-m3_rx).
 
@@ -52,6 +52,6 @@ Use `LeonidaSub.toml` beside the ASI to set the database directory, font files a
 
 Under `[police]`, `caption_trigger` takes precedence over the old `show_ambient_captions` setting. With only the old setting present, `true` maps to `always` and `false` to `wanted_only`. With neither setting present, the default is `auto`.
 
-See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto`, `en` or `zh-Hans`. The separate `language` setting defaults to `zh-Hans`. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
+See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto` or any of the 15 supported BCP-47 tags (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, `tr`). The separate `language` setting defaults to `zh-Hans`. While the panel is open, gamepad `DPAD_UP/DOWN` picks a row, `DPAD_LEFT/RIGHT` adjusts it, `LB/RB` turns pages, `A` confirms, and `B` closes. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
 
 The plugin checks the file about once a second. It keeps comments and unrelated settings when saving. If the file is invalid or changes during a save, check `LeonidaSub.probe.log` and correct the file before trying again. Reload the plugin after changing font families or files. To reopen a replaced subtitle database, assign **Reload files** or reload the plugin.

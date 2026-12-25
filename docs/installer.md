@@ -76,7 +76,29 @@ Run Setup v0.2.0 or later again and choose your active ViceHook folder. Setup fo
 
 - **Install or update** checks the subtitle library and reuses a complete copy. Use this when a channel is missing.
 - **Repair offline** restores missing or outdated program files from the EXE, even if the configuration cannot be parsed. It never downloads subtitles or changes your TOML. If you edited program files, review the list. **Save changes and repair** keeps those exact files under `LeonidaSub/recovered-*/` before restoring the packaged versions.
+- **Export diagnostics** writes a sanitized `LeonidaSub.diag.txt` (also available via `leonidasub-pack diag`).
 - **Uninstall** removes verified program files and the installation record. Settings, subtitle databases, logs, saved edits, ViceHook and other mods stay in place. A modified ASI stays in the mods directory and can still load. Move it out of the folder if you want to disable it.
+
+## Linux, Steam Deck, macOS, and headless CLI
+
+In `v1.0.0`, the same discovery and install engine ships on Linux and macOS as `leonidasub-setup` (GUI via `zenity`/`kdialog` on Linux or `osascript` via `Install LeonidaSub.command` on macOS, plus terminal fallback) and `install.sh`:
+
+```bash
+curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --yes --lang ko --json
+```
+
+For headless workflows and AI agents (see [`llms.txt`](../llms.txt)), `leonidasub-pack` exposes:
+
+```bash
+leonidasub-pack discover --json
+leonidasub-pack install --yes --lang ko --json
+leonidasub-pack doctor --json
+leonidasub-pack langs ./LeonidaSub/db --json
+leonidasub-pack verify-pack ./pack.ko.zip --json
+leonidasub-pack diag --out LeonidaSub.diag.txt
+```
+
+On Linux, native `PengVIn` installations deploy `leonidasub/mod.toml` + `libleonidasub_pengvin.so` and enable `leonidasub = true` in `.pengvin/state.toml`. Wine/Proton installations deploy `LeonidaSub.asi` and add `[overlay] in_frame=1` to `ViceHook.ini` only when the key is absent (existing `in_frame=0` and comments are preserved). Pure `VISE` environments install to `plugins/` and never write a conflicting `ViceHook.dll`.
 
 Setup and the updater share a lock and record the program version and per-file SHA-256 hashes in `LeonidaSub.install.json`. The list of allowed filenames comes from [program.txt](../crates/leonida-setup/program.txt). Each build recognizes previous releases using [historical checksums](../crates/leonida-pack/src/legacy-files.json). Setup also recognizes exact matches to its embedded files. It will not overwrite unrecognized edits during a normal upgrade. Close the game and any other installer before making changes.
 

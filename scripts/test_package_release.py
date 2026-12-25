@@ -1,9 +1,13 @@
 """Usage: python -m unittest discover -s scripts -p test_package_release.py"""
 
+import gzip
+import hashlib
 import io
+import json
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -27,6 +31,21 @@ def fixture(name: str) -> bytes:
     return bytes(data)
 
 
+def elf_fixture() -> bytes:
+    data = bytearray(64)
+    data[:4] = b"\x7fELF"
+    data[4] = 2  # 64-bit
+    data[5] = 1  # little-endian
+    data[18:20] = (0x3E).to_bytes(2, "little")  # x86_64
+    return bytes(data)
+
+
+def macho_fixture() -> bytes:
+    data = bytearray(64)
+    data[:4] = b"\xcf\xfa\xed\xfe"  # 64-bit little-endian Mach-O
+    return bytes(data)
+
+
 class ReleaseTests(unittest.TestCase):
     def test_flat_archive_with_defaults_and_repeatable_hash(self):
         real_payload = release.payload
@@ -45,7 +64,8 @@ class ReleaseTests(unittest.TestCase):
             release.package(root)
             sums = (root / release.SUMS).read_bytes()
             with zipfile.ZipFile(root / release.ARCHIVE) as archive:
-                self.assertEqual(len(archive.namelist()), 12)
+                self.assertEqual(len(archive.namelist()), 13)
+                self.assertIn("llms.txt", archive.namelist())
                 self.assertEqual(archive.read(release.LICENSES), b"test notice")
                 self.assertTrue(all("/" not in name for name in archive.namelist()))
                 self.assertEqual(
@@ -226,6 +246,184 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(f"{repo}/blob/{release.TAG}/{name}", actual)
         for link in ("README.md", "#readme", "https://example.com/guide"):
             self.assertIn(f"]({link})", actual)
+
+    def test_vicehook_mod_and_vise_vmod_strict_manifests(self):
+        real_payload = release.payload
+
+        def payload(name):
+            if name in release.BINS:
+                return fixture(name)
+            return real_payload(name)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, "payload", payload),
+            patch.object(release, "third_party_licenses", return_value=b"test notice"),
+        ):
+            root = Path(tmp)
+            release.package(root, platform="windows-x64")
+
+            # ViceHook mod ZIP: strictly 2 entries
+            vh_path = root / release.VICEHOOK_MOD
+            with zipfile.ZipFile(vh_path) as z:
+                self.assertEqual(sorted(z.namelist()), ["asi/LeonidaSub.asi", "vicemod.json"])
+                manifest = json.loads(z.read("vicemod.json").decode("utf-8"))
+                self.assertEqual(manifest["id"], "leonidasub")
+                self.assertEqual(manifest["version"], release.PACKAGE["version"])
+                self.assertEqual(manifest["needs"], {"vicehook": "0.15.0"})
+
+            # Adding any extra file to ViceHook mod ZIP must fail
+            bad_vh = root / "bad-vh.zip"
+            with zipfile.ZipFile(bad_vh, "w") as z:
+                z.writestr("asi/LeonidaSub.asi", fixture("LeonidaSub.asi"))
+                z.writestr("vicemod.json", release.vicemod_manifest())
+                z.writestr("README.md", b"extra")
+            with self.assertRaisesRegex(ValueError, "must contain only"):
+                release.verify_vicehook_mod(bad_vh)
+
+            # VISE .vmod: strictly 2 entries and strictly 8 keys (no description)
+            vmod_path = root / release.VISE_VMOD
+            with zipfile.ZipFile(vmod_path) as z:
+                self.assertEqual(sorted(z.namelist()), ["plugins/LeonidaSub.asi", "vmod.json"])
+                manifest = json.loads(z.read("vmod.json").decode("utf-8"))
+                self.assertEqual(set(manifest.keys()), release.VMOD_ALLOWED_KEYS)
+                self.assertNotIn("description", manifest)
+                self.assertEqual(manifest["schema"], "vise.vmod.v1")
+                expected_sha = hashlib.sha256(fixture("LeonidaSub.asi")).hexdigest()
+                self.assertEqual(manifest["files"], {"plugins/LeonidaSub.asi": expected_sha})
+
+            # Unknown key like "description" in vmod.json must fail
+            bad_vmod = root / "bad.vmod"
+            bad_manifest = json.loads(release.vmod_manifest(fixture("LeonidaSub.asi")).decode("utf-8"))
+            bad_manifest["description"] = "forbidden"
+            with zipfile.ZipFile(bad_vmod, "w") as z:
+                z.writestr("plugins/LeonidaSub.asi", fixture("LeonidaSub.asi"))
+                z.writestr("vmod.json", json.dumps(bad_manifest).encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "vmod.json must contain strictly"):
+                release.verify_vise_vmod(bad_vmod)
+
+    def test_linux_archive_permissions_elf_and_privacy(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, "third_party_licenses", return_value=b"linux notice"),
+        ):
+            root = Path(tmp)
+            fake_release = root / "target" / "release"
+            fake_release.mkdir(parents=True)
+            (fake_release / "leonidasub-pack").write_bytes(elf_fixture())
+            (fake_release / "leonidasub-setup").write_bytes(elf_fixture())
+            asi_path = root / "LeonidaSub.asi"
+            asi_path.write_bytes(fixture("LeonidaSub.asi"))
+            out = root / "dist"
+
+            real_root = release.ROOT
+            orig_unix_text = release.unix_text_payload
+            with (
+                patch.object(release, "ROOT", root),
+                patch.object(
+                    release,
+                    "unix_text_payload",
+                    lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+                ),
+            ):
+                release.package(out, platform="linux-x64", asi_path=asi_path)
+                release.verify(out, platform="linux-x64")
+
+            with tarfile.open(out / release.LINUX_ARCHIVE, "r:gz") as tar:
+                modes = {m.name: m.mode & 0o777 for m in tar.getmembers()}
+                self.assertEqual(modes["leonidasub-pack"], 0o755)
+                self.assertEqual(modes["leonidasub-setup"], 0o755)
+                self.assertEqual(modes["install.sh"], 0o755)
+                self.assertIn("LeonidaSub.asi", modes)
+                self.assertIn("llms.txt", modes)
+
+            # Corrupt ELF header must fail
+            (fake_release / "leonidasub-pack").write_bytes(b"not-an-elf")
+            with (
+                patch.object(release, "ROOT", root),
+                patch.object(
+                    release,
+                    "unix_text_payload",
+                    lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+                ),
+                self.assertRaisesRegex(ValueError, "ELF"),
+            ):
+                release.package(out, platform="linux-x64")
+
+            # Private path in binary must fail
+            (fake_release / "leonidasub-pack").write_bytes(elf_fixture() + b"/home/alice/secret")
+            with (
+                patch.object(release, "ROOT", root),
+                patch.object(
+                    release,
+                    "unix_text_payload",
+                    lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+                ),
+                self.assertRaisesRegex(ValueError, "Local profile path"),
+            ):
+                release.package(out, platform="linux-x64")
+            _ = orig_unix_text
+
+    def test_macos_archive_permissions_macho_and_privacy(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, "third_party_licenses", return_value=b"macos notice"),
+        ):
+            root = Path(tmp)
+            fake_release = root / "target" / "release"
+            fake_release.mkdir(parents=True)
+            (fake_release / "leonidasub-pack").write_bytes(macho_fixture())
+            (fake_release / "leonidasub-setup").write_bytes(macho_fixture())
+            asi_path = root / "LeonidaSub.asi"
+            asi_path.write_bytes(fixture("LeonidaSub.asi"))
+            out = root / "dist"
+
+            real_root = release.ROOT
+            with (
+                patch.object(release, "ROOT", root),
+                patch.object(
+                    release,
+                    "unix_text_payload",
+                    lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+                ),
+            ):
+                release.package(out, platform="macos-arm64", asi_path=asi_path)
+                release.verify(out, platform="macos-arm64")
+
+            with zipfile.ZipFile(out / release.MACOS_ARCHIVE) as z:
+                for exe in ("Install LeonidaSub.command", "leonidasub-pack", "leonidasub-setup", "install.sh"):
+                    info = z.getinfo(exe)
+                    self.assertEqual(info.create_system, 3)
+                    self.assertEqual((info.external_attr >> 16) & 0o777, 0o755)
+                self.assertIn("LeonidaSub.asi", z.namelist())
+                self.assertIn("llms.txt", z.namelist())
+
+            # Private path in macOS binary must fail
+            (fake_release / "leonidasub-pack").write_bytes(macho_fixture() + b"/Users/bob/src")
+            with (
+                patch.object(release, "ROOT", root),
+                patch.object(
+                    release,
+                    "unix_text_payload",
+                    lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+                ),
+                self.assertRaisesRegex(ValueError, "Local profile path"),
+            ):
+                release.package(out, platform="macos-arm64")
+
+    def test_merge_sums_multi_asset_sha256sums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (release.ARCHIVE, release.VICEHOOK_MOD, release.VISE_VMOD, release.INSTALL_SH):
+                (root / name).write_bytes(name.encode("utf-8"))
+            content = release.write_checksums(root)
+            parsed = release.parse_checksums(content)
+            self.assertEqual(
+                set(parsed.keys()),
+                {release.ARCHIVE, release.VICEHOOK_MOD, release.VISE_VMOD, release.INSTALL_SH},
+            )
+            for name, digest in parsed.items():
+                self.assertEqual(digest, hashlib.sha256(name.encode("utf-8")).hexdigest())
 
 
 if __name__ == "__main__":

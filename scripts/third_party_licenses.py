@@ -12,10 +12,12 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 LICENSE_MARKERS = {
     "MIT": ("permission is hereby granted", "warranty"),
     "ISC": ("permission to use", "warranties"),
+    "BSD-2-Clause": ("redistribution and use", "disclaimer"),
     "BSD-3-Clause": ("redistribution and use", "neither the name"),
     "Unicode-3.0": ("unicode license v3", "copyright and permission notice"),
     "CDLA-Permissive-2.0": ("community data license agreement", "version 2.0"),
     "Apache-2.0": ("apache license", "end of terms and conditions"),
+    "Zlib": ("this software is provided", "altered source versions"),
 }
 EXTRA_FILES = {
     "ring": {
@@ -29,7 +31,10 @@ EXTRA_FILES = {
 }
 
 
-def _dependencies() -> list[dict]:
+def _dependencies(
+    target: str = TARGET,
+    packages: tuple[str, ...] = ("leonida-asi", "leonida-pack", "leonida-setup"),
+) -> list[dict]:
     def cargo(*args: str) -> str:
         return subprocess.check_output(
             ["cargo", "--color", "never", *args], cwd=ROOT
@@ -37,27 +42,25 @@ def _dependencies() -> list[dict]:
 
     metadata = json.loads(
         cargo(
-            "metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET
+            "metadata", "--locked", "--format-version", "1", "--filter-platform", target
         )
     )
     # The workspace also enables features used only by tests. Ask Cargo which
     # dependencies the shipped binaries use, excluding dev and build edges.
+    pkg_args: list[str] = []
+    for pkg_name in packages:
+        pkg_args.extend(["-p", pkg_name])
     tree = cargo(
         "tree",
         "--locked",
         "--offline",
         "--target",
-        TARGET,
+        target,
         "--edges",
         "normal",
         "--prefix",
         "none",
-        "-p",
-        "leonida-asi",
-        "-p",
-        "leonida-pack",
-        "-p",
-        "leonida-setup",
+        *pkg_args,
     )
     required = {line.partition(" (")[0] for line in tree.splitlines() if line}
     found = {}
@@ -110,12 +113,12 @@ def _documents(pkg: dict) -> tuple[str, dict[str, str | None]]:
     return selected, documents
 
 
-def _render(packages: list[dict]) -> bytes:
+def _render(packages: list[dict], *, target: str = TARGET, header: str | None = None) -> bytes:
     if not packages:
         raise ValueError("Empty Cargo dependency list")
     lines = [
         "LeonidaSub | Third-party licenses",
-        f"Windows x64 ({TARGET}) | LeonidaSub.asi, leonidasub-pack.exe and Windows Setup",
+        header or f"Windows x64 ({target}) | LeonidaSub.asi, leonidasub-pack.exe and Windows Setup",
         "",
         "Each number refers to a license or notice reproduced below.",
     ]
@@ -159,8 +162,12 @@ def _render(packages: list[dict]) -> bytes:
     return result.encode("utf-8")
 
 
-def licenses() -> bytes:
-    parts = [_render(_dependencies())]
+def licenses(
+    target: str = TARGET,
+    packages: tuple[str, ...] = ("leonida-asi", "leonida-pack", "leonida-setup"),
+    header: str | None = None,
+) -> bytes:
+    parts = [_render(_dependencies(target, packages), target=target, header=header)]
     for name, scope in (
         ("CC-BY-4.0", "GTA VI NativeDB"),
         ("CC-BY-SA-4.0", "Licensed community translation contributions only"),

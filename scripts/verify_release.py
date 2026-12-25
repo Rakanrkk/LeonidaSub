@@ -22,7 +22,26 @@ else:
 
 REPO = "Rakanrkk/LeonidaSub"
 RELEASES = f"https://github.com/{REPO}/releases"
-FILES = (package.ARCHIVE, package.SUMS, SETUP, SETUP + ".sha256")
+FILES = (
+    package.ARCHIVE,
+    package.VICEHOOK_MOD,
+    package.VISE_VMOD,
+    package.LINUX_ARCHIVE,
+    package.MACOS_ARCHIVE,
+    package.INSTALL_SH,
+    package.SUMS,
+    SETUP,
+    SETUP + ".sha256",
+)
+SUMMED_FILES = (
+    SETUP,
+    package.ARCHIVE,
+    package.VICEHOOK_MOD,
+    package.VISE_VMOD,
+    package.LINUX_ARCHIVE,
+    package.MACOS_ARCHIVE,
+    package.INSTALL_SH,
+)
 HISTORY = package.ROOT / "crates/leonida-pack/src/legacy-files.json"
 
 
@@ -164,7 +183,15 @@ def verify(tag: str, output: Path, *, record: bool = False) -> None:
         stage = Path(tmp) / "release"
         stage.mkdir()
         hashes = download(assets, stage)
-        package.verify(stage)
+        package.verify(stage, platform="windows-x64")
+        package.verify_linux_archive(stage / package.LINUX_ARCHIVE, check_sums=True)
+        package.verify_macos_archive(stage / package.MACOS_ARCHIVE, check_sums=True)
+        sums = package.parse_checksums((stage / package.SUMS).read_text("ascii"))
+        if set(sums.keys()) != set(SUMMED_FILES):
+            raise ValueError("SHA256SUMS.txt asset set mismatch")
+        for name in SUMMED_FILES:
+            if sums[name] != hashes[name]:
+                raise ValueError(f"SHA256SUMS.txt mismatch for {name}")
         digest = (stage / (SETUP + ".sha256")).read_text("ascii")
         if digest != f"{hashes[SETUP]}  {SETUP}\n":
             raise ValueError("Setup SHA-256 mismatch")

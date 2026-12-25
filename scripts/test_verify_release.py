@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import verify_release as release
-from test_package_release import fixture
+from test_package_release import elf_fixture, fixture, macho_fixture
 
 package = release.package
 TAG = package.TAG
@@ -31,13 +31,43 @@ class VerifyReleaseTests(unittest.TestCase):
             "payload",
             lambda name: fixture(name) if name in package.BINS else payload(name),
         ):
-            package.package(self.root)
+            package.package(self.root, platform="windows-x64")
+
+        # Build synthetic Linux and macOS archives in self.root
+        fake_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_rel = fake_root / "target" / "release"
+        fake_rel.mkdir(parents=True)
+        real_root = package.ROOT
+        (fake_rel / "leonidasub-pack").write_bytes(elf_fixture())
+        (fake_rel / "leonidasub-setup").write_bytes(elf_fixture())
+        with (
+            patch.object(package, "ROOT", fake_root),
+            patch.object(
+                package,
+                "unix_text_payload",
+                lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+            ),
+        ):
+            package.package(self.root, platform="linux-x64")
+        (fake_rel / "leonidasub-pack").write_bytes(macho_fixture())
+        (fake_rel / "leonidasub-setup").write_bytes(macho_fixture())
+        with (
+            patch.object(package, "ROOT", fake_root),
+            patch.object(
+                package,
+                "unix_text_payload",
+                lambda rel: (real_root / rel).read_text("utf-8").replace("\r\n", "\n").encode("utf-8"),
+            ),
+        ):
+            package.package(self.root, platform="macos-arm64")
+
         setup = self.root / release.SETUP
         setup.write_bytes(fixture(setup.name))
         digest = hashlib.sha256(setup.read_bytes()).hexdigest()
         (self.root / (setup.name + ".sha256")).write_text(
             f"{digest}  {setup.name}\n", encoding="ascii", newline="\n"
         )
+        package.write_checksums(self.root)
         self.files = [(self.root / name).read_bytes() for name in release.FILES]
         self.record = {
             "tag_name": TAG,
@@ -165,18 +195,20 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_rejects_truncation_wrong_github_digest_and_invalid_sha256sums(self):
-        first, second, *_ = self.record["assets"]
+        first = self.record["assets"][0]
+        sums_idx = release.FILES.index(package.SUMS)
+        sums_asset = self.record["assets"][sums_idx]
         with patch.dict(first, size=1), self.assertRaisesRegex(ValueError, "Size"):
             release.verify(TAG, self.output)
         with (
-            patch.dict(second, digest="sha256:bad"),
+            patch.dict(sums_asset, digest="sha256:bad"),
             self.assertRaisesRegex(ValueError, "GitHub digest"),
         ):
             release.verify(TAG, self.output)
-        self.files[1] = b"!" * len(self.files[1])
+        self.files[sums_idx] = b"!" * len(self.files[sums_idx])
         with (
-            patch.dict(second, digest=None),
-            self.assertRaisesRegex(ValueError, "SHA-256"),
+            patch.dict(sums_asset, digest=None),
+            self.assertRaisesRegex(ValueError, "SHA256SUMS"),
         ):
             release.verify(TAG, self.output)
         self.assertEqual({p.name for p in self.root.iterdir()}, set(release.FILES))
@@ -191,7 +223,8 @@ class VerifyReleaseTests(unittest.TestCase):
     def test_invalid_zip_with_matching_hashes_is_not_saved(self):
         self.files[0] = b"invalid zip"
         digest = hashlib.sha256(self.files[0]).hexdigest()
-        self.files[1] = f"{digest}  {package.ARCHIVE}\n".encode()
+        sums_idx = release.FILES.index(package.SUMS)
+        self.files[sums_idx] = f"{digest}  {package.ARCHIVE}\n".encode()
         for item, data in zip(self.record["assets"], self.files):
             item.update(
                 size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()
@@ -201,11 +234,11 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_moved_tag_or_replaced_asset_before_completion(self):
-        def move_tag(_):
+        def move_tag(*_, **__):
             self.commit = "c" * 40
 
-        def replace_asset(_):
-            self.record["assets"][0]["id"] = 5
+        def replace_asset(*_, **__):
+            self.record["assets"][0]["id"] = 99
 
         for side_effect in (move_tag, replace_asset):
             self.commit = COMMIT

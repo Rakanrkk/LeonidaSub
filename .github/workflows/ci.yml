@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "notes/**"
+      - "crates/leonida-pack/src/legacy-files.json"
   pull_request:
 
 permissions:

@@ -1,3 +1,4 @@
+use leonida_core::i18n::{Locale, Message};
 use leonida_core::{
     ChannelDisplayMode, ClothingSnapshot, DeploymentItem, MajorEventBanner, PoliceCaptionTrigger,
     PoliceHudState, PoliceLayoutConfig, PoliceSuspectCard, PoliceVisualState,
@@ -78,16 +79,16 @@ impl Mobility {
         matches!(self.mode.as_str(), "foot" | "swimming" | "parachute")
     }
 
-    fn label(&self) -> String {
+    fn label(&self, locale: Locale) -> String {
         let mode = match self.mode.as_str() {
-            "vehicle" | "car" => "驾车",
-            "motorcycle" | "bicycle" => "骑行",
-            "foot" => "徒步",
-            "boat" | "water" => "水路",
-            "swimming" => "游泳",
-            "train" => "乘火车",
-            "air" | "aircraft" | "airborne" => "空中",
-            "parachute" => "跳伞",
+            "vehicle" | "car" => locale.text(Message::ModeDriving),
+            "motorcycle" | "bicycle" => locale.text(Message::ModeCycling),
+            "foot" => locale.text(Message::ModeFoot),
+            "boat" | "water" => locale.text(Message::ModeWater),
+            "swimming" => locale.text(Message::ModeSwimming),
+            "train" => locale.text(Message::ModeTrain),
+            "air" | "aircraft" | "airborne" => locale.text(Message::ModeAir),
+            "parachute" => locale.text(Message::ModeParachute),
             _ => "",
         };
         let mut parts = Vec::new();
@@ -107,7 +108,7 @@ impl Mobility {
         parts.join(" · ")
     }
 
-    fn update(&mut self, values: &Value, replace: bool) -> Option<bool> {
+    fn update(&mut self, values: &Value, replace: bool, locale: Locale) -> Option<bool> {
         let mode = match text_field(values, "mode") {
             "on_foot" => "foot",
             "unknown" => "",
@@ -124,17 +125,37 @@ impl Mobility {
             && !mode.is_empty()
             && mode != old
             && !(mode == "vehicle" && vehicle(old) || old == "vehicle" && vehicle(mode));
-        let color = match text_field(values, "colorLabel") {
-            "" => vehicle_color(text_field(values, "colorKey")).unwrap_or_default(),
-            value => value,
+        let color = if locale.is_chinese() {
+            match text_field(values, "colorLabel") {
+                "" => vehicle_color(locale, text_field(values, "colorKey")).unwrap_or_default(),
+                value => value.to_owned(),
+            }
+        } else {
+            vehicle_color(locale, text_field(values, "colorKey"))
+                .or_else(|| {
+                    let lbl = text_field(values, "colorLabel");
+                    let clean = localize_free_text(locale, lbl);
+                    (!clean.is_empty()).then_some(clean)
+                })
+                .unwrap_or_default()
         };
-        let model = text_field(values, "model");
-        let class = text_field(values, "vehicleClass");
+        let model = localized_value(
+            locale,
+            values,
+            "model",
+            &["modelEn", "model_en", "modelKey"],
+        );
+        let class = localized_value(
+            locale,
+            values,
+            "vehicleClass",
+            &["vehicleClassEn", "vehicleClassKey", "classKey"],
+        );
         let subject = identified_subject(values);
         let conflict = [
-            (&self.color, color),
-            (&self.model, model),
-            (&self.class, class),
+            (&self.color, color.as_str()),
+            (&self.model, model.as_str()),
+            (&self.class, class.as_str()),
         ]
         .iter()
         .any(|(prior, new)| !prior.is_empty() && !new.is_empty() && prior != new);
@@ -143,15 +164,37 @@ impl Mobility {
             || conflict
             || mode == "foot"
             || different_subject(self.subject.as_deref(), subject);
-        let description = match text_field(values, "description") {
-            "" => text_field(values, "label"),
-            value => value,
+        let description = {
+            let d = localized_value(
+                locale,
+                values,
+                "description",
+                &["descriptionEn", "description_en", "descriptionKey"],
+            );
+            if d.is_empty() {
+                localized_value(
+                    locale,
+                    values,
+                    "label",
+                    &["labelEn", "label_en", "labelKey"],
+                )
+            } else {
+                d
+            }
         };
-        let modifier = text_field(values, "modifier");
-        let era = text_field(values, "era");
-        if [mode, color, model, class, description, modifier, era]
-            .iter()
-            .all(|s| s.is_empty())
+        let modifier = localized_value(locale, values, "modifier", &["modifierEn", "modifierKey"]);
+        let era = localized_value(locale, values, "era", &["eraEn", "eraKey"]);
+        if [
+            mode,
+            color.as_str(),
+            model.as_str(),
+            class.as_str(),
+            description.as_str(),
+            modifier.as_str(),
+            era.as_str(),
+        ]
+        .iter()
+        .all(|s| s.is_empty())
         {
             return None;
         }
@@ -170,7 +213,7 @@ impl Mobility {
             (&mut self.description, description),
         ] {
             if !value.is_empty() {
-                value.clone_into(field);
+                *field = value;
             }
         }
         if !mode.is_empty() && !(mode == "vehicle" && vehicle(&self.mode)) {
@@ -192,6 +235,7 @@ struct Suspect {
 #[derive(Debug, Clone)]
 pub struct PoliceDispatchFsm {
     cfg: PoliceLayoutConfig,
+    locale: Locale,
     wanted_level: u8,
     visual_state: PoliceVisualState,
     visual_headline: String,
@@ -230,8 +274,13 @@ impl Default for PoliceDispatchFsm {
 
 impl PoliceDispatchFsm {
     pub fn new(cfg: PoliceLayoutConfig) -> Self {
+        Self::with_locale(cfg, Locale::ZhHans)
+    }
+
+    pub fn with_locale(cfg: PoliceLayoutConfig, locale: Locale) -> Self {
         Self {
             cfg,
+            locale,
             wanted_level: 0,
             visual_state: PoliceVisualState::None,
             visual_headline: String::new(),
@@ -261,6 +310,14 @@ impl PoliceDispatchFsm {
             caption_remaining_sec: 0.0,
             report_age_sec: 0.0,
         }
+    }
+
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.locale
     }
 
     pub fn set_config(&mut self, cfg: PoliceLayoutConfig) {
@@ -511,12 +568,11 @@ impl PoliceDispatchFsm {
             return;
         }
         if let Some(vis) = v.get("visual") {
+            let headline = localized_value(self.locale, vis, "headline", &["headlineEn"]);
             let state = match text_field(vis, "state") {
                 "confirmed" | "visual_confirmed" => Some(PoliceVisualState::VisualConfirmed),
                 "lost" | "visual_lost" => Some(PoliceVisualState::VisualLost),
-                "searching" if !text_field(vis, "headline").is_empty() => {
-                    Some(PoliceVisualState::Searching)
-                }
+                "searching" if !headline.is_empty() => Some(PoliceVisualState::Searching),
                 _ => None,
             };
             if let Some(state) = state {
@@ -524,33 +580,39 @@ impl PoliceDispatchFsm {
                 self.visual_state = state;
                 self.visual_age_sec = 0.0;
                 self.report_age_sec = 0.0;
-                self.visual_headline = text_field(vis, "headline").to_owned();
+                self.visual_headline = headline;
             }
         }
 
-        let mob = text_field(v, "mobility");
+        let mob = localized_value(self.locale, v, "mobility", &["mobilityEn"]);
         if !mob.is_empty() {
             self.clear_mobility();
-            self.mobility_text = Some(mob.to_owned());
+            self.mobility_text = Some(mob);
             self.report_age_sec = 0.0;
         }
 
-        let loc = text_field(v, "location");
+        let loc = localized_value(self.locale, v, "location", &["locationEn"]);
         if !loc.is_empty() {
             self.clear_location();
-            self.location_text = Some(loc.to_owned());
+            self.location_text = Some(loc);
             self.report_age_sec = 0.0;
         }
 
         if let Some(tags) = v.get("threat_tags").and_then(|x| x.as_array()) {
             for t in tags.iter().filter_map(|x| x.as_str()) {
-                self.record_threat(t.trim().to_owned(), None);
+                let clean = localize_free_text(self.locale, t.trim());
+                self.record_threat(clean, None);
             }
         }
 
-        let cnt = text_field(v, "suspects_count_label");
+        let cnt = localized_value(
+            self.locale,
+            v,
+            "suspects_count_label",
+            &["suspects_count_en"],
+        );
         if !cnt.is_empty() {
-            self.suspects_count_label = Some(cnt.to_owned());
+            self.suspects_count_label = Some(cnt);
             self.report_age_sec = 0.0;
             self.count_age_sec = 0.0;
         }
@@ -669,18 +731,39 @@ impl PoliceDispatchFsm {
 
     fn update_threat(&mut self, values: &Value, possible: bool) {
         let possible = possible || values["certainty"] == "suspected";
-        let label = text_field(values, "label");
-        let general = matches!(label, "武装嫌犯" | "可能携带武器" | "确认持械" | "持械人员");
-        let class = text_field(values, "weaponClass");
-        let description = text_field(values, "description");
-        let details = [class, description];
+        let raw_label = text_field(values, "label");
+        let general = matches!(
+            raw_label,
+            "武装嫌犯" | "可能携带武器" | "确认持械" | "持械人员"
+        );
+        let label = if general && !self.locale.is_chinese() {
+            self.locale.text(Message::TagArmed).to_owned()
+        } else {
+            localized_value(self.locale, values, "label", &["labelEn", "labelKey"])
+        };
+        let class = localized_value(
+            self.locale,
+            values,
+            "weaponClass",
+            &["weaponClassEn", "weaponClassKey"],
+        );
+        let description = localized_value(
+            self.locale,
+            values,
+            "description",
+            &["descriptionEn", "descriptionKey"],
+        );
+        let details = [class.as_str(), description.as_str()];
         if !general || details.iter().all(|d| d.is_empty() || *d == label) {
             let rank = if possible {
                 ThreatEvidence::Possible
             } else {
                 ThreatEvidence::Confirmed
             };
-            self.record_threat(qualified(label, possible), general.then_some(rank));
+            self.record_threat(
+                qualified(self.locale, &label, possible),
+                general.then_some(rank),
+            );
         }
         for detail in details {
             if detail.is_empty() || detail == label {
@@ -692,7 +775,7 @@ impl PoliceDispatchFsm {
                 ThreatEvidence::ConfirmedDetail
             };
             self.record_threat(
-                qualified(detail, possible),
+                qualified(self.locale, detail, possible),
                 (general || !class.is_empty()).then_some(rank),
             );
         }
@@ -743,7 +826,8 @@ impl PoliceDispatchFsm {
     }
 
     fn apply_structured_effects(&mut self, effects: &[Value], report: Option<VerifiedReport<'_>>) {
-        let assignment = assignment_place(effects);
+        let locale = self.locale;
+        let assignment = assignment_place(locale, effects);
         let mut tracker_updated = false;
         let mut reported_vehicle_subject = None;
         let sole_subject = self.sole_subject(effects);
@@ -812,14 +896,19 @@ impl PoliceDispatchFsm {
                         continue;
                     }
                     let values = &eff["values"];
-                    let label = match text_field(values, "label") {
-                        "" => match text_field(values, "state") {
-                            "lost" => "追踪信号中断",
-                            "restored" => "追踪信号恢复",
-                            "active" => "追踪信号正常",
-                            _ => continue,
-                        },
-                        label => label,
+                    let label = {
+                        let raw =
+                            localized_value(locale, values, "label", &["labelEn", "labelKey"]);
+                        if raw.is_empty() {
+                            match text_field(values, "state") {
+                                "lost" => locale.text(Message::TrackerLost).to_owned(),
+                                "restored" => locale.text(Message::TrackerRestored).to_owned(),
+                                "active" => locale.text(Message::TrackerActive).to_owned(),
+                                _ => continue,
+                            }
+                        } else {
+                            raw
+                        }
                     };
                     let follows_person = match text_field(values, "trackedObject") {
                         "person" | "suspect" => true,
@@ -830,7 +919,7 @@ impl PoliceDispatchFsm {
                         subject: identified_subject(values)
                             .or(reported_vehicle_subject)
                             .map(str::to_owned),
-                        label: qualified(label, possible),
+                        label: qualified(locale, &label, possible),
                         age_sec: 0.0,
                         follows_person,
                         possible,
@@ -874,12 +963,22 @@ impl PoliceDispatchFsm {
                         }
                         let (next_state, headline) = match st {
                             "visual" | "regained" | "confirmed" | "sighted"
-                            | "visual_confirmed" | "locked" => {
-                                (PoliceVisualState::VisualConfirmed, "确认目击")
-                            }
-                            "lost" | "visual_lost" => (PoliceVisualState::VisualLost, "失去目视"),
-                            "reported" => (PoliceVisualState::Searching, "目击通报"),
-                            "suspected" => (PoliceVisualState::Searching, "疑似目击"),
+                            | "visual_confirmed" | "locked" => (
+                                PoliceVisualState::VisualConfirmed,
+                                locale.text(Message::PoliceSightConfirmed),
+                            ),
+                            "lost" | "visual_lost" => (
+                                PoliceVisualState::VisualLost,
+                                locale.text(Message::PoliceSightLostCompact),
+                            ),
+                            "reported" => (
+                                PoliceVisualState::Searching,
+                                locale.text(Message::PoliceSightReported),
+                            ),
+                            "suspected" => (
+                                PoliceVisualState::Searching,
+                                locale.text(Message::PoliceSightSuspected),
+                            ),
                             _ => continue,
                         };
                         self.candidate = candidate;
@@ -887,7 +986,7 @@ impl PoliceDispatchFsm {
                         self.visual_state = next_state;
                         self.visual_headline = if st == "suspected" {
                             report
-                                .and_then(VerifiedReport::suspected_incident)
+                                .and_then(|r| r.suspected_incident(locale))
                                 .unwrap_or_else(|| headline.to_owned())
                         } else {
                             headline.to_owned()
@@ -916,8 +1015,13 @@ impl PoliceDispatchFsm {
                         {
                             continue;
                         }
-                        let site = text_field(v, "place");
-                        let place = place_text(v);
+                        let site = localized_value(
+                            locale,
+                            v,
+                            "place",
+                            &["placeEn", "place_en", "placeKey", "areaKey"],
+                        );
+                        let place = place_text(locale, v);
                         if place.is_empty() {
                             continue;
                         }
@@ -928,15 +1032,18 @@ impl PoliceDispatchFsm {
                             )
                         {
                             if let Some(prior) = &self.location_site {
-                                self.location_text =
-                                    Some(format!("{prior} · {}", qualified(&place, possible)));
+                                self.location_text = Some(format!(
+                                    "{prior} · {}",
+                                    qualified(locale, &place, possible)
+                                ));
                                 self.report_age_sec = 0.0;
                                 continue;
                             }
                         }
                         self.location_site = (kind == LocationKind::Suspect && !site.is_empty())
-                            .then(|| location_report(v, site, possible, historical));
-                        self.location_text = Some(location_report(v, &place, possible, historical));
+                            .then(|| location_report(locale, v, &site, possible, historical));
+                        self.location_text =
+                            Some(location_report(locale, v, &place, possible, historical));
                         self.location_age_sec = 0.0;
                         self.location_possible = possible;
                         self.location_kind = kind;
@@ -958,7 +1065,8 @@ impl PoliceDispatchFsm {
                         let replace = op == "replace" || v["newVehicle"] == true;
                         let evidence_changed =
                             self.mobility_text.is_some() && self.candidate_vehicle != possible;
-                        let Some(reset) = self.mobility.update(v, replace || evidence_changed)
+                        let Some(reset) =
+                            self.mobility.update(v, replace || evidence_changed, locale)
                         else {
                             if replace {
                                 self.retract_mobility(v);
@@ -974,12 +1082,12 @@ impl PoliceDispatchFsm {
                         {
                             self.clear_vehicle_tracker();
                         }
-                        let text = self.mobility.label();
+                        let text = self.mobility.label(locale);
                         if text.is_empty() {
                             self.clear_mobility();
                             continue;
                         }
-                        self.mobility_text = Some(qualified(&text, possible));
+                        self.mobility_text = Some(qualified(locale, &text, possible));
                         self.candidate_vehicle = possible;
                         self.mobility_age_sec = 0.0;
                         self.report_age_sec = 0.0;
@@ -995,12 +1103,11 @@ impl PoliceDispatchFsm {
                 "suspects" => {
                     if op == "clear" {
                         self.suspects_count_label = None;
-                    } else if let Some(lbl) =
-                        vals.and_then(|v| v.get("label")).and_then(|x| x.as_str())
-                    {
+                    } else if let Some(v) = vals {
+                        let lbl = localized_value(locale, v, "label", &["labelEn", "state"]);
                         if !lbl.is_empty() {
                             self.report_age_sec = 0.0;
-                            self.suspects_count_label = Some(qualified(lbl, possible));
+                            self.suspects_count_label = Some(qualified(locale, &lbl, possible));
                             self.count_age_sec = 0.0;
                         }
                     }
@@ -1030,11 +1137,8 @@ impl PoliceDispatchFsm {
                         continue;
                     }
                     if let Some(v) = vals {
-                        let unit = v
-                            .get("unit")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or_default()
-                            .to_string();
+                        let raw_unit = text_field(v, "unit");
+                        let unit = localized_value(locale, v, "unit", &["unitEn", "unitKey"]);
                         let stage_raw = text_field(v, "stage");
                         if op != "clear"
                             && (historical
@@ -1057,25 +1161,29 @@ impl PoliceDispatchFsm {
                             continue;
                         }
                         let stage = stage_raw.to_owned();
-                        let direction = v
-                            .get("direction")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string());
+                        let direction = {
+                            let d = localized_value(
+                                locale,
+                                v,
+                                "direction",
+                                &["directionEn", "directionKey"],
+                            );
+                            (!d.is_empty()).then_some(d)
+                        };
                         let is_urgent = matches!(stage_raw, "arrived" | "on_scene" | "deployed")
-                            || unit.contains("SWAT")
-                            || unit.contains("特警")
-                            || unit.contains("直升机");
-                        let mut detail = v
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|label| !label.is_empty() && *label != unit)
-                            .map(str::to_owned);
+                            || raw_unit.contains("SWAT")
+                            || raw_unit.contains("特警")
+                            || raw_unit.contains("直升机");
+                        let mut detail = {
+                            let lbl = localized_value(locale, v, "label", &["labelEn", "labelKey"]);
+                            (!lbl.is_empty() && lbl != unit).then_some(lbl)
+                        };
                         if possible && !matches!(stage_raw, "expected" | "requested") {
                             detail = Some(qualified(
+                                locale,
                                 detail
                                     .as_deref()
-                                    .unwrap_or_else(|| deployment_label(stage_raw)),
+                                    .unwrap_or_else(|| deployment_label(locale, stage_raw)),
                                 true,
                             ));
                         }
@@ -1093,34 +1201,61 @@ impl PoliceDispatchFsm {
                         self.clear_event();
                     } else if let Some(v) = vals {
                         let kind = text_field(v, "kind");
-                        let title = match (kind, text_field(v, "label")) {
+                        let raw_label = text_field(v, "label");
+                        let title = match (kind, raw_label) {
                             ("officer_down", "" | "警员倒地")
                                 if report.and_then(VerifiedReport::rule)
                                     == Some("dispatch: multiple officers down") =>
                             {
-                                "多名警员倒地"
+                                locale.text(Message::EventMultipleOfficersDown).to_owned()
                             }
-                            ("officer_down", "") => "警员倒地",
-                            ("officer_injured", "") => "警员受伤",
-                            ("officer_killed", "") => "警员阵亡",
-                            (_, title) => title,
+                            ("officer_down", "") => {
+                                locale.text(Message::EventOfficerDown).to_owned()
+                            }
+                            ("officer_injured", "") => {
+                                locale.text(Message::EventOfficerInjured).to_owned()
+                            }
+                            ("officer_killed", "") => {
+                                locale.text(Message::EventOfficerKilled).to_owned()
+                            }
+                            ("officer_down", _)
+                                if !locale.is_chinese() && contains_cjk(raw_label) =>
+                            {
+                                locale.text(Message::EventOfficerDown).to_owned()
+                            }
+                            ("officer_injured", _)
+                                if !locale.is_chinese() && contains_cjk(raw_label) =>
+                            {
+                                locale.text(Message::EventOfficerInjured).to_owned()
+                            }
+                            ("officer_killed", _)
+                                if !locale.is_chinese() && contains_cjk(raw_label) =>
+                            {
+                                locale.text(Message::EventOfficerKilled).to_owned()
+                            }
+                            (_, _) => localized_value(locale, v, "label", &["labelEn", "kind"]),
                         };
-                        let detail = [text_field(v, "detail"), text_field(v, "unit")]
-                            .into_iter()
-                            .find(|s| !s.is_empty() && *s != title)
-                            .unwrap_or_default();
+                        let detail_raw = [
+                            localized_value(locale, v, "detail", &["detailEn"]),
+                            localized_value(locale, v, "unit", &["unitEn", "unitKey"]),
+                        ]
+                        .into_iter()
+                        .find(|s| !s.is_empty() && *s != title)
+                        .unwrap_or_default();
+                        let witness = locale.text(Message::EventWitnessReport);
                         let detail = if qualifiers["evidence_source"] == "witness"
-                            && !detail.contains("报警人")
+                            && !detail_raw.contains(witness)
+                            && !detail_raw.contains("报警人")
                         {
-                            if detail.is_empty() {
-                                "报警人报告".to_owned()
+                            if detail_raw.is_empty() {
+                                witness.to_owned()
                             } else {
-                                format!("报警人报告 · {detail}")
+                                format!("{witness} · {detail_raw}")
                             }
                         } else {
-                            detail.to_owned()
+                            detail_raw
                         };
-                        self.show_event(&qualified(title, possible), &detail);
+                        self.show_event(&qualified(locale, &title, possible), &detail);
                     }
                 }
                 _ => {}
@@ -1274,11 +1409,12 @@ impl PoliceDispatchFsm {
                 i
             }
         };
+        let locale = self.locale;
         let person = &mut self.suspects[index];
         if target == "clothing" {
-            person.update_clothing(values, clear, possible);
+            person.update_clothing(values, clear, possible, locale);
         } else {
-            person.update_appearance(values, clear, possible);
+            person.update_appearance(values, clear, possible, locale);
         }
         if empty_suspect(&person.card) {
             self.suspects.remove(index);
@@ -1315,7 +1451,7 @@ impl PoliceDispatchFsm {
             suspects: self
                 .suspects
                 .iter()
-                .map(|s| s.snapshot(self.suspects.len() > 1))
+                .map(|s| s.snapshot(self.suspects.len() > 1, self.locale))
                 .collect(),
             deployments: self
                 .deployments
@@ -1325,7 +1461,7 @@ impl PoliceDispatchFsm {
                     stage_label: d
                         .detail
                         .as_deref()
-                        .unwrap_or_else(|| deployment_label(&d.stage))
+                        .unwrap_or_else(|| deployment_label(self.locale, &d.stage))
                         .to_owned(),
                     age_sec: d.age_sec,
                     direction: d.direction.clone(),
@@ -1372,18 +1508,23 @@ fn different_subject(before: Option<&str>, after: Option<&str>) -> bool {
     matches!((before, after), (Some(a), Some(b)) if a != b)
 }
 
-fn place_text(values: &Value) -> String {
-    let direction = values["direction"].as_str().unwrap_or_default().trim();
-    let direction = match direction {
-        "east" => "向东",
-        "south" => "向南",
-        "west" => "向西",
-        "north" => "向北",
-        "near" => "附近",
-        "past" => "途经",
-        other => other,
+fn place_text(locale: Locale, values: &Value) -> String {
+    let raw_dir = values["direction"].as_str().unwrap_or_default().trim();
+    let direction = match raw_dir {
+        "east" | "向东" => locale.text(Message::DirEast).to_owned(),
+        "south" | "向南" => locale.text(Message::DirSouth).to_owned(),
+        "west" | "向西" => locale.text(Message::DirWest).to_owned(),
+        "north" | "向北" => locale.text(Message::DirNorth).to_owned(),
+        "near" | "附近" => locale.text(Message::DirNear).to_owned(),
+        "past" | "途经" => locale.text(Message::DirPast).to_owned(),
+        other => localize_free_text(locale, other),
     };
-    let place = values["place"].as_str().unwrap_or_default().trim();
+    let place = localized_value(
+        locale,
+        values,
+        "place",
+        &["placeEn", "place_en", "placeKey", "areaKey"],
+    );
     [place, direction]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -1391,38 +1532,47 @@ fn place_text(values: &Value) -> String {
         .join(" · ")
 }
 
-fn location_report(values: &Value, place: &str, possible: bool, historical: bool) -> String {
+fn location_report(
+    locale: Locale,
+    values: &Value,
+    place: &str,
+    possible: bool,
+    historical: bool,
+) -> String {
     let role = match values["role"].as_str().unwrap_or_default() {
-        "possible_incident_site" => "疑似案发地",
-        "possible_sighting" => "疑似目击",
-        "last_seen" | "last_reported_vicinity" | "recorded_sighting" => "最后目击",
-        "passed_landmark" => "途经",
-        "departed_from" => "离开",
-        "suspect_destination" => "前往",
-        "camera_sighting" => "监控目击",
-        "last_seen_vehicle_site" => "车辆目击",
-        "abandoned_vehicle_site" => "弃车点",
-        "incident" | "incident_site" => "案发地",
-        "officer_casualty_site" => "事发地",
-        "police_origin" => "警力出发点",
-        "police_destination" | "unit_destination" => "出警地点",
-        "roadblock_site" => "路障",
-        _ if possible => "可能在",
-        _ if historical => "此前",
+        "possible_incident_site" => locale.text(Message::LocPossibleIncident),
+        "possible_sighting" => locale.text(Message::PoliceSightSuspected),
+        "last_seen" | "last_reported_vicinity" | "recorded_sighting" => {
+            locale.text(Message::LocLastSeen)
+        }
+        "passed_landmark" => locale.text(Message::DirPast),
+        "departed_from" => locale.text(Message::LocDeparted),
+        "suspect_destination" => locale.text(Message::LocDestination),
+        "camera_sighting" => locale.text(Message::LocCamera),
+        "last_seen_vehicle_site" => locale.text(Message::LocVehicleSeen),
+        "abandoned_vehicle_site" => locale.text(Message::LocAbandonedVehicle),
+        "incident" | "incident_site" => locale.text(Message::LocIncident),
+        "officer_casualty_site" => locale.text(Message::LocCasualty),
+        "police_origin" => locale.text(Message::LocPoliceOrigin),
+        "police_destination" | "unit_destination" => locale.text(Message::LocPoliceDest),
+        "roadblock_site" => locale.text(Message::UnitRoadblock),
+        _ if possible => locale.text(Message::LocPossible),
+        _ if historical => locale.text(Message::LocHistorical),
         _ => "",
     };
     if role.is_empty() {
         place.to_owned()
     } else {
-        format!(
-            "{} {}",
-            qualified(role, possible),
+        let stripped = if locale.is_chinese() {
             place.strip_prefix('在').unwrap_or(place)
-        )
+        } else {
+            place
+        };
+        format!("{} {}", qualified(locale, role, possible), stripped)
     }
 }
 
-fn assignment_place(effects: &[Value]) -> Option<String> {
+fn assignment_place(locale: Locale, effects: &[Value]) -> Option<String> {
     let mut deployments = effects.iter().filter(|e| {
         e["target"] == "deployment"
             && operation(e) != "clear"
@@ -1457,13 +1607,21 @@ fn assignment_place(effects: &[Value]) -> Option<String> {
     if places.next().is_some() {
         return None;
     }
-    let place = place_text(values);
+    let place = place_text(locale, values);
     if place.is_empty() {
         return None;
     }
-    let place = qualified(&place, location["qualifiers"]["certainty"] == "possible");
+    let place = qualified(
+        locale,
+        &place,
+        location["qualifiers"]["certainty"] == "possible",
+    );
     Some(if values["role"] == "police_origin" {
-        format!("从{place}出发")
+        if locale.is_chinese() {
+            format!("从{place}出发")
+        } else {
+            format!("{} {place}", locale.text(Message::LocDeparted))
+        }
     } else {
         place
     })
@@ -1473,17 +1631,122 @@ fn text_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default().trim()
 }
 
-fn qualified(text: &str, possible: bool) -> String {
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3000..=0x303F
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0xFF00..=0xFFEF
+        )
+    })
+}
+
+fn humanize_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || contains_cjk(trimmed) {
+        return String::new();
+    }
+    trimmed
+        .split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = String::new();
+                    out.extend(first.to_uppercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn map_known_zh_term(locale: Locale, text: &str) -> Option<&'static str> {
+    Some(match text.trim() {
+        "巡逻车" | "警车" => locale.text(Message::UnitPatrol),
+        "直升机" | "空中单位" => locale.text(Message::UnitHeli),
+        "特警" | "特警队" => locale.text(Message::UnitSwat),
+        "路障" => locale.text(Message::UnitRoadblock),
+        "刺钉带" | "破胎器" => locale.text(Message::UnitSpikes),
+        "警犬" => locale.text(Message::UnitK9),
+        "武装嫌犯" | "确认持械" | "持械人员" | "可能携带武器" => {
+            locale.text(Message::TagArmed)
+        }
+        "危险" => locale.text(Message::TagDangerous),
+        "持枪" => locale.text(Message::TagGun),
+        "劫车" => locale.text(Message::TagCarjack),
+        "多名嫌犯" | "多人" => locale.text(Message::TagMultiple),
+        "嫌疑人" => locale.text(Message::TagSuspect),
+        "增援" => locale.text(Message::UnitPatrol),
+        _ => return None,
+    })
+}
+
+fn localize_free_text(locale: Locale, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if locale.is_chinese() {
+        return trimmed.to_owned();
+    }
+    if let Some(mapped) = map_known_zh_term(locale, trimmed) {
+        return mapped.to_owned();
+    }
+    if contains_cjk(trimmed) {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
+fn localized_value(locale: Locale, values: &Value, primary: &str, fallbacks: &[&str]) -> String {
+    let raw = text_field(values, primary);
+    if locale.is_chinese() {
+        return raw.to_owned();
+    }
+    for key in fallbacks {
+        let candidate = text_field(values, key);
+        if !candidate.is_empty() && !contains_cjk(candidate) {
+            if candidate.contains('_') || candidate.contains('-') {
+                return humanize_key(candidate);
+            }
+            return candidate.to_owned();
+        }
+    }
+    localize_free_text(locale, raw)
+}
+
+fn qualified(locale: Locale, text: &str, possible: bool) -> String {
     let text = text.trim();
-    if possible
-        && !text.is_empty()
-        && !["疑似", "可能", "预计", "或为"]
+    if !possible || text.is_empty() {
+        return text.to_owned();
+    }
+    if locale.is_chinese() {
+        if ["疑似", "可能", "预计", "或为"]
             .iter()
             .any(|word| text.contains(word))
-    {
-        format!("疑似{text}")
+        {
+            text.to_owned()
+        } else {
+            format!("疑似{text}")
+        }
     } else {
-        text.to_owned()
+        let prefix = locale.text(Message::QualifierPossible);
+        if text
+            .to_ascii_lowercase()
+            .contains(&prefix.to_ascii_lowercase())
+        {
+            text.to_owned()
+        } else {
+            format!("{prefix} {text}")
+        }
     }
 }
 
@@ -1541,7 +1804,7 @@ impl<'a> VerifiedReport<'a> {
         event["native_rule_name"].as_str()
     }
 
-    fn suspected_incident(self) -> Option<String> {
+    fn suspected_incident(self, locale: Locale) -> Option<String> {
         if self.rule()? != "dispatch: receiving new reports - could be our suspect" {
             return None;
         }
@@ -1550,14 +1813,21 @@ impl<'a> VerifiedReport<'a> {
             .iter()
             .filter(|p| p["slot_name"] == "a crime");
         let crime = crimes.next()?;
-        let name = text_field(crime, "value_zh");
+        let name = if locale.is_chinese() {
+            text_field(crime, "value_zh").to_owned()
+        } else {
+            localized_value(locale, crime, "value_en", &["value", "value_key"])
+        };
         if crimes.next().is_some()
             || crime["value_basis"] != "verified_original_grammar_expansion"
             || name.is_empty()
         {
             return None;
         }
-        Some(format!("疑似关联 · {name}"))
+        Some(format!(
+            "{} · {name}",
+            locale.text(Message::PoliceSuspectedLink)
+        ))
     }
 }
 
@@ -1616,14 +1886,14 @@ fn subject_id(values: &Value) -> &str {
 }
 
 impl Suspect {
-    fn snapshot(&self, multiple: bool) -> PoliceSuspectCard {
+    fn snapshot(&self, multiple: bool, locale: Locale) -> PoliceSuspectCard {
         let mut card = self.card.clone();
         if card.label.is_empty() {
             card.label = match self.subject.as_str() {
-                id @ ("A" | "B" | "C") => format!("嫌疑人 {id}"),
-                "additional" => "另一名嫌疑人".into(),
-                "unattributed" if multiple => "身份未明".into(),
-                _ => "嫌疑人".into(),
+                id @ ("A" | "B" | "C") => format!("{} {id}", locale.text(Message::TagSuspect)),
+                "additional" => locale.text(Message::SuspectAnother).into(),
+                "unattributed" if multiple => locale.text(Message::SuspectUnidentified).into(),
+                _ => locale.text(Message::TagSuspect).into(),
             };
         }
         card
@@ -1638,38 +1908,56 @@ impl Suspect {
             .join(" · ");
     }
 
-    fn update_appearance(&mut self, values: &Value, clear: bool, possible: bool) {
-        let mut update = |key: &str, value: &Value| {
+    fn update_appearance(&mut self, values: &Value, clear: bool, possible: bool, locale: Locale) {
+        let mut update = |key: &str, value: &Value, fallback_key: Option<&str>| {
             if clear {
                 self.appearance.remove(key);
-            } else if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                if possible && self.appearance.contains_key(key) {
-                    return;
+            } else {
+                let raw = value.as_str().map(str::trim).unwrap_or_default();
+                let clean = if locale.is_chinese() || (!raw.is_empty() && !contains_cjk(raw)) {
+                    raw.to_owned()
+                } else if let Some(fb) = fallback_key {
+                    humanize_key(fb)
+                } else {
+                    localize_free_text(locale, raw)
+                };
+                if !clean.is_empty() {
+                    if possible && self.appearance.contains_key(key) {
+                        return;
+                    }
+                    self.appearance
+                        .insert(key.to_owned(), qualified(locale, &clean, possible));
+                    self.age_sec = 0.0;
                 }
-                self.appearance
-                    .insert(key.to_owned(), qualified(text, possible));
-                self.age_sec = 0.0;
             }
         };
         if let Some(attrs) = values["attributes"].as_object() {
             for (key, value) in attrs {
-                update(key, &value["description"]);
+                let fb = value["valueKey"]
+                    .as_str()
+                    .or_else(|| value["descriptionEn"].as_str());
+                update(key, &value["description"], fb);
             }
         }
         if let Some(key) = values["attribute"].as_str() {
-            update(key, &values["description"]);
+            let fb = values["descriptionEn"]
+                .as_str()
+                .or_else(|| values["valueKey"].as_str());
+            update(key, &values["description"], fb);
         } else if values["description"].is_string() {
-            update("description", &values["description"]);
+            let fb = values["descriptionEn"].as_str();
+            update("description", &values["description"], fb);
         } else if values["marking"].is_string() {
-            update("marking", &values["marking"]);
+            let fb = values["markingEn"].as_str();
+            update("marking", &values["marking"], fb);
         }
         if !possible && values["identityConfirmed"] == true {
-            update("name", &values["name"]);
+            update("name", &values["name"], values["nameEn"].as_str());
         }
         self.sync_appearance();
     }
 
-    fn update_clothing(&mut self, values: &Value, clear: bool, possible: bool) {
+    fn update_clothing(&mut self, values: &Value, clear: bool, possible: bool, locale: Locale) {
         let removed = values["removedItemKey"]
             .as_str()
             .or_else(|| values["removedItem"].as_str());
@@ -1691,33 +1979,30 @@ impl Suspect {
                     return;
                 }
                 self.clothing_types.remove(name);
-                update_clothing(&mut self.card.clothing, name, None, false);
+                update_clothing(&mut self.card.clothing, name, None, false, locale);
             } else {
-                let desc = match text_field(item, "description") {
-                    "" => text_field(item, "type"),
-                    s => s,
-                };
+                let desc = clothing_desc(locale, item);
                 if desc.is_empty() || (possible && self.clothing_types.contains_key(name)) {
                     return;
                 }
                 if name == "fullBody" && item["replacement"] == true && !possible {
                     for old in ["top", "bottom"] {
-                        update_clothing(&mut self.card.clothing, old, None, false);
+                        update_clothing(&mut self.card.clothing, old, None, false, locale);
                         self.clothing_types.remove(old);
                     }
                 } else if matches!(name, "top" | "bottom")
                     && !possible
                     && item["replacement"] == true
                 {
-                    update_clothing(&mut self.card.clothing, "fullBody", None, false);
+                    update_clothing(&mut self.card.clothing, "fullBody", None, false, locale);
                     self.clothing_types.remove("fullBody");
                 }
                 let key = item["typeKey"]
                     .as_str()
                     .or_else(|| item["type"].as_str())
-                    .unwrap_or(desc);
+                    .unwrap_or(&desc);
                 self.clothing_types.insert(name, key.to_owned());
-                update_clothing(&mut self.card.clothing, name, Some(item), possible);
+                update_clothing(&mut self.card.clothing, name, Some(item), possible, locale);
                 self.age_sec = 0.0;
             }
         };
@@ -1735,6 +2020,35 @@ impl Suspect {
     }
 }
 
+fn clothing_desc(locale: Locale, item: &Value) -> String {
+    if locale.is_chinese() {
+        match text_field(item, "description") {
+            "" => text_field(item, "type").to_owned(),
+            s => s.to_owned(),
+        }
+    } else {
+        let base = localized_value(
+            locale,
+            item,
+            "description",
+            &["descriptionEn", "typeEn", "typeKey", "type"],
+        );
+        let color = vehicle_color(locale, text_field(item, "colorKey")).unwrap_or_default();
+        if !color.is_empty()
+            && !base.is_empty()
+            && !base
+                .to_ascii_lowercase()
+                .contains(&color.to_ascii_lowercase())
+        {
+            format!("{color} {base}")
+        } else if !base.is_empty() {
+            base
+        } else {
+            color
+        }
+    }
+}
+
 fn empty_suspect(card: &PoliceSuspectCard) -> bool {
     let clothing = &card.clothing;
     card.appearance.is_empty()
@@ -1744,22 +2058,22 @@ fn empty_suspect(card: &PoliceSuspectCard) -> bool {
         && clothing.headgear.is_none()
 }
 
-fn deployment_label(stage_raw: &str) -> &str {
+fn deployment_label(locale: Locale, stage_raw: &str) -> &str {
     match stage_raw {
-        "ordered" => "已下令响应",
-        "dispatched" => "已派遣",
-        "requested" => "已请求",
-        "expected" => "预计增援",
-        "deploying" => "部署中",
-        "withdrawing" => "撤离中",
-        "refueling" => "加油中",
-        "reported" => "已通报",
-        "en_route" | "responding" => "赶赴中",
-        "arrived" | "on_scene" => "已抵达",
-        "arriving" => "即将抵达",
-        "returning" => "返回中",
-        "authorized" => "已批准",
-        "deployed" => "已部署",
+        "ordered" => locale.text(Message::StageOrdered),
+        "dispatched" => locale.text(Message::StageDispatched),
+        "requested" => locale.text(Message::StageRequested),
+        "expected" => locale.text(Message::StageExpected),
+        "deploying" => locale.text(Message::StageDeploying),
+        "withdrawing" => locale.text(Message::UnitWithdrawing),
+        "refueling" => locale.text(Message::StageRefueling),
+        "reported" => locale.text(Message::StageReported),
+        "en_route" | "responding" => locale.text(Message::StageEnRoute),
+        "arrived" | "on_scene" => locale.text(Message::StageArrived),
+        "arriving" => locale.text(Message::StageArriving),
+        "returning" => locale.text(Message::StageReturning),
+        "authorized" => locale.text(Message::StageAuthorized),
+        "deployed" => locale.text(Message::StageDeployed),
         other => other,
     }
 }
@@ -1769,16 +2083,9 @@ fn update_clothing(
     name: &str,
     value: Option<&Value>,
     possible: bool,
+    locale: Locale,
 ) {
-    let desc = value.map(|v| {
-        qualified(
-            match text_field(v, "description") {
-                "" => text_field(v, "type"),
-                value => value,
-            },
-            possible,
-        )
-    });
+    let desc = value.map(|v| qualified(locale, &clothing_desc(locale, v), possible));
     let hex = value
         .and_then(|v| v.get("colorKey"))
         .and_then(Value::as_str)
@@ -1798,41 +2105,65 @@ fn update_clothing(
     }
 }
 
-fn vehicle_color(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "black" => "黑色",
-        "white" => "白色",
-        "grey" | "gray" => "灰色",
-        "light grey" => "浅灰色",
-        "dark grey" => "深灰色",
-        "silver" => "银色",
-        "dark silver" => "深银色",
-        "gold" => "金色",
-        "pink" => "粉色",
-        "red" => "红色",
-        "dark red" => "暗红色",
-        "bright red" => "亮红色",
-        "blue" => "蓝色",
-        "dark blue" => "深蓝色",
-        "light blue" => "浅蓝色",
-        "green" => "绿色",
-        "bright green" => "亮绿色",
-        "brown" => "棕色",
-        "beige" => "米色",
-        "orange" => "橙色",
-        "dark orange" => "深橙色",
-        "bright orange" => "亮橙色",
-        "yellow" => "黄色",
-        "bright yellow" => "亮黄色",
-        "purple" => "紫色",
-        "dark colored" => "深色",
-        "light colored" => "浅色",
-        "brightly colored" => "亮色",
-        "multi-colored" => "多色",
-        "branded" => "带标识",
-        "wrapped" => "贴膜",
+fn vehicle_color(locale: Locale, key: &str) -> Option<String> {
+    if locale.is_chinese() {
+        let s = match key {
+            "black" => "黑色",
+            "white" => "白色",
+            "grey" | "gray" => "灰色",
+            "light grey" => "浅灰色",
+            "dark grey" => "深灰色",
+            "silver" => "银色",
+            "dark silver" => "深银色",
+            "gold" => "金色",
+            "pink" => "粉色",
+            "red" => "红色",
+            "dark red" => "暗红色",
+            "bright red" => "亮红色",
+            "blue" => "蓝色",
+            "dark blue" => "深蓝色",
+            "light blue" => "浅蓝色",
+            "green" => "绿色",
+            "bright green" => "亮绿色",
+            "brown" => "棕色",
+            "beige" => "米色",
+            "orange" => "橙色",
+            "dark orange" => "深橙色",
+            "bright orange" => "亮橙色",
+            "yellow" => "黄色",
+            "bright yellow" => "亮黄色",
+            "purple" => "紫色",
+            "dark colored" => "深色",
+            "light colored" => "浅色",
+            "brightly colored" => "亮色",
+            "multi-colored" => "多色",
+            "branded" => "带标识",
+            "wrapped" => "贴膜",
+            _ => return None,
+        };
+        return Some(s.to_owned());
+    }
+    let msg = match key {
+        "black" | "dark colored" => Message::ColorBlack,
+        "white" | "light colored" => Message::ColorWhite,
+        "grey" | "gray" | "light grey" | "dark grey" => Message::ColorGray,
+        "silver" | "dark silver" => Message::ColorSilver,
+        "gold" => Message::ColorGold,
+        "pink" => Message::ColorPink,
+        "red" | "dark red" | "bright red" => Message::ColorRed,
+        "blue" | "dark blue" | "light blue" => Message::ColorBlue,
+        "green" | "bright green" => Message::ColorGreen,
+        "brown" => Message::ColorBrown,
+        "beige" => Message::ColorBeige,
+        "orange" | "dark orange" | "bright orange" => Message::ColorOrange,
+        "yellow" | "bright yellow" => Message::ColorYellow,
+        "purple" => Message::ColorPurple,
+        "brightly colored" | "multi-colored" | "branded" | "wrapped" => {
+            return Some(humanize_key(key));
+        }
         _ => return None,
-    })
+    };
+    Some(locale.text(msg).to_owned())
 }
 
 fn parse_clothing(v: &Value) -> ClothingSnapshot {

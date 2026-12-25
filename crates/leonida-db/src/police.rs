@@ -44,10 +44,10 @@ impl PoliceTrack {
 
     pub fn is_dispatch(&self) -> bool {
         if self.cues.iter().any(|cue| {
-            matches!(
-                cue.speaker.as_deref().map(str::trim),
-                Some("Central/heli dispatch" | "空中警用扩音" | "机场塔台")
-            )
+            cue.speaker
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(is_dispatch_speaker)
         }) {
             return true;
         }
@@ -100,6 +100,9 @@ pub struct PoliceIndex {
     alternate_sources: FxHashMap<u32, Vec<Variant>>,
     legacy_collisions: FxHashSet<u32>,
     sub_conn: Option<Mutex<Connection>>,
+    sub_col: &'static str,
+    source_only: bool,
+    baseline_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
     source_cache: Mutex<FxHashMap<String, Option<PoliceTrack>>>,
 }
@@ -121,31 +124,52 @@ impl PoliceIndex {
     }
 
     pub fn load(police_dir: &Path, lang: &str) -> Result<Self> {
-        if !police_dir.is_dir() {
-            return Ok(Self::default());
-        }
+        let plan = crate::single_legacy_plan(
+            police_dir.join(format!("unified.subtitles.{lang}.sqlite")),
+            legacy_catalog(police_dir).is_none(),
+        );
+        Self::load_with_plan(police_dir, &plan)
+    }
 
-        let sub_path = police_dir.join(format!("unified.subtitles.{lang}.sqlite"));
+    pub(crate) fn load_with_plan(police_dir: &Path, plan: &crate::ChannelLoadPlan) -> Result<Self> {
         let meta_path = police_dir.join("police-metadata.sqlite");
 
-        // Fast production path: 1.1M-row unified police DB with `subtitle_sources` + indexed B-trees.
-        if sub_path.is_file() {
-            if let Ok(sub_conn) = open_ro(&sub_path) {
-                if sub_conn
+        if let Some(ref primary) = plan.primary {
+            if let Ok(sub_conn) = open_ro(&primary.path) {
+                let baseline_conn = plan
+                    .baseline
+                    .as_ref()
+                    .filter(|b| b.path != primary.path)
+                    .and_then(|b| open_ro(&b.path).ok());
+                let primary_has_sources = sub_conn
                     .prepare("SELECT canonical_source_id FROM subtitle_sources LIMIT 1")
-                    .is_ok()
-                {
+                    .is_ok();
+                let baseline_has_sources = baseline_conn.as_ref().is_some_and(|c| {
+                    c.prepare("SELECT canonical_source_id FROM subtitle_sources LIMIT 1")
+                        .is_ok()
+                });
+                if primary_has_sources || baseline_has_sources {
                     let mut wave_to_bank: FxHashMap<u32, u64> = FxHashMap::default();
                     wave_to_bank.reserve(1_120_000);
                     let mut alternate_sources: FxHashMap<u32, Vec<Variant>> = FxHashMap::default();
+                    let mut seen_ids: FxHashSet<String> = FxHashSet::default();
                     let mut indexed_sources = 0usize;
 
-                    {
+                    let mut index_conn = |conn: &Connection| -> Result<()> {
+                        if conn
+                            .prepare("SELECT canonical_source_id FROM subtitle_sources LIMIT 1")
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
                         let mut stmt =
-                            sub_conn.prepare("SELECT canonical_source_id FROM subtitle_sources")?;
+                            conn.prepare("SELECT canonical_source_id FROM subtitle_sources")?;
                         let mut rows = stmt.query([])?;
                         while let Some(row) = rows.next()? {
                             if let Ok(aid) = row.get::<_, String>(0) {
+                                if !seen_ids.insert(aid.clone()) {
+                                    continue;
+                                }
                                 if let Some((bank, wave)) = parse_audio_bank_wave(&aid) {
                                     indexed_sources += 1;
                                     if let std::collections::hash_map::Entry::Vacant(slot) =
@@ -167,6 +191,16 @@ impl PoliceIndex {
                                 }
                             }
                         }
+                        Ok(())
+                    };
+
+                    if primary_has_sources {
+                        index_conn(&sub_conn)?;
+                    }
+                    if let Some(ref base) = baseline_conn {
+                        if baseline_has_sources {
+                            index_conn(base)?;
+                        }
                     }
 
                     for (&wave, variants) in &mut alternate_sources {
@@ -175,6 +209,9 @@ impl PoliceIndex {
                         }
                     }
                     index_variant_durations(&sub_conn, &mut alternate_sources)?;
+                    if let Some(ref base) = baseline_conn {
+                        index_variant_durations(base, &mut alternate_sources)?;
+                    }
 
                     let meta_conn = if meta_path.is_file() {
                         open_ro(&meta_path).ok().map(Mutex::new)
@@ -189,6 +226,9 @@ impl PoliceIndex {
                         wave_to_bank,
                         alternate_sources,
                         sub_conn: Some(Mutex::new(sub_conn)),
+                        sub_col: primary.translated_col,
+                        source_only: plan.source_only,
+                        baseline_conn: baseline_conn.map(Mutex::new),
                         meta_conn,
                         ..Default::default()
                     });
@@ -196,41 +236,13 @@ impl PoliceIndex {
             }
         }
 
+        if !police_dir.is_dir() {
+            return Ok(Self::default());
+        }
         let Some(conn) = legacy_catalog(police_dir) else {
             return Ok(Self::default());
         };
-        let mut cues_by_audio: FxHashMap<String, Vec<SubtitleCue>> = FxHashMap::default();
-        let mut cue_count = 0usize;
-
-        if sub_path.is_file() {
-            if let Ok(sub_conn) = open_ro(&sub_path) {
-                if let Ok(mut stmt) = sub_conn.prepare_cached(
-                    "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
-                ) {
-                    if let Ok(mut rows) = stmt.query([]) {
-                        while let Ok(Some(row)) = rows.next() {
-                            if let (Ok(audio_id), Ok(a), Ok(b), Ok(src), Ok(zh), Ok(speaker)) = (
-                                row.get::<_, String>(0),
-                                row.get::<_, f64>(1),
-                                row.get::<_, f64>(2),
-                                row.get::<_, String>(3),
-                                row.get::<_, String>(4),
-                                row.get::<_, Option<String>>(5),
-                            ) {
-                                cues_by_audio.entry(audio_id).or_default().push(SubtitleCue {
-                                    start_sec: a as f32,
-                                    end_sec: b as f32,
-                                    source: src,
-                                    translated: zh,
-                                    speaker,
-                                });
-                                cue_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let (mut cues_by_audio, cue_count) = crate::load_cues_from_plan(plan, |s| s)?;
 
         let metadata = meta_path
             .is_file()
@@ -496,32 +508,20 @@ impl PoliceIndex {
 
         if let Some(ref conn_mtx) = self.sub_conn {
             if let Ok(conn) = conn_mtx.lock() {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
-                ) {
-                    if let Ok(mut rows) = stmt.query([&audio_id]) {
-                        while let Ok(Some(row)) = rows.next() {
-                            if let (Ok(a), Ok(b), Ok(src), Ok(zh), Ok(speaker)) = (
-                                row.get::<_, f64>(0),
-                                row.get::<_, f64>(1),
-                                row.get::<_, String>(2),
-                                row.get::<_, String>(3),
-                                row.get::<_, Option<String>>(4),
-                            ) {
-                                let end_f = b as f32;
-                                if end_f > max_end {
-                                    max_end = end_f;
-                                }
-                                cues.push(SubtitleCue {
-                                    start_sec: a as f32,
-                                    end_sec: end_f,
-                                    source: src,
-                                    translated: zh,
-                                    speaker,
-                                });
-                            }
-                        }
-                    }
+                query_cues_for_audio(
+                    &conn,
+                    &audio_id,
+                    self.sub_col,
+                    self.source_only,
+                    &mut cues,
+                    &mut max_end,
+                );
+            }
+        }
+        if cues.is_empty() {
+            if let Some(ref base_mtx) = self.baseline_conn {
+                if let Ok(conn) = base_mtx.lock() {
+                    query_cues_for_audio(&conn, &audio_id, "zh", true, &mut cues, &mut max_end);
                 }
             }
         }
@@ -558,6 +558,93 @@ impl PoliceIndex {
             cache.insert(audio_id, result.clone());
         }
         result
+    }
+}
+
+fn is_dispatch_speaker(speaker: &str) -> bool {
+    if matches!(
+        speaker,
+        "Central/heli dispatch" | "空中警用扩音" | "机场塔台" | "调度中心" | "警务调度"
+    ) {
+        return true;
+    }
+    let low = speaker.to_lowercase();
+    low.contains("dispatch")
+        || low.contains("control tower")
+        || low == "central"
+        || low == "atc"
+        || low.contains("диспетчер")
+        || low.contains("무전")
+        || low.contains("관제")
+        || low.contains("無線")
+        || low.contains("管制")
+        || low.contains("centrale")
+        || low.contains("leitstelle")
+        || low.contains("dyspozytor")
+        || low.contains("ศูนย์วิทยุ")
+        || low.contains("telsiz")
+}
+
+fn query_cues_for_audio(
+    conn: &Connection,
+    audio_id: &str,
+    col: &str,
+    source_only: bool,
+    cues: &mut Vec<SubtitleCue>,
+    max_end: &mut f32,
+) {
+    let sql = if source_only {
+        "SELECT a, b, COALESCE(src, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a"
+            .to_owned()
+    } else {
+        format!(
+            "SELECT a, b, COALESCE(src, ''), COALESCE({col}, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a"
+        )
+    };
+    if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+        if let Ok(mut rows) = stmt.query([audio_id]) {
+            while let Ok(Some(row)) = rows.next() {
+                let parsed = if source_only {
+                    match (
+                        row.get::<_, f64>(0),
+                        row.get::<_, f64>(1),
+                        row.get::<_, String>(2),
+                        row.get::<_, Option<String>>(3),
+                    ) {
+                        (Ok(a), Ok(b), Ok(src), Ok(speaker)) => {
+                            Some((a, b, src, String::new(), speaker))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    match (
+                        row.get::<_, f64>(0),
+                        row.get::<_, f64>(1),
+                        row.get::<_, String>(2),
+                        row.get::<_, String>(3),
+                        row.get::<_, Option<String>>(4),
+                    ) {
+                        (Ok(a), Ok(b), Ok(src), Ok(zh), Ok(speaker)) => {
+                            Some((a, b, src, zh, speaker))
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some((a, b, src, translated, speaker)) = parsed {
+                    let end_f = b as f32;
+                    if end_f > *max_end {
+                        *max_end = end_f;
+                    }
+                    cues.push(SubtitleCue {
+                        start_sec: a as f32,
+                        end_sec: end_f,
+                        source: src,
+                        translated,
+                        speaker,
+                    });
+                }
+            }
+        }
     }
 }
 

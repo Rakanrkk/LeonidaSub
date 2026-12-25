@@ -30,6 +30,8 @@ The local offline build repacks the four [LocalizationPlus 2026.12.7 databases][
 
 Thank you to Ethan Aldrich for [ViceHook][vh] (© 2026 Ethan Aldrich, [MIT][vh-license]). LeonidaSub binds the API of the loaded `ViceHook.dll` at runtime.
 
+Thank you to the [PengVIn][pengvin] contributors for the [`pengvin-mod`][pengvin-mod] native Linux mod ABI (`0.3.2`, ABI `1.8`, [MIT][pengvin-mod-license]). `leonida-pengvin` embeds the C-ABI struct definitions from `pengvin-mod`.
+
 The [ScriptHook VI contributors][native-credits] published the [GTA VI NativeDB for build 1794606036][native-table] under [CC BY 4.0][cc-by]. LeonidaSub converts selected names and IDs from [ViceHook’s copy][copy] to Rust constants. The technical notes also reproduce selected offsets, signatures and confidence ratings. See [NativeDB](#nativedb) below.
 
 ### Licenses and distribution
@@ -66,6 +68,8 @@ ZIP 和在线安装器提供插件和配套工具。在线安装器复用现有�
 ### 游戏接口与原生函数数据
 
 感谢 Ethan Aldrich 开发 [ViceHook][vh]（© 2026 Ethan Aldrich，[MIT 许可][vh-license]）。LeonidaSub 在运行时调用已加载的 `ViceHook.dll`。
+
+感谢 [PengVIn][pengvin] 贡献者以 [MIT 许可][pengvin-mod-license]发布 [`pengvin-mod`][pengvin-mod] 原生 Linux 插件接口（`0.3.2`，ABI `1.8`）。`leonida-pengvin` 内嵌了其 C-ABI 结构体定义。
 
 感谢 [ScriptHook VI 贡献者][native-credits]以 [CC BY 4.0][cc-by] 发布 [GTA VI NativeDB（构建 1794606036）][native-table]。LeonidaSub 从 [ViceHook 收录的副本][copy]中选取函数名和编号，转换为 Rust 常量。技术文档另摘录了部分地址偏移、函数签名和可信度，详见下方 [NativeDB](#nativedb)。
 
@@ -113,6 +117,9 @@ The table covers the Rust constants for build `1794606036`. Unlisted constants a
 [bugs]: https://github.com/Rakanrkk/LeonidaSub/issues/new/choose
 [vh]: https://github.com/0x000NULL/vicehook
 [vh-license]: https://github.com/0x000NULL/vicehook/blob/main/LICENSE
+[pengvin]: https://github.com/vltg-g/VISF-PengVIn
+[pengvin-mod]: https://github.com/vltg-g/VISF-PengVIn/tree/main/vendor/pengvin-mod
+[pengvin-mod-license]: https://github.com/vltg-g/VISF-PengVIn/blob/main/vendor/pengvin-mod/Cargo.toml
 [native-credits]: https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md
 [native-table]: https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/db/1794606036/native_table_full.json
 [copy]: https://github.com/0x000NULL/vicehook/blob/496b2150291f2bfaa74271e2d0c8d391a270cc79/data/natives-1794606036.json

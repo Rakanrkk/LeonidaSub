@@ -1,0 +1,1111 @@
+//! GPU-composited PengVIn overlay renderer with content-hashed streaming RGBA8 canvas caching.
+
+use crate::abi::Overlay;
+use crate::raster::{OutlineStyle, StyledLine, TextAlign, TextRasterizer};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor};
+use leonida_core::panel::PanelView;
+use leonida_core::snapshot::{
+    HudSnapshot, LyricsPanelState, OverheadCaption, PoliceHudState, PoliceVisualState,
+    RadioCaptionState,
+};
+use rustc_hash::{FxHashMap, FxHasher};
+use std::hash::{Hash, Hasher};
+
+const SLOT_RADIO: u64 = 1;
+const SLOT_POLICE_CAPTION: u64 = 2;
+const SLOT_POLICE_CARD: u64 = 3;
+const SLOT_POLICE_BANNER: u64 = 4;
+const SLOT_LYRICS: u64 = 5;
+const SLOT_PANEL_HEADER: u64 = 6;
+const SLOT_PANEL_BODY: u64 = 7;
+const SLOT_PANEL_FOOTER: u64 = 8;
+const SLOT_OVERHEAD_BASE: u64 = 0x1000_0000;
+
+struct CanvasSlot {
+    canvas_id: u32,
+    content_hash: u64,
+    width: u32,
+    height: u32,
+    used_this_frame: bool,
+}
+
+#[derive(Default)]
+pub struct CanvasCache {
+    slots: FxHashMap<u64, CanvasSlot>,
+}
+
+impl CanvasCache {
+    pub fn begin_frame(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.used_this_frame = false;
+        }
+    }
+
+    pub fn sweep_unused(&mut self, overlay: &Overlay) {
+        self.slots.retain(|_, slot| {
+            if !slot.used_this_frame {
+                overlay.canvas_destroy(slot.canvas_id);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub fn destroy_all(&mut self, overlay: &Overlay) {
+        for (_, slot) in self.slots.drain() {
+            overlay.canvas_destroy(slot.canvas_id);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_block(
+        &mut self,
+        overlay: &Overlay,
+        raster: &mut TextRasterizer,
+        slot_key: u64,
+        content_hash: u64,
+        lines: &[StyledLine],
+        max_width: f32,
+        outline: OutlineStyle,
+        x: f32,
+        y: f32,
+        center_x: bool,
+        alpha: f32,
+    ) -> Option<(u32, u32)> {
+        if alpha <= 0.001 {
+            return None;
+        }
+        let needs_upload = match self.slots.get(&slot_key) {
+            Some(existing) => existing.content_hash != content_hash,
+            None => true,
+        };
+
+        if needs_upload {
+            let bmp = raster.rasterize_lines(lines, max_width, outline)?;
+            let stride = bmp.width * 4;
+            let reuse_id = self.slots.get(&slot_key).and_then(|s| {
+                if s.width == bmp.width && s.height == bmp.height {
+                    Some(s.canvas_id)
+                } else {
+                    None
+                }
+            });
+
+            let canvas_id = if let Some(id) = reuse_id {
+                if !overlay.canvas_update(id, &bmp.rgba, stride) {
+                    return None;
+                }
+                id
+            } else {
+                if let Some(old) = self.slots.remove(&slot_key) {
+                    overlay.canvas_destroy(old.canvas_id);
+                }
+                let id = overlay.canvas_create(bmp.width, bmp.height)?;
+                if !overlay.canvas_update(id, &bmp.rgba, stride) {
+                    overlay.canvas_destroy(id);
+                    return None;
+                }
+                id
+            };
+
+            self.slots.insert(
+                slot_key,
+                CanvasSlot {
+                    canvas_id,
+                    content_hash,
+                    width: bmp.width,
+                    height: bmp.height,
+                    used_this_frame: true,
+                },
+            );
+        }
+
+        let slot = self.slots.get_mut(&slot_key)?;
+        slot.used_this_frame = true;
+        let draw_x = if center_x {
+            x - (slot.width as f32) * 0.5
+        } else {
+            x
+        };
+        overlay.canvas_draw(
+            slot.canvas_id,
+            draw_x,
+            y,
+            slot.width as f32,
+            slot.height as f32,
+            [1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0)],
+        );
+        Some((slot.width, slot.height))
+    }
+}
+
+pub struct PengvinHud {
+    raster: TextRasterizer,
+    cache: CanvasCache,
+}
+
+impl Default for PengvinHud {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PengvinHud {
+    pub fn new() -> Self {
+        Self {
+            raster: TextRasterizer::new(),
+            cache: CanvasCache::default(),
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        overlay: &Overlay,
+        cfg: &LeonidaConfig,
+        snapshot: &HudSnapshot,
+        panel: Option<&PanelView>,
+    ) {
+        if overlay.width <= 1.0 || overlay.height <= 1.0 {
+            return;
+        }
+        self.cache.begin_frame();
+
+        if cfg.general.enabled {
+            let scale = (overlay.height / 1080.0).clamp(0.6, 2.5) * cfg.render.ui_scale;
+            for overhead in &snapshot.overhead_captions {
+                self.draw_overhead(overlay, cfg, overhead, scale);
+            }
+            if snapshot.radio_caption.visible && cfg.radio.display != ChannelDisplayMode::Off {
+                self.draw_radio(overlay, cfg, &snapshot.radio_caption, scale);
+            }
+            if snapshot.police.visible {
+                self.draw_police(overlay, cfg, &snapshot.police, scale);
+            }
+            if snapshot.lyrics.visible && cfg.music.display != ChannelDisplayMode::Off {
+                self.draw_lyrics(overlay, cfg, &snapshot.lyrics, scale);
+            }
+        }
+
+        if let Some(view) = panel {
+            self.draw_settings_panel(overlay, view);
+        }
+
+        self.cache.sweep_unused(overlay);
+    }
+
+    pub fn destroy_all(&mut self, overlay: &Overlay) {
+        self.cache.destroy_all(overlay);
+    }
+
+    fn draw_overhead(
+        &mut self,
+        overlay: &Overlay,
+        cfg: &LeonidaConfig,
+        cap: &OverheadCaption,
+        scale: f32,
+    ) {
+        if cap.alpha <= 0.01 || cfg.npc.display == ChannelDisplayMode::Off {
+            return;
+        }
+        let font_size =
+            (22.0 * scale * cfg.npc.scale_multiplier * cap.distance_scale).clamp(13.0, 48.0);
+        let lines = build_bilingual_lines(
+            &cap.translated,
+            &cap.source,
+            cfg.npc.display,
+            font_size,
+            TextAlign::Center,
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let max_w = (overlay.width * 0.34).clamp(220.0, 720.0);
+        let hash = hash_lines(&lines, max_w as u32);
+        let x = cap.screen_x * overlay.width;
+        let y = (cap.screen_y * overlay.height - font_size * 2.4).max(8.0);
+        self.cache.draw_text_block(
+            overlay,
+            &mut self.raster,
+            SLOT_OVERHEAD_BASE ^ u64::from(cap.entity_id),
+            hash,
+            &lines,
+            max_w,
+            OutlineStyle::default(),
+            x,
+            y,
+            true,
+            cap.alpha * cfg.render.opacity,
+        );
+    }
+
+    fn draw_radio(
+        &mut self,
+        overlay: &Overlay,
+        cfg: &LeonidaConfig,
+        radio: &RadioCaptionState,
+        scale: f32,
+    ) {
+        let font_size = (26.0 * scale).clamp(16.0, 56.0);
+        let lines = build_bilingual_lines(
+            &radio.translated,
+            &radio.source,
+            cfg.radio.display,
+            font_size,
+            TextAlign::Center,
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let max_w = (overlay.width * 0.68).clamp(400.0, 1400.0);
+        let hash = hash_lines(&lines, max_w as u32);
+        let x = overlay.width * 0.5;
+        let y = overlay.height * 0.84;
+        self.cache.draw_text_block(
+            overlay,
+            &mut self.raster,
+            SLOT_RADIO,
+            hash,
+            &lines,
+            max_w,
+            OutlineStyle::default(),
+            x,
+            y,
+            true,
+            radio.alpha * cfg.render.opacity,
+        );
+    }
+
+    fn draw_police(
+        &mut self,
+        overlay: &Overlay,
+        cfg: &LeonidaConfig,
+        police: &PoliceHudState,
+        scale: f32,
+    ) {
+        if police.caption_visible && cfg.police.show_caption && police.caption_alpha > 0.01 {
+            let font_size = (24.0 * scale).clamp(15.0, 52.0);
+            let lines = build_bilingual_lines(
+                &police.caption_translated,
+                &police.caption_source,
+                cfg.police.display,
+                font_size,
+                TextAlign::Center,
+            );
+            if !lines.is_empty() {
+                let max_w = (overlay.width * 0.64).clamp(380.0, 1300.0);
+                let hash = hash_lines(&lines, max_w as u32);
+                self.cache.draw_text_block(
+                    overlay,
+                    &mut self.raster,
+                    SLOT_POLICE_CAPTION,
+                    hash,
+                    &lines,
+                    max_w,
+                    OutlineStyle::default(),
+                    overlay.width * 0.5,
+                    overlay.height * 0.90,
+                    true,
+                    police.caption_alpha * cfg.render.opacity,
+                );
+            }
+        }
+
+        if cfg.police.show_status_card && police.card_alpha > 0.01 && police.has_dispatch_facts() {
+            let card_w = (340.0 * scale).clamp(240.0, 520.0);
+            let card_h = (160.0 * scale).clamp(110.0, 260.0);
+            let margin = 24.0 * scale;
+            let (cx, cy) = match cfg.police.anchor {
+                OverlayAnchor::TopRight => (overlay.width - card_w - margin, margin),
+                OverlayAnchor::BelowWanted => {
+                    (overlay.width - card_w - margin, margin + 72.0 * scale)
+                }
+                OverlayAnchor::TopLeft => (margin, margin),
+                OverlayAnchor::BottomLeft => (margin, overlay.height - card_h - margin),
+                OverlayAnchor::AboveMinimap => {
+                    (margin, overlay.height - card_h - margin - 210.0 * scale)
+                }
+                OverlayAnchor::BottomRight => (
+                    overlay.width - card_w - margin,
+                    overlay.height - card_h - margin,
+                ),
+            };
+            let alpha = police.card_alpha * cfg.render.opacity;
+            overlay.rect(
+                cx,
+                cy,
+                card_w,
+                card_h,
+                [0.06, 0.08, 0.12, 0.78 * alpha],
+                10.0,
+            );
+            overlay.outline(
+                cx,
+                cy,
+                card_w,
+                card_h,
+                [0.25, 0.55, 0.95, 0.55 * alpha],
+                10.0,
+                1.5,
+            );
+            let status_color = match police.visual_state {
+                PoliceVisualState::VisualConfirmed => [0.95, 0.25, 0.25, alpha],
+                PoliceVisualState::VisualLost => [0.95, 0.72, 0.20, alpha],
+                PoliceVisualState::Searching => [0.30, 0.70, 1.0, alpha],
+                PoliceVisualState::None => [0.60, 0.65, 0.72, alpha],
+            };
+            overlay.circle(
+                cx + 18.0 * scale,
+                cy + 20.0 * scale,
+                5.5 * scale,
+                status_color,
+                0.0,
+            );
+            overlay.line(
+                cx + 12.0 * scale,
+                cy + 36.0 * scale,
+                cx + card_w - 12.0 * scale,
+                cy + 36.0 * scale,
+                [1.0, 1.0, 1.0, 0.14 * alpha],
+                1.0,
+            );
+
+            let mut lines = Vec::new();
+            if !police.visual_headline.is_empty() {
+                lines.push(StyledLine {
+                    text: police.visual_headline.clone(),
+                    font_size: 16.0 * scale,
+                    line_height: 22.0 * scale,
+                    color: [240, 245, 255, 255],
+                    bold: true,
+                    align: TextAlign::Left,
+                });
+            }
+            if let Some(loc) = &police.location_text {
+                lines.push(StyledLine {
+                    text: loc.clone(),
+                    font_size: 14.0 * scale,
+                    line_height: 20.0 * scale,
+                    color: [200, 220, 245, 255],
+                    bold: false,
+                    align: TextAlign::Left,
+                });
+            }
+            if let Some(mob) = &police.mobility_text {
+                lines.push(StyledLine {
+                    text: mob.clone(),
+                    font_size: 14.0 * scale,
+                    line_height: 20.0 * scale,
+                    color: [220, 225, 235, 255],
+                    bold: false,
+                    align: TextAlign::Left,
+                });
+            }
+            if !lines.is_empty() {
+                let text_w = card_w - 32.0 * scale;
+                let hash = hash_lines(&lines, text_w as u32);
+                self.cache.draw_text_block(
+                    overlay,
+                    &mut self.raster,
+                    SLOT_POLICE_CARD,
+                    hash,
+                    &lines,
+                    text_w,
+                    OutlineStyle::default(),
+                    cx + 28.0 * scale,
+                    cy + 10.0 * scale,
+                    false,
+                    alpha,
+                );
+            }
+        }
+
+        if cfg.police.show_major_event_banner
+            && police.major_event.visible
+            && police.major_event.alpha > 0.01
+        {
+            let bw = (420.0 * scale).clamp(280.0, 680.0);
+            let bh = (54.0 * scale).clamp(40.0, 88.0);
+            let bx = (overlay.width - bw) * 0.5;
+            let by = 28.0 * scale;
+            let alpha = police.major_event.alpha * cfg.render.opacity;
+            overlay.rect(bx, by, bw, bh, [0.45, 0.08, 0.08, 0.85 * alpha], 8.0);
+            overlay.outline(bx, by, bw, bh, [1.0, 0.35, 0.30, 0.80 * alpha], 8.0, 1.5);
+            overlay.triangle(
+                bx + 22.0 * scale,
+                by + 14.0 * scale,
+                bx + 12.0 * scale,
+                by + 36.0 * scale,
+                bx + 32.0 * scale,
+                by + 36.0 * scale,
+                [1.0, 0.82, 0.20, alpha],
+            );
+            let lines = vec![StyledLine {
+                text: format!(
+                    "{} · {}",
+                    police.major_event.title, police.major_event.detail
+                ),
+                font_size: 16.0 * scale,
+                line_height: 22.0 * scale,
+                color: [255, 245, 240, 255],
+                bold: true,
+                align: TextAlign::Left,
+            }];
+            let hash = hash_lines(&lines, (bw - 48.0 * scale) as u32);
+            self.cache.draw_text_block(
+                overlay,
+                &mut self.raster,
+                SLOT_POLICE_BANNER,
+                hash,
+                &lines,
+                bw - 48.0 * scale,
+                OutlineStyle::default(),
+                bx + 40.0 * scale,
+                by + 14.0 * scale,
+                false,
+                alpha,
+            );
+        }
+    }
+
+    fn draw_lyrics(
+        &mut self,
+        overlay: &Overlay,
+        cfg: &LeonidaConfig,
+        lyrics: &LyricsPanelState,
+        scale: f32,
+    ) {
+        if lyrics.alpha <= 0.01 || lyrics.lines.is_empty() {
+            return;
+        }
+        let w = (400.0 * scale).clamp(260.0, 620.0);
+        let h = (170.0 * scale).clamp(110.0, 280.0);
+        let x = overlay.width - w - 24.0 * scale;
+        let y = overlay.height - h - 36.0 * scale;
+        let alpha = lyrics.alpha * cfg.render.opacity;
+
+        overlay.rect(x, y, w, h, [0.05, 0.06, 0.10, 0.72 * alpha], 10.0);
+        overlay.outline(x, y, w, h, [1.0, 1.0, 1.0, 0.18 * alpha], 10.0, 1.0);
+        // Equalizer bars motif.
+        for i in 0..4 {
+            let bh = (8.0 + ((i * 5 + 3) % 12) as f32) * scale;
+            overlay.rect(
+                x + (14.0 + i as f32 * 5.0) * scale,
+                y + 24.0 * scale - bh,
+                3.0 * scale,
+                bh,
+                [0.98, 0.45, 0.72, alpha],
+                1.0,
+            );
+        }
+
+        let mut lines = Vec::new();
+        if cfg.music.show_header_card && !lyrics.track_title.is_empty() {
+            lines.push(StyledLine {
+                text: format!("{} — {}", lyrics.track_title, lyrics.artist),
+                font_size: 14.0 * scale,
+                line_height: 20.0 * scale,
+                color: [220, 200, 240, 255],
+                bold: true,
+                align: TextAlign::Left,
+            });
+        }
+        for line in lyrics.lines.iter().take(cfg.music.max_visible_lines.max(1)) {
+            let color = if line.is_active {
+                [255, 255, 255, 255]
+            } else {
+                [185, 190, 200, 210]
+            };
+            let text = pick_single_or_bilingual(&line.translated, &line.source, cfg.music.display);
+            if !text.is_empty() {
+                lines.push(StyledLine {
+                    text,
+                    font_size: (if line.is_active { 17.0 } else { 14.0 }) * scale,
+                    line_height: 22.0 * scale,
+                    color,
+                    bold: line.is_active,
+                    align: TextAlign::Left,
+                });
+            }
+        }
+        if !lines.is_empty() {
+            let hash = hash_lines(&lines, (w - 36.0 * scale) as u32);
+            self.cache.draw_text_block(
+                overlay,
+                &mut self.raster,
+                SLOT_LYRICS,
+                hash,
+                &lines,
+                w - 36.0 * scale,
+                OutlineStyle::default(),
+                x + 20.0 * scale,
+                y + 28.0 * scale,
+                false,
+                alpha,
+            );
+        }
+    }
+
+    fn draw_settings_panel(&mut self, overlay: &Overlay, view: &PanelView) {
+        let scale = (overlay.height / 1080.0).clamp(0.7, 2.0);
+        let pw = (640.0 * scale).clamp(440.0, overlay.width * 0.86);
+        let ph = (480.0 * scale).clamp(320.0, overlay.height * 0.84);
+        let px = (overlay.width - pw) * 0.5;
+        let py = (overlay.height - ph) * 0.5;
+
+        overlay.rect(px, py, pw, ph, [0.07, 0.08, 0.12, 0.90], 14.0);
+        overlay.outline(px, py, pw, ph, [1.0, 1.0, 1.0, 0.22], 14.0, 1.5);
+
+        // Tabs bar highlight.
+        let tab_w = (pw - 32.0 * scale) / view.tabs.len() as f32;
+        let tab_x = px + 16.0 * scale + view.page as f32 * tab_w;
+        overlay.rect(
+            tab_x,
+            py + 14.0 * scale,
+            tab_w - 4.0,
+            30.0 * scale,
+            [0.25, 0.52, 0.96, 0.38],
+            6.0,
+        );
+        overlay.line(
+            px + 16.0 * scale,
+            py + 50.0 * scale,
+            px + pw - 16.0 * scale,
+            py + 50.0 * scale,
+            [1.0, 1.0, 1.0, 0.15],
+            1.0,
+        );
+
+        // Header text.
+        let header_line = vec![StyledLine {
+            text: view.tabs.join("   |   "),
+            font_size: 16.0 * scale,
+            line_height: 24.0 * scale,
+            color: [240, 245, 255, 255],
+            bold: true,
+            align: TextAlign::Left,
+        }];
+        let h_hash = hash_lines(&header_line, (pw - 32.0 * scale) as u32);
+        self.cache.draw_text_block(
+            overlay,
+            &mut self.raster,
+            SLOT_PANEL_HEADER,
+            h_hash,
+            &header_line,
+            pw - 32.0 * scale,
+            OutlineStyle::default(),
+            px + 20.0 * scale,
+            py + 16.0 * scale,
+            false,
+            1.0,
+        );
+
+        // Selected row highlight + toggle pills.
+        let row_h = 34.0 * scale;
+        let rows_top = py + 62.0 * scale;
+        for (idx, row) in view.rows.iter().enumerate() {
+            let ry = rows_top + idx as f32 * row_h;
+            if ry + row_h > py + ph - 44.0 * scale {
+                break;
+            }
+            if idx == view.selected {
+                overlay.rect(
+                    px + 14.0 * scale,
+                    ry,
+                    pw - 28.0 * scale,
+                    row_h - 4.0,
+                    [0.25, 0.52, 0.96, 0.28],
+                    6.0,
+                );
+            }
+            if let Some(on) = row.switch {
+                let sx = px + pw - 56.0 * scale;
+                let sy = ry + 6.0 * scale;
+                overlay.rect(
+                    sx,
+                    sy,
+                    34.0 * scale,
+                    18.0 * scale,
+                    if on {
+                        [0.22, 0.72, 0.45, 0.95]
+                    } else {
+                        [0.35, 0.38, 0.44, 0.85]
+                    },
+                    9.0 * scale,
+                );
+                let knob_x = if on {
+                    sx + 25.0 * scale
+                } else {
+                    sx + 9.0 * scale
+                };
+                overlay.circle(
+                    knob_x,
+                    sy + 9.0 * scale,
+                    6.5 * scale,
+                    [1.0, 1.0, 1.0, 1.0],
+                    0.0,
+                );
+            }
+        }
+
+        // Body rows text.
+        let body_lines: Vec<StyledLine> = view
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| StyledLine {
+                text: format!("{}:  {}", r.label, r.value),
+                font_size: 16.0 * scale,
+                line_height: row_h,
+                color: if idx == view.selected {
+                    [255, 255, 255, 255]
+                } else {
+                    [215, 222, 232, 240]
+                },
+                bold: idx == view.selected,
+                align: TextAlign::Left,
+            })
+            .collect();
+        let b_hash = hash_lines(&body_lines, (pw - 84.0 * scale) as u32);
+        self.cache.draw_text_block(
+            overlay,
+            &mut self.raster,
+            SLOT_PANEL_BODY,
+            b_hash,
+            &body_lines,
+            pw - 84.0 * scale,
+            OutlineStyle::default(),
+            px + 22.0 * scale,
+            rows_top,
+            false,
+            1.0,
+        );
+
+        // Footer hints.
+        let hints_text = view
+            .hints
+            .iter()
+            .map(|(k, v)| format!("[{k}] {v}"))
+            .collect::<Vec<_>>()
+            .join("   ");
+        if !hints_text.is_empty() {
+            let footer_lines = vec![StyledLine {
+                text: hints_text,
+                font_size: 13.0 * scale,
+                line_height: 20.0 * scale,
+                color: [180, 190, 205, 230],
+                bold: false,
+                align: TextAlign::Left,
+            }];
+            let f_hash = hash_lines(&footer_lines, (pw - 32.0 * scale) as u32);
+            self.cache.draw_text_block(
+                overlay,
+                &mut self.raster,
+                SLOT_PANEL_FOOTER,
+                f_hash,
+                &footer_lines,
+                pw - 32.0 * scale,
+                OutlineStyle::default(),
+                px + 18.0 * scale,
+                py + ph - 34.0 * scale,
+                false,
+                1.0,
+            );
+        }
+    }
+}
+
+fn build_bilingual_lines(
+    translated: &str,
+    source: &str,
+    mode: ChannelDisplayMode,
+    font_size: f32,
+    align: TextAlign,
+) -> Vec<StyledLine> {
+    let mut lines = Vec::new();
+    let tr = translated.trim();
+    let src = source.trim();
+    match mode {
+        ChannelDisplayMode::Off => {}
+        ChannelDisplayMode::SourceOnly => {
+            if !src.is_empty() {
+                lines.push(StyledLine {
+                    text: src.to_owned(),
+                    font_size,
+                    line_height: font_size * 1.3,
+                    color: [255, 255, 255, 255],
+                    bold: false,
+                    align,
+                });
+            }
+        }
+        ChannelDisplayMode::TargetOnly => {
+            let primary = if !tr.is_empty() { tr } else { src };
+            if !primary.is_empty() {
+                lines.push(StyledLine {
+                    text: primary.to_owned(),
+                    font_size,
+                    line_height: font_size * 1.3,
+                    color: [255, 255, 255, 255],
+                    bold: false,
+                    align,
+                });
+            }
+        }
+        ChannelDisplayMode::Bilingual => {
+            if !tr.is_empty() {
+                lines.push(StyledLine {
+                    text: tr.to_owned(),
+                    font_size,
+                    line_height: font_size * 1.3,
+                    color: [255, 255, 255, 255],
+                    bold: false,
+                    align,
+                });
+                if !src.is_empty() && src != tr {
+                    lines.push(StyledLine {
+                        text: src.to_owned(),
+                        font_size: (font_size * 0.82).max(12.0),
+                        line_height: (font_size * 0.82 * 1.25).max(16.0),
+                        color: [215, 225, 240, 235],
+                        bold: false,
+                        align,
+                    });
+                }
+            } else if !src.is_empty() {
+                lines.push(StyledLine {
+                    text: src.to_owned(),
+                    font_size,
+                    line_height: font_size * 1.3,
+                    color: [255, 255, 255, 255],
+                    bold: false,
+                    align,
+                });
+            }
+        }
+    }
+    lines
+}
+
+fn pick_single_or_bilingual(translated: &str, source: &str, mode: ChannelDisplayMode) -> String {
+    let tr = translated.trim();
+    let src = source.trim();
+    match mode {
+        ChannelDisplayMode::Off => String::new(),
+        ChannelDisplayMode::SourceOnly => src.to_owned(),
+        ChannelDisplayMode::TargetOnly => {
+            if !tr.is_empty() {
+                tr.to_owned()
+            } else {
+                src.to_owned()
+            }
+        }
+        ChannelDisplayMode::Bilingual => {
+            if !tr.is_empty() && !src.is_empty() && tr != src {
+                format!("{tr}  ·  {src}")
+            } else if !tr.is_empty() {
+                tr.to_owned()
+            } else {
+                src.to_owned()
+            }
+        }
+    }
+}
+
+fn hash_lines(lines: &[StyledLine], max_width_px: u32) -> u64 {
+    let mut h = FxHasher::default();
+    max_width_px.hash(&mut h);
+    for line in lines {
+        line.text.hash(&mut h);
+        line.font_size.to_bits().hash(&mut h);
+        line.line_height.to_bits().hash(&mut h);
+        line.color.hash(&mut h);
+        line.bold.hash(&mut h);
+        (line.align as u8).hash(&mut h);
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+pub(crate) mod test_overlay {
+    use super::*;
+    use crate::abi::{MeshVertex, Utf8};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[derive(Default)]
+    pub struct MockOverlayState {
+        pub next_id: AtomicU32,
+        pub create_calls: AtomicU32,
+        pub update_calls: AtomicU32,
+        pub draw_calls: AtomicU32,
+        pub destroy_calls: AtomicU32,
+        pub rect_calls: AtomicU32,
+    }
+
+    pub fn make_mock_overlay(state: &MockOverlayState) -> Overlay {
+        unsafe extern "C" fn rect(
+            ctx: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+            (*(ctx as *const MockOverlayState))
+                .rect_calls
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn outline(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+        }
+        unsafe extern "C" fn line(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+        }
+        unsafe extern "C" fn text(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: Utf8,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: i32,
+        ) {
+        }
+        unsafe extern "C" fn measure(_: usize, _: Utf8, _: f32, _: *mut f32, _: *mut f32) {}
+        unsafe extern "C" fn image(
+            _: usize,
+            _: Utf8,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) -> i32 {
+            1
+        }
+        unsafe extern "C" fn push_clip(_: usize, _: f32, _: f32, _: f32, _: f32) {}
+        unsafe extern "C" fn pop_clip(_: usize) {}
+        unsafe extern "C" fn canvas_create(ctx: usize, _: u32, _: u32) -> u32 {
+            let st = &*(ctx as *const MockOverlayState);
+            st.create_calls.fetch_add(1, Ordering::Relaxed);
+            st.next_id.fetch_add(1, Ordering::Relaxed) + 1
+        }
+        unsafe extern "C" fn canvas_update(
+            ctx: usize,
+            _: u32,
+            _: *const u8,
+            _: usize,
+            _: u32,
+        ) -> i32 {
+            (*(ctx as *const MockOverlayState))
+                .update_calls
+                .fetch_add(1, Ordering::Relaxed);
+            1
+        }
+        unsafe extern "C" fn canvas_draw(
+            ctx: usize,
+            _: u32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) -> i32 {
+            (*(ctx as *const MockOverlayState))
+                .draw_calls
+                .fetch_add(1, Ordering::Relaxed);
+            1
+        }
+        unsafe extern "C" fn canvas_destroy(ctx: usize, _: u32) {
+            (*(ctx as *const MockOverlayState))
+                .destroy_calls
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn image_release(_: usize, _: Utf8) -> i32 {
+            1
+        }
+        unsafe extern "C" fn image_load_memory(
+            _: usize,
+            _: u64,
+            _: *const u8,
+            _: usize,
+            _: *mut u32,
+            _: *mut u32,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn image_draw_memory(
+            _: usize,
+            _: u64,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: i32,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn image_release_memory(_: usize, _: u64) -> i32 {
+            0
+        }
+        unsafe extern "C" fn canvas_update_rect(
+            _: usize,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: usize,
+            _: u32,
+        ) -> i32 {
+            1
+        }
+        unsafe extern "C" fn circle(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+        }
+        unsafe extern "C" fn triangle(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+        ) {
+        }
+        unsafe extern "C" fn rect_gradient(
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: *const [f32; 4],
+        ) {
+        }
+        unsafe extern "C" fn draw_mesh(
+            _: usize,
+            _: u32,
+            _: *const MeshVertex,
+            _: usize,
+            _: *const u32,
+            _: usize,
+        ) {
+        }
+
+        Overlay {
+            size: std::mem::size_of::<Overlay>() as u32,
+            ctx: state as *const MockOverlayState as usize,
+            width: 1920.0,
+            height: 1080.0,
+            rect,
+            outline,
+            line,
+            text,
+            measure,
+            image,
+            push_clip,
+            pop_clip,
+            canvas_create,
+            canvas_update,
+            canvas_draw,
+            canvas_destroy,
+            image_add: image,
+            image_release,
+            image_load_memory,
+            image_draw_memory,
+            image_release_memory,
+            canvas_update_rect,
+            canvas_draw_add: canvas_draw,
+            circle,
+            triangle,
+            rect_gradient,
+            draw_mesh,
+        }
+    }
+
+    #[test]
+    fn moving_overhead_frames_reuse_canvas_with_zero_updates() {
+        let state = MockOverlayState::default();
+        let overlay = make_mock_overlay(&state);
+        let cfg = LeonidaConfig::default();
+        let mut hud = PengvinHud::new();
+        let mut snap = HudSnapshot::default();
+        snap.overhead_captions.push(OverheadCaption {
+            entity_id: 42,
+            screen_x: 0.40,
+            screen_y: 0.50,
+            distance_m: 8.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Hey, watch it!".to_owned(),
+            translated: "嘿，小心点！".to_owned(),
+        });
+
+        for i in 0..30 {
+            snap.overhead_captions[0].screen_x = 0.40 + (i as f32) * 0.005;
+            snap.overhead_captions[0].alpha = 1.0 - (i as f32) * 0.01;
+            hud.render(&overlay, &cfg, &snap, None);
+        }
+
+        assert_eq!(state.create_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(state.update_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(state.draw_calls.load(Ordering::Relaxed), 30);
+
+        // Hiding the caption destroys the canvas slot cleanly.
+        snap.overhead_captions.clear();
+        hud.render(&overlay, &cfg, &snap, None);
+        assert_eq!(state.destroy_calls.load(Ordering::Relaxed), 1);
+    }
+}

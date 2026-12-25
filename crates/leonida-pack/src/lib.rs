@@ -51,6 +51,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let command = args.next().unwrap();
     let mut paths = Vec::new();
     let mut check_only = false;
+    let mut auto_mode = false;
     let mut include_police = true;
     let mut force = false;
     let mut json_out = false;
@@ -61,7 +62,7 @@ pub fn run(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match (command, arg) {
             ("fetch" | "install", "--no-police") => include_police = false,
-            ("fetch", "--force") => force = true,
+            ("fetch" | "update", "--force") => force = true,
             ("fetch" | "install", "--lang") => {
                 let val = args.next().context("--lang requires a locale list")?;
                 req_langs.extend(
@@ -71,7 +72,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 );
             }
             ("install", "--yes" | "-y") => yes = true,
-            ("langs" | "verify-pack" | "discover" | "install" | "doctor", "--json") => {
+            ("langs" | "verify-pack" | "discover" | "install" | "doctor" | "update", "--json") => {
                 json_out = true
             }
             ("diag", "--out") => {
@@ -79,6 +80,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 out_path = Some(PathBuf::from(val));
             }
             ("update", "--check") => check_only = true,
+            ("update", "--auto") => auto_mode = true,
             (_, option) if option.starts_with('-') => bail!("unknown option for {command}: {arg}"),
             _ => paths.push(Path::new(arg)),
         }
@@ -122,13 +124,29 @@ pub fn run(args: &[String]) -> Result<()> {
         ("doctor", [target]) => agent_cli::cmd_doctor(Some(target), json_out),
         ("diag", []) => agent_cli::cmd_diag(None, out_path.as_deref()),
         ("diag", [target]) => agent_cli::cmd_diag(Some(target), out_path.as_deref()),
-        ("update", [dst]) => update::cmd_update(dst, check_only),
+        ("update", [dst]) => update::cmd_update_with_options(
+            dst,
+            update::UpdateOptions {
+                check_only,
+                auto: auto_mode,
+                force,
+                json: json_out,
+            },
+        ),
         #[cfg(windows)]
         ("--finish-update", []) => update::finish_update(),
         ("update", []) => {
             let exe = env::current_exe()?;
             let dir = exe.parent().context("no parent directory for updater")?;
-            update::cmd_update(dir, check_only)
+            update::cmd_update_with_options(
+                dir,
+                update::UpdateOptions {
+                    check_only,
+                    auto: auto_mode,
+                    force,
+                    json: json_out,
+                },
+            )
         }
         _ => {
             print_usage();
@@ -171,7 +189,7 @@ fn print_usage() {
         "  verify-pack <path> [--json]                             Validate .sqlite, locale dir, or pack.<locale>.zip"
     );
     println!(
-        "  update [mods_dir] [--check]                             Check or self-update LeonidaSub from GitHub Releases"
+        "  update [mods_dir] [--check] [--auto] [--force] [--json] Check or self-update LeonidaSub from GitHub Releases"
     );
     println!(
         "  inspect <db_dir>                                        Inspect subtitle vs fingerprint sizes & key coverage"

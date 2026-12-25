@@ -969,3 +969,43 @@ fn a_conflicting_or_missing_request_cannot_steal_a_live_sound_or_replay_a_report
         }
     }
 }
+
+#[test]
+fn missing_sound_pool_anchors_degrade_police_and_still_emit_local_clock_captions() {
+    let mut r = Rig::new();
+    r.engine.anchors.vt_scanner_speech_phrase = Some(1);
+    r.engine.anchors.g_sound_pool_buckets_slot = None;
+    r.engine.anchors.g_sound_slot_stride = None;
+    r.engine.anchors.vt_speech_sound = None;
+
+    let health = r.engine.anchors.channel_health();
+    assert!(health.police.is_degraded());
+    assert!(!health.police.is_disabled());
+
+    let hud = r.tick(2, 0, 0.08);
+    assert!(hud.caption_visible);
+    assert_eq!(hud.caption_source, "First");
+}
+
+#[test]
+fn live_probe_engine_syncs_police_fsm_locale_from_config() {
+    use leonida_core::i18n::{Locale, Message};
+    for lang in ["en", "ru", "ko"] {
+        let expected_visual = Locale::resolve(lang, "auto").text(Message::PoliceSightConfirmed);
+        let mut r = Rig::new();
+        r.cfg.general.language = lang.to_string();
+        r.cfg.general.ui_language = "auto".to_string();
+        r.db.police.tracks[0].ui_annotation = Some(
+            r#"{"effects":[{"target":"visual","op":"set","values":{"state":"confirmed"}}]}"#.into(),
+        );
+        let hud = r.tick(2, 100, 0.08);
+        assert_eq!(hud.visual_headline, expected_visual);
+        assert!(
+            !hud.visual_headline
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+            "lang={lang} leaked CJK: {}",
+            hud.visual_headline
+        );
+    }
+}

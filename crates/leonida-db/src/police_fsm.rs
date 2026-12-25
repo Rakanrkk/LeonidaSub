@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 struct DeploymentEntry {
+    unit_key: String,
     unit_label: String,
     stage: String,
     detail: Option<String>,
@@ -67,9 +68,12 @@ struct Mobility {
     subject: Option<String>,
     mode: String,
     color: String,
+    color_key: String,
     modifier: String,
     model: String,
+    model_key: String,
     class: String,
+    class_key: String,
     era: String,
     description: String,
 }
@@ -151,11 +155,24 @@ impl Mobility {
             "vehicleClass",
             &["vehicleClassEn", "vehicleClassKey", "classKey"],
         );
+        let color_key = first_non_empty(values, &["colorKey", "colorLabel"]).to_lowercase();
+        let model_key =
+            first_non_empty(values, &["modelKey", "modelEn", "model_en", "model"]).to_lowercase();
+        let class_key = first_non_empty(
+            values,
+            &[
+                "vehicleClassKey",
+                "classKey",
+                "vehicleClassEn",
+                "vehicleClass",
+            ],
+        )
+        .to_lowercase();
         let subject = identified_subject(values);
         let conflict = [
-            (&self.color, color.as_str()),
-            (&self.model, model.as_str()),
-            (&self.class, class.as_str()),
+            (&self.color_key, color_key.as_str()),
+            (&self.model_key, model_key.as_str()),
+            (&self.class_key, class_key.as_str()),
         ]
         .iter()
         .any(|(prior, new)| !prior.is_empty() && !new.is_empty() && prior != new);
@@ -206,10 +223,13 @@ impl Mobility {
         }
         for (field, value) in [
             (&mut self.color, color),
+            (&mut self.color_key, color_key),
             (&mut self.modifier, modifier),
             (&mut self.era, era),
             (&mut self.class, class),
+            (&mut self.class_key, class_key),
             (&mut self.model, model),
+            (&mut self.model_key, model_key),
             (&mut self.description, description),
         ] {
             if !value.is_empty() {
@@ -674,7 +694,7 @@ impl PoliceDispatchFsm {
                     .and_then(|x| x.as_bool())
                     .unwrap_or(false);
 
-                self.record_deployment(unit, stage, None, direction, is_urgent);
+                self.record_deployment(unit.clone(), unit, stage, None, direction, is_urgent);
             }
         }
 
@@ -783,6 +803,7 @@ impl PoliceDispatchFsm {
 
     fn record_deployment(
         &mut self,
+        unit_key: String,
         unit: String,
         stage: String,
         detail: Option<String>,
@@ -792,8 +813,13 @@ impl PoliceDispatchFsm {
         if unit.trim().is_empty() {
             return;
         }
+        let unit_key = if unit_key.trim().is_empty() {
+            unit.clone()
+        } else {
+            unit_key
+        };
         let lifetime = self.cfg.deployment_duration_sec;
-        if let Some(existing) = self.deployments.iter_mut().find(|e| e.unit_label == unit) {
+        if let Some(existing) = self.deployments.iter_mut().find(|e| e.unit_key == unit_key) {
             if matches!(
                 stage.as_str(),
                 "requested" | "ordered" | "authorized" | "expected"
@@ -803,6 +829,7 @@ impl PoliceDispatchFsm {
             ) {
                 return;
             }
+            existing.unit_label = unit;
             if direction.is_some() || existing.stage != stage {
                 existing.direction = direction;
             }
@@ -813,6 +840,7 @@ impl PoliceDispatchFsm {
             existing.remaining_sec = lifetime;
         } else {
             self.deployments.push(DeploymentEntry {
+                unit_key,
                 unit_label: unit,
                 stage,
                 detail,
@@ -1130,7 +1158,7 @@ impl PoliceDispatchFsm {
                     }
                 }
                 "deployment" => {
-                    if op == "clear" && text_field(&eff["values"], "unit").is_empty() {
+                    if op == "clear" && canonical_unit_key(&eff["values"]).is_empty() {
                         if eff["values"]["all"] == true {
                             self.deployments.clear();
                         }
@@ -1138,6 +1166,7 @@ impl PoliceDispatchFsm {
                     }
                     if let Some(v) = vals {
                         let raw_unit = text_field(v, "unit");
+                        let unit_key = canonical_unit_key(v);
                         let unit = localized_value(locale, v, "unit", &["unitEn", "unitKey"]);
                         let stage_raw = text_field(v, "stage");
                         if op != "clear"
@@ -1157,7 +1186,7 @@ impl PoliceDispatchFsm {
                             continue;
                         }
                         if op == "clear" || matches!(stage_raw, "withdrawn" | "unavailable") {
-                            self.deployments.retain(|d| d.unit_label != unit);
+                            self.deployments.retain(|d| d.unit_key != unit_key);
                             continue;
                         }
                         let stage = stage_raw.to_owned();
@@ -1188,6 +1217,7 @@ impl PoliceDispatchFsm {
                             ));
                         }
                         self.record_deployment(
+                            unit_key,
                             unit,
                             stage,
                             detail,
@@ -1289,8 +1319,9 @@ impl PoliceDispatchFsm {
                     self.suspects.retain(|s| !empty_suspect(&s.card));
                 }
                 "deployment" => {
-                    if let Some(unit) = values["unit"].as_str() {
-                        self.deployments.retain(|d| d.unit_label != unit);
+                    let key = canonical_unit_key(values);
+                    if !key.is_empty() {
+                        self.deployments.retain(|d| d.unit_key != key);
                     }
                 }
                 "visual"
@@ -1629,6 +1660,17 @@ fn assignment_place(locale: Locale, effects: &[Value]) -> Option<String> {
 
 fn text_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default().trim()
+}
+
+fn first_non_empty<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .map(|k| text_field(value, k))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn canonical_unit_key(values: &Value) -> String {
+    first_non_empty(values, &["unit", "unitKey", "unitEn"]).to_owned()
 }
 
 fn contains_cjk(s: &str) -> bool {
@@ -2899,5 +2941,94 @@ mod tests {
         fsm.set_wanted_level(0);
         assert!(!fsm.snapshot().visible);
         assert_eq!(fsm.snapshot().location_text, None);
+    }
+
+    #[test]
+    fn non_zh_deployment_retract_distinct_patrol_units_and_folded_color_conflict() {
+        for locale in [Locale::En, Locale::Ru, Locale::Ko, Locale::De] {
+            let mut fsm = PoliceDispatchFsm::with_locale(PoliceLayoutConfig::default(), locale);
+            fsm.set_wanted_level(3);
+
+            fsm.apply_annotation(
+                r#"{"effects":[
+                    {"target":"deployment","op":"add","values":{"unit":"巡逻车","stage":"dispatched"}},
+                    {"target":"deployment","op":"add","values":{"unit":"增援","stage":"en_route"}},
+                    {"target":"deployment","op":"add","values":{"unit":"直升机","stage":"en_route"}}
+                ]}"#,
+                None,
+                None,
+                0.0,
+            );
+            assert_eq!(
+                fsm.snapshot().deployments.len(),
+                3,
+                "locale={locale:?} should keep 巡逻车 and 增援 distinct"
+            );
+
+            fsm.apply_annotation(
+                r#"{"effects":[
+                    {"target":"clear","op":"clear","values":{"scope":"deployment","unit":"直升机"}}
+                ]}"#,
+                None,
+                None,
+                0.0,
+            );
+            assert_eq!(
+                fsm.snapshot().deployments.len(),
+                2,
+                "locale={locale:?} retract(直升机) must remove deployment"
+            );
+
+            fsm.apply_annotation(
+                r#"{"effects":[
+                    {"target":"deployment","op":"clear","values":{"unit":"巡逻车"}}
+                ]}"#,
+                None,
+                None,
+                0.0,
+            );
+            assert_eq!(
+                fsm.snapshot().deployments.len(),
+                1,
+                "locale={locale:?} clear(巡逻车) must only remove 巡逻车"
+            );
+
+            fsm.apply_annotation(
+                r#"{"effects":[
+                    {"target":"mobility","op":"set","values":{"mode":"vehicle","colorKey":"red","model":"Banshee","vehicleClass":"sports"}},
+                    {"target":"tracker","op":"set","values":{"state":"active","trackedObject":"vehicle"}}
+                ]}"#,
+                None,
+                None,
+                0.0,
+            );
+            let before = fsm.snapshot();
+            assert!(before
+                .mobility_text
+                .as_deref()
+                .is_some_and(|s| s.contains("Banshee")));
+            assert!(before.tracker_text.is_some());
+
+            fsm.apply_annotation(
+                r#"{"effects":[
+                    {"target":"mobility","op":"set","values":{"mode":"vehicle","colorKey":"dark red"}}
+                ]}"#,
+                None,
+                None,
+                0.0,
+            );
+            let after = fsm.snapshot();
+            assert!(
+                after
+                    .mobility_text
+                    .as_deref()
+                    .is_some_and(|s| !s.contains("Banshee")),
+                "locale={locale:?} red -> dark red must reset prior model"
+            );
+            assert!(
+                after.tracker_text.is_none(),
+                "locale={locale:?} red -> dark red must clear prior vehicle tracker"
+            );
+        }
     }
 }

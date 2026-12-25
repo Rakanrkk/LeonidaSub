@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/leonida-core",
     "crates/leonida-db",
+    "crates/leonida-probe",
     "crates/leonida-vicehook",
     "crates/leonida-render",
     "crates/leonida-asi",

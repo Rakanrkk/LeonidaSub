@@ -3,12 +3,11 @@ use super::{
     is_readable, natives, read_copy, read_ptr, Entity, HudSnapshot, LeonidaConfig, LiveProbeEngine,
     Ped, SubtitleDatabase,
 };
+use crate::host::RuntimeHost;
 use leonida_core::{ChannelDisplayMode, PoliceCaptionTrigger, SubtitleCue};
 use leonida_db::PoliceDispatchFsm;
 use rustc_hash::FxHashMap;
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 
 #[cfg(test)]
 mod clock_tests;
@@ -195,11 +194,12 @@ impl Receiver {
     }
 }
 
-fn pointer_list(header: usize) -> Option<(usize, usize)> {
-    let array = read_ptr(header)?;
-    let [count, capacity] = read_copy::<[u16; 2]>(header.checked_add(8)?)?;
+fn pointer_list(host: &dyn RuntimeHost, header: usize) -> Option<(usize, usize)> {
+    let array = read_ptr(host, header)?;
+    let [count, capacity] = read_copy::<[u16; 2]>(host, header.checked_add(8)?)?;
     let bytes = count as usize * 8;
-    (count > 0 && count <= capacity && is_readable(array, bytes)).then_some((array, count as usize))
+    (count > 0 && count <= capacity && is_readable(host, array, bytes))
+        .then_some((array, count as usize))
 }
 
 fn valid_wave(wave: u32) -> bool {
@@ -215,29 +215,20 @@ struct OneShotList {
 }
 
 impl OneShotList {
-    fn snapshot(self) -> Option<Vec<[usize; 3]>> {
+    fn snapshot(self, host: &dyn RuntimeHost) -> Option<Vec<[usize; 3]>> {
         let count = self.count as usize;
         let bytes = count.checked_mul(0x18)?;
         if self.count > self.capacity
             || count > super::audio::MAX_SOUNDS
-            || !is_readable(self.data, bytes)
+            || !is_readable(host, self.data, bytes)
         {
             return None;
         }
-        // The scanner can reallocate the table after VirtualQuery or swap the last entry into a hole.
+        // The scanner can reallocate the table after region check or swap the last entry into a hole.
         let mut entries = vec![[0usize; 3]; count];
-        let mut copied = 0;
-        unsafe {
-            ReadProcessMemory(
-                GetCurrentProcess(),
-                self.data as *const c_void,
-                entries.as_mut_ptr().cast(),
-                bytes,
-                Some(&mut copied),
-            )
-        }
-        .ok()?;
-        (copied == bytes).then_some(entries)
+        let dst =
+            unsafe { core::slice::from_raw_parts_mut(entries.as_mut_ptr().cast::<u8>(), bytes) };
+        unsafe { host.read_bytes_raw(self.data, dst) }.then_some(entries)
     }
 }
 
@@ -250,24 +241,26 @@ impl LiveProbeEngine {
         self.police_playback = Playback::default();
     }
 
-    fn scanner_player(&mut self, player: Ped, force: bool) -> (u8, usize) {
-        let ped = self.anchors.fn_resolve_ped_handle.map_or(0, |address| {
-            let resolve: extern "C" fn(*const Entity) -> *mut c_void =
-                unsafe { std::mem::transmute(address) };
-            resolve(&player) as usize
-        });
+    fn scanner_player(&mut self, host: &dyn RuntimeHost, player: Ped, force: bool) -> (u8, usize) {
+        let ped = self
+            .anchors
+            .fn_resolve_ped_handle
+            .and_then(|address| unsafe {
+                host.call_win64(address, &[(&player as *const Entity) as u64])
+            })
+            .map_or(0, |v| v as usize);
         if let Some(address) = self.anchors.fn_get_ped_wanted_level.filter(|_| ped != 0) {
-            let wanted: unsafe extern "C" fn(*mut c_void) -> i32 =
-                unsafe { std::mem::transmute(address) };
-            let level = unsafe { wanted(ped as *mut c_void) };
-            if (0..=6).contains(&level) {
-                return (level as u8, ped);
+            if let Some(raw) = unsafe { host.call_win64(address, &[ped as u64]) } {
+                let level = raw as i32;
+                if (0..=6).contains(&level) {
+                    return (level as u8, ped);
+                }
             }
         }
         if force || self.last_wanted_poll.elapsed() >= Duration::from_millis(250) {
             self.last_wanted_poll = Instant::now();
             if let Some(level) =
-                natives::try_get_player_wanted_level(player).filter(|n| (0..=6).contains(n))
+                natives::try_get_player_wanted_level(host, player).filter(|n| (0..=6).contains(n))
             {
                 return (level as u8, ped);
             }
@@ -277,6 +270,7 @@ impl LiveProbeEngine {
 
     fn dispatch_sound(
         &self,
+        host: &dyn RuntimeHost,
         active: usize,
         player: usize,
         mut wave: u32,
@@ -287,7 +281,7 @@ impl LiveProbeEngine {
             .iter()
             .find(|(id, p)| id.active == active && id.player == player && p.handle.is_some());
         let mut best = None;
-        for (slot, sound) in self.speech_sounds(player) {
+        for (slot, sound) in self.speech_sounds(host, player) {
             let primary = slot == player + 0x1C8;
             let current = prior.is_some_and(|(_, p)| p.handle == Some(sound.handle));
             if !valid_wave(wave) && primary {
@@ -329,17 +323,17 @@ impl LiveProbeEngine {
         best.map(|(_, sound)| sound)
     }
 
-    fn read_dispatch(&self, active: usize, source: Source) -> Option<Clip> {
-        if !is_readable(active, 0x218) || read_copy::<u32>(active + 0x214)? != 5 {
+    fn read_dispatch(&self, host: &dyn RuntimeHost, active: usize, source: Source) -> Option<Clip> {
+        if !is_readable(host, active, 0x218) || read_copy::<u32>(host, active + 0x214)? != 5 {
             return None;
         }
-        let player = read_ptr(active + 0x1C8)?;
-        if !is_readable(player, 0xA3C) {
+        let player = read_ptr(host, active + 0x1C8)?;
+        if !is_readable(host, player, 0xA3C) {
             return None;
         }
-        let primary_handle = read_copy::<u64>(player + 0x1C8)?;
-        let [voice0, voice1, player_wave] = read_copy::<[u32; 3]>(player + 0xA30)?;
-        let sound = self.dispatch_sound(active, player, player_wave);
+        let primary_handle = read_copy::<u64>(host, player + 0x1C8)?;
+        let [voice0, voice1, player_wave] = read_copy::<[u32; 3]>(host, player + 0xA30)?;
+        let sound = self.dispatch_sound(host, active, player, player_wave);
         let request_wave = sound.as_ref().map_or(0, |(_, s, _)| s.wave);
         let wave = if valid_wave(player_wave) {
             player_wave
@@ -347,12 +341,12 @@ impl LiveProbeEngine {
             request_wave
         };
         if !valid_wave(wave)
-            || read_ptr(active + 0x1C8)? != player
-            || read_copy::<u32>(active + 0x214)? != 5
-            || read_copy::<u64>(player + 0x1C8)? != primary_handle
-            || read_copy::<[u32; 3]>(player + 0xA30)? != [voice0, voice1, player_wave]
+            || read_ptr(host, active + 0x1C8)? != player
+            || read_copy::<u32>(host, active + 0x214)? != 5
+            || read_copy::<u64>(host, player + 0x1C8)? != primary_handle
+            || read_copy::<[u32; 3]>(host, player + 0xA30)? != [voice0, voice1, player_wave]
             || sound.as_ref().is_some_and(|(slot, s, _)| {
-                *slot != player + 0x1C8 && read_copy::<u64>(*slot) != Some(s.handle)
+                *slot != player + 0x1C8 && read_copy::<u64>(host, *slot) != Some(s.handle)
             })
         {
             return None;
@@ -390,54 +384,59 @@ impl LiveProbeEngine {
         })
     }
 
-    fn current_phrase(&self, report: usize) -> Option<usize> {
+    fn current_phrase(&self, host: &dyn RuntimeHost, report: usize) -> Option<usize> {
         let speech_type = self.anchors.vt_scanner_speech_phrase?;
-        if !is_readable(report, 0x78) || read_copy::<u32>(report + 0x54)? != 5 {
+        if !is_readable(host, report, 0x78) || read_copy::<u32>(host, report + 0x54)? != 5 {
             return None;
         }
-        let sentence = read_ptr(report + 0x70)?;
-        if !is_readable(sentence, 0x90) {
+        let sentence = read_ptr(host, report + 0x70)?;
+        if !is_readable(host, sentence, 0x90) {
             return None;
         }
-        let (phrases, count) = pointer_list(sentence + 0x78)?;
-        let current = usize::try_from(read_copy::<i32>(sentence + 0x88)?).ok()?;
+        let (phrases, count) = pointer_list(host, sentence + 0x78)?;
+        let current = usize::try_from(read_copy::<i32>(host, sentence + 0x88)?).ok()?;
         if current >= count {
             return None;
         }
-        let phrase = read_ptr(phrases + current * 8)?;
+        let phrase = read_ptr(host, phrases + current * 8)?;
         // Task phrases store a different pointer type at the same offset.
-        if !is_readable(phrase, 0x268)
-            || read_ptr(phrase)? != speech_type
-            || read_copy::<u32>(phrase + 0x54)? != 5
+        if !is_readable(host, phrase, 0x268)
+            || read_ptr(host, phrase)? != speech_type
+            || read_copy::<u32>(host, phrase + 0x54)? != 5
         {
             return None;
         }
-        read_ptr(phrase + 0x260)
+        read_ptr(host, phrase + 0x260)
     }
 
-    fn dispatch_clips(&self, wanted: u8, allow_pool_scan: bool) -> (usize, Vec<Clip>) {
+    fn dispatch_clips(
+        &self,
+        host: &dyn RuntimeHost,
+        wanted: u8,
+        allow_pool_scan: bool,
+    ) -> (usize, Vec<Clip>) {
         let mut clips = Vec::new();
         let mut reports = 0;
         if let Some(scanner) = self
             .anchors
             .g_police_scanner
-            .filter(|&s| is_readable(s, 0x53B0))
+            .filter(|&s| is_readable(host, s, 0x53B0))
         {
-            if let Some((array, count)) = pointer_list(scanner + 0x5390) {
+            if let Some((array, count)) = pointer_list(host, scanner + 0x5390) {
                 reports = count;
                 for i in 0..count {
                     if let Some(active) =
-                        read_ptr(array + i * 8).and_then(|p| self.current_phrase(p))
+                        read_ptr(host, array + i * 8).and_then(|p| self.current_phrase(host, p))
                     {
-                        self.add_clip(&mut clips, active, Source::Phrase);
+                        self.add_clip(host, &mut clips, active, Source::Phrase);
                     }
                 }
             }
-            self.collect_one_shots(scanner, &mut clips);
-            if let Some((array, count)) = pointer_list(scanner + 0x248 + 0x10) {
+            self.collect_one_shots(host, scanner, &mut clips);
+            if let Some((array, count)) = pointer_list(host, scanner + 0x248 + 0x10) {
                 for i in 0..count {
-                    if let Some(active) = read_ptr(array + i * 8) {
-                        self.add_clip(&mut clips, active, Source::Scanner);
+                    if let Some(active) = read_ptr(host, array + i * 8) {
+                        self.add_clip(host, &mut clips, active, Source::Scanner);
                     }
                 }
             }
@@ -446,31 +445,42 @@ impl LiveProbeEngine {
             && (wanted > 0 || reports > 0)
             && !clips.iter().any(|clip| clip.clock.audible())
         {
-            self.collect_pool_speech(&mut clips);
+            self.collect_pool_speech(host, &mut clips);
         }
         (reports, clips)
     }
 
-    fn collect_one_shots(&self, scanner: usize, clips: &mut Vec<Clip>) -> Option<()> {
+    fn collect_one_shots(
+        &self,
+        host: &dyn RuntimeHost,
+        scanner: usize,
+        clips: &mut Vec<Clip>,
+    ) -> Option<()> {
         let header = scanner + 0x53A0;
-        let list = read_copy::<OneShotList>(header)?;
-        let entries = list.snapshot()?;
+        let list = read_copy::<OneShotList>(host, header)?;
+        let entries = list.snapshot(host)?;
         let before = clips.len();
         for &[active, ..] in &entries {
-            self.add_clip(clips, active, Source::OneShot);
+            self.add_clip(host, clips, active, Source::OneShot);
         }
-        if read_copy(header) != Some(list)
-            || list.snapshot().as_ref() != Some(&entries)
-            || read_copy(header) != Some(list)
+        if read_copy(host, header) != Some(list)
+            || list.snapshot(host).as_ref() != Some(&entries)
+            || read_copy(host, header) != Some(list)
         {
             clips.truncate(before);
         }
         Some(())
     }
 
-    fn add_clip(&self, clips: &mut Vec<Clip>, active: usize, source: Source) {
+    fn add_clip(
+        &self,
+        host: &dyn RuntimeHost,
+        clips: &mut Vec<Clip>,
+        active: usize,
+        source: Source,
+    ) {
         if active != 0 && !clips.iter().any(|clip| clip.id.active == active) {
-            if let Some(clip) = self.read_dispatch(active, source) {
+            if let Some(clip) = self.read_dispatch(host, active, source) {
                 if clip
                     .sound()
                     .is_some_and(|sound| clips.iter().any(|prior| prior.sound() == Some(sound)))
@@ -482,34 +492,34 @@ impl LiveProbeEngine {
         }
     }
 
-    fn collect_pool_speech(&self, clips: &mut Vec<Clip>) -> Option<()> {
+    fn collect_pool_speech(&self, host: &dyn RuntimeHost, clips: &mut Vec<Clip>) -> Option<()> {
         let scanner_owner = self.anchors.g_police_scanner?.checked_add(0x248)?;
-        let pool = read_ptr(self.anchors.g_active_speech_pool_slot?)?;
-        if !is_readable(pool, 0x34) {
+        let pool = read_ptr(host, self.anchors.g_active_speech_pool_slot?)?;
+        if !is_readable(host, pool, 0x34) {
             return None;
         }
-        let data = read_ptr(pool)?;
-        let [stride, capacity, used] = read_copy::<[u32; 3]>(pool + 8)?;
-        let flags = read_ptr(pool + 0x28)?;
-        let mask = read_copy::<u32>(pool + 0x30)?;
+        let data = read_ptr(host, pool)?;
+        let [stride, capacity, used] = read_copy::<[u32; 3]>(host, pool + 8)?;
+        let flags = read_ptr(host, pool + 0x28)?;
+        let mask = read_copy::<u32>(host, pool + 0x30)?;
         if stride != 0x2C0
             || used == 0
             || used > capacity
             || mask == 0
-            || !is_readable(flags, capacity as usize * 4)
-            || !is_readable(data, capacity as usize * stride as usize)
+            || !is_readable(host, flags, capacity as usize * 4)
+            || !is_readable(host, data, capacity as usize * stride as usize)
         {
             return None;
         }
         let mut remaining = used;
         for i in 0..capacity as usize {
-            let flag = read_copy::<u32>(flags + i * 4)?;
+            let flag = read_copy::<u32>(host, flags + i * 4)?;
             if flag & mask != mask {
                 continue;
             }
             let active = data + i * stride as usize;
-            if read_ptr(active + 0x1A8)? == scanner_owner {
-                self.add_clip(clips, active, Source::SpeechPool);
+            if read_ptr(host, active + 0x1A8)? == scanner_owner {
+                self.add_clip(host, clips, active, Source::SpeechPool);
             }
             remaining -= 1;
             if remaining == 0 {
@@ -519,8 +529,10 @@ impl LiveProbeEngine {
         Some(())
     }
 
-    pub(super) fn poll_police_scanner(
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_police_scanner(
         &mut self,
+        host: &dyn RuntimeHost,
         player: Ped,
         db: Option<&SubtitleDatabase>,
         cfg: &LeonidaConfig,
@@ -529,7 +541,7 @@ impl LiveProbeEngine {
         force_dump: bool,
     ) -> String {
         let previous = self.last_wanted_level;
-        let (wanted, player_ptr) = self.scanner_player(player, force_dump);
+        let (wanted, player_ptr) = self.scanner_player(host, player, force_dump);
         self.last_wanted_level = wanted as i32;
         self.police_fsm.set_config(cfg.police.clone());
         self.police_fsm.set_wanted_level(wanted);
@@ -539,14 +551,14 @@ impl LiveProbeEngine {
         let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
         let trigger = cfg.police.caption_trigger;
         let reception = if enabled {
-            scanner_receiver(&self.anchors, player_ptr)
+            scanner_receiver(host, &self.anchors, player_ptr)
         } else {
             Reception::default()
         };
         let receiver = reception.receiver;
         let ambient = receiver.allows_ambient(trigger);
         let (reports, clips) = if polling {
-            self.dispatch_clips(wanted, enabled)
+            self.dispatch_clips(host, wanted, enabled)
         } else {
             (0, Vec::new())
         };
@@ -584,7 +596,7 @@ impl LiveProbeEngine {
             playing.remaining_sec > 0.0
                 || playing
                     .handle
-                    .and_then(|handle| Self::resolve_speech_handle(&self.anchors, handle))
+                    .and_then(|handle| Self::resolve_speech_handle(host, &self.anchors, handle))
                     .is_some_and(|sound| {
                         !valid_wave(sound.wave) || sound.wave & 0x1fff_ffff == id.stream
                     })

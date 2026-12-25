@@ -388,6 +388,7 @@ dependencies = [
  "anyhow",
  "leonida-core",
  "leonida-db",
+ "leonida-probe",
  "leonida-render",
  "leonida-vicehook",
  "parking_lot",
@@ -439,6 +440,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leonida-probe"
+version = "0.2.9"
+dependencies = [
+ "leonida-core",
+ "leonida-db",
+ "rustc-hash",
+]
+
+[[package]]
 name = "leonida-render"
 version = "0.2.9"
 dependencies = [
@@ -472,6 +482,7 @@ version = "0.2.9"
 dependencies = [
  "anyhow",
  "leonida-core",
+ "leonida-probe",
  "once_cell",
  "thiserror",
  "windows",

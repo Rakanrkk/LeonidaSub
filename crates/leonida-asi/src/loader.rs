@@ -1,9 +1,9 @@
 //! Worker callbacks hold a module reference and never access the script or the overlay.
 
-use crate::probe::ProbeLogger;
 use anyhow::{bail, Result};
 use leonida_core::config::LeonidaConfig;
 use leonida_db::SubtitleDatabase;
+use leonida_probe::ProbeLogger;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};

@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
 leonida-db = { path = "../leonida-db" }
+leonida-probe = { path = "../leonida-probe" }
 leonida-render = { path = "../leonida-render" }
 leonida-vicehook = { path = "../leonida-vicehook" }
 parking_lot.workspace = true

@@ -1,7 +1,7 @@
 use super::{read_copy, read_ptr, Receiver};
 use crate::anchors::ResolvedAnchors;
-use crate::probe::audio::{SoundSlot, BUCKET_BYTES, MAX_SOUNDS, REQUEST_SLOTS, SOUND_SLOTS};
-use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
+use crate::engine::audio::{SoundSlot, BUCKET_BYTES, MAX_SOUNDS, REQUEST_SLOTS, SOUND_SLOTS};
+use crate::host::RuntimeHost;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reception {
@@ -59,28 +59,17 @@ impl Default for Reception {
     }
 }
 
-// Audio storage may disappear between VirtualQuery and the next instruction.
-fn copy(address: usize, buf: &mut [u8]) -> Option<()> {
-    let mut copied = 0;
-    unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address as *const _,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            Some(&mut copied),
-        )
-    }
-    .ok()?;
-    (copied == buf.len()).then_some(())
+// Audio storage may disappear between region checks and the next instruction.
+fn copy(host: &dyn RuntimeHost, address: usize, buf: &mut [u8]) -> Option<()> {
+    unsafe { host.read_bytes_raw(address, buf) }.then_some(())
 }
 
 struct Block<const N: usize>([u8; N]);
 
 impl<const N: usize> Block<N> {
-    fn read(address: usize) -> Option<Self> {
+    fn read(host: &dyn RuntimeHost, address: usize) -> Option<Self> {
         let mut bytes = [0; N];
-        copy(address, &mut bytes)?;
+        copy(host, address, &mut bytes)?;
         Some(Self(bytes))
     }
     fn word(&self, offset: usize) -> u16 {
@@ -94,47 +83,47 @@ impl<const N: usize> Block<N> {
     }
 }
 
-fn bindings(a: &ResolvedAnchors) -> Option<(u32, u32)> {
+fn bindings(host: &dyn RuntimeHost, a: &ResolvedAnchors) -> Option<(u32, u32)> {
     let slot = a.g_radio_clock_mgr_slot?;
-    let manager = read_ptr(slot)?;
-    let fe = read_copy::<u16>(a.g_scanner_fe?)? as usize;
-    let pos = read_copy::<u16>(a.g_scanner_pos?)? as usize;
+    let manager = read_ptr(host, slot)?;
+    let fe = read_copy::<u16>(host, a.g_scanner_fe?)? as usize;
+    let pos = read_copy::<u16>(host, a.g_scanner_pos?)? as usize;
     if manager == 0 || fe == pos || fe.max(pos) > i8::MAX as usize {
         return None;
     }
-    let header = Block::<12>::read(manager.checked_add(0x14)?)?;
+    let header = Block::<12>::read(host, manager.checked_add(0x14)?)?;
     let table = header.ptr(4);
     if table == 0 || fe.max(pos) >= header.dword(0) as usize {
         return None;
     }
     let bound = |index: usize| {
-        let record = Block::<16>::read(table.checked_add(index * 0x820 + 0x7d4)?)?;
+        let record = Block::<16>::read(host, table.checked_add(index * 0x820 + 0x7d4)?)?;
         let refs = record.dword(12);
         (record.dword(0) as usize == index && refs as usize <= MAX_SOUNDS).then_some(refs)
     };
     let counts = (bound(fe)?, bound(pos)?);
-    (read_ptr(slot)? == manager).then_some(counts)
+    (read_ptr(host, slot)? == manager).then_some(counts)
 }
 
-fn request_flags(a: &ResolvedAnchors, handle: SoundSlot) -> Option<u8> {
-    let [stride, req_stride, count] = read_copy::<[u32; 3]>(a.g_sound_slot_stride?)?;
-    let buckets = read_ptr(a.g_sound_pool_buckets_slot?)?;
+fn request_flags(host: &dyn RuntimeHost, a: &ResolvedAnchors, handle: SoundSlot) -> Option<u8> {
+    let [stride, req_stride, count] = read_copy::<[u32; 3]>(host, a.g_sound_slot_stride?)?;
+    let buckets = read_ptr(host, a.g_sound_pool_buckets_slot?)?;
     if buckets == 0 || handle.bucket_id >= count as usize || stride < 0xd6 || req_stride <= 0x63a {
         return None;
     }
     let bucket = buckets.checked_add(handle.bucket_id * BUCKET_BYTES)?;
-    let meta = Block::<32>::read(bucket.checked_add(0x8aa8)?)?;
+    let meta = Block::<32>::read(host, bucket.checked_add(0x8aa8)?)?;
     let capacity = meta.word(0) as usize;
     let base = meta.ptr(16);
     if handle.slot >= capacity || capacity > SOUND_SLOTS || base == 0 {
         return None;
     }
     let generation = bucket.checked_add(handle.generation_offset)?;
-    let valid = || Some(Block::<4>::read(generation)?.dword(0) == handle.generation);
+    let valid = || Some(Block::<4>::read(host, generation)?.dword(0) == handle.generation);
     if !valid()? {
         return None;
     }
-    let sound = Block::<0xd6>::read(base.checked_add(handle.slot * stride as usize)?)?;
+    let sound = Block::<0xd6>::read(host, base.checked_add(handle.slot * stride as usize)?)?;
     let index = sound.word(0xd4) as usize;
     let requests = meta.ptr(24);
     let count = meta.word(6) as usize;
@@ -145,28 +134,32 @@ fn request_flags(a: &ResolvedAnchors, handle: SoundSlot) -> Option<u8> {
     {
         return None;
     }
-    let flags = Block::<1>::read(requests.checked_add(index * req_stride as usize + 0x63a)?)?.0[0];
+    let flags = Block::<1>::read(
+        host,
+        requests.checked_add(index * req_stride as usize + 0x63a)?,
+    )?
+    .0[0];
     valid()?.then_some(flags)
 }
 
-fn vehicle(a: &ResolvedAnchors, player: usize) -> Option<usize> {
+fn vehicle(host: &dyn RuntimeHost, a: &ResolvedAnchors, player: usize) -> Option<usize> {
     let tables = a.g_ped_components?;
-    let id = Block::<4>::read(player.checked_add(0x9c)?)?.dword(0);
+    let id = Block::<4>::read(host, player.checked_add(0x9c)?)?.dword(0);
     if id & 0x3e0000 != 0x60000 {
         return None;
     }
-    let stride = read_copy::<u32>(tables)? as usize;
-    let indices = read_ptr(tables + 0xc)?;
-    let data = read_ptr(tables + 0x1c)?;
+    let stride = read_copy::<u32>(host, tables)? as usize;
+    let indices = read_ptr(host, tables + 0xc)?;
+    let data = read_ptr(host, tables + 0x1c)?;
     if indices == 0 || data == 0 || stride <= 0x47 {
         return None;
     }
     let offset = ((id as usize & 0x1ffff) * stride + 0x47) * 2;
-    let index = Block::<2>::read(indices.checked_add(offset)?)?.word(0);
+    let index = Block::<2>::read(host, indices.checked_add(offset)?)?.word(0);
     if index == u16::MAX {
         return Some(0);
     }
-    let component = Block::<16>::read(data.checked_add(0x470)?)?;
+    let component = Block::<16>::read(host, data.checked_add(0x470)?)?;
     let step = component.ptr(8);
     if component.ptr(0) == 0 || step < 0x8a0 {
         return None;
@@ -174,15 +167,15 @@ fn vehicle(a: &ResolvedAnchors, player: usize) -> Option<usize> {
     let entry = component
         .ptr(0)
         .checked_add((index as usize).checked_mul(step)?)?;
-    if Block::<1>::read(entry.checked_add(0x10)?)?.0[0] & 0x20 == 0 {
+    if Block::<1>::read(host, entry.checked_add(0x10)?)?.0[0] & 0x20 == 0 {
         return Some(0);
     }
-    Some(Block::<8>::read(entry.checked_add(0x898)?)?.ptr(0))
+    Some(Block::<8>::read(host, entry.checked_add(0x898)?)?.ptr(0))
 }
 
-fn listener_distance_sq(a: &ResolvedAnchors, owner: usize) -> Option<f32> {
+fn listener_distance_sq(host: &dyn RuntimeHost, a: &ResolvedAnchors, owner: usize) -> Option<f32> {
     let table = a.g_scanner_listeners?;
-    let p = Block::<16>::read(owner.checked_add(0x70)?)?;
+    let p = Block::<16>::read(host, owner.checked_add(0x70)?)?;
     let xyz = [
         f32::from_bits(p.dword(0)) + 32.0 * p.word(12) as i16 as f32,
         f32::from_bits(p.dword(4)) + 32.0 * p.word(14) as i16 as f32,
@@ -191,16 +184,16 @@ fn listener_distance_sq(a: &ResolvedAnchors, owner: usize) -> Option<f32> {
     let mut best = f32::INFINITY;
     for i in 0..2 {
         let base = table.checked_add(0x30 + i * 0x10b0)?;
-        let weight = read_copy::<f32>(base.checked_add(0x1080)?)?;
+        let weight = read_copy::<f32>(host, base.checked_add(0x1080)?)?;
         if !weight.is_finite() || weight <= 1e-5 {
             continue;
         }
-        let count = read_copy::<u32>(base + 0x280)? as usize;
+        let count = read_copy::<u32>(host, base + 0x280)? as usize;
         if count > (0x280 - 0x160) / 0x90 {
             return None;
         }
         for n in 0..count {
-            let point = read_copy::<[f32; 3]>(base + 0x1a0 + n * 0x90)?;
+            let point = read_copy::<[f32; 3]>(host, base + 0x1a0 + n * 0x90)?;
             best = best.min((0..3).map(|j| (point[j] - xyz[j]).powi(2)).sum());
         }
     }
@@ -239,12 +232,13 @@ impl Reception {
 
     fn member(
         &mut self,
+        host: &dyn RuntimeHost,
         a: &ResolvedAnchors,
         address: usize,
         car: bool,
         listener: &Listener,
     ) -> Option<()> {
-        let entry = Block::<0x90>::read(address)?;
+        let entry = Block::<0x90>::read(host, address)?;
         let owner = entry.ptr(0x70);
         let settings = entry.ptr(0x88);
         let control = entry.ptr(0x48);
@@ -261,21 +255,21 @@ impl Reception {
                 || entry.ptr(0x40) == 0
                 || control == 0
                 || settings == 0
-                || Block::<1>::read(control.checked_add(0x1e)?)?.0[0] & 8 == 0
+                || Block::<1>::read(host, control.checked_add(0x1e)?)?.0[0] & 8 == 0
             {
                 self.muted += 1;
                 continue;
             }
-            let params = Block::<0x18>::read(settings)?;
+            let params = Block::<0x18>::read(host, settings)?;
             let db = f32::from_bits(params.dword(4));
-            let flags = request_flags(a, handle);
+            let flags = request_flags(host, a, handle);
             let path = match (car, front) {
                 (true, true) => "vehicle_fe",
                 (true, false) => "vehicle_pos",
                 (false, true) => "ped_fe",
                 (false, false) => "ped_pos",
             };
-            let distance_sq = listener_distance_sq(a, owner);
+            let distance_sq = listener_distance_sq(host, a, owner);
             let range = f32::from_bits(params.dword(0x14));
             if self.sample.is_none() || !front {
                 self.sample = Some(Sample {
@@ -325,13 +319,14 @@ impl Reception {
 
     fn pool(
         &mut self,
+        host: &dyn RuntimeHost,
         a: &ResolvedAnchors,
         slot: usize,
         car: bool,
         listener: &Listener,
     ) -> Option<()> {
-        let pool = read_ptr(slot)?;
-        let header = Block::<0x34>::read(pool)?;
+        let pool = read_ptr(host, slot)?;
+        let header = Block::<0x34>::read(host, pool)?;
         let base = header.ptr(0);
         let flags = header.ptr(0x28);
         let capacity = header.dword(0xc) as usize;
@@ -353,17 +348,17 @@ impl Reception {
         let mut batch = [0; 256];
         for first in (0..capacity).step_by(batch.len() / 4) {
             let bytes = ((capacity - first) * 4).min(batch.len());
-            copy(flags.checked_add(first * 4)?, &mut batch[..bytes])?;
+            copy(host, flags.checked_add(first * 4)?, &mut batch[..bytes])?;
             for (n, item) in batch[..bytes].as_chunks::<4>().0.iter().enumerate() {
                 let bits = u32::from_le_bytes(*item);
                 if bits & mask != mask {
                     continue;
                 }
                 let index = first + n;
-                self.member(a, base.checked_add(index * 0xa8)?, car, listener)?;
+                self.member(host, a, base.checked_add(index * 0xa8)?, car, listener)?;
                 live -= 1;
                 if live == 0 {
-                    return (read_ptr(slot)? == pool).then_some(());
+                    return (read_ptr(host, slot)? == pool).then_some(());
                 }
             }
         }
@@ -371,8 +366,12 @@ impl Reception {
     }
 }
 
-pub(super) fn scanner_receiver(a: &ResolvedAnchors, player: usize) -> Reception {
-    let Some((fe, pos)) = bindings(a) else {
+pub(super) fn scanner_receiver(
+    host: &dyn RuntimeHost,
+    a: &ResolvedAnchors,
+    player: usize,
+) -> Reception {
+    let Some((fe, pos)) = bindings(host, a) else {
         return Reception::default();
     };
     let mut r = Reception {
@@ -389,7 +388,7 @@ pub(super) fn scanner_receiver(a: &ResolvedAnchors, player: usize) -> Reception 
         let vehicle = if fe == 0 || player == 0 {
             None
         } else {
-            vehicle(a, player)
+            vehicle(host, a, player)
         };
         let listener = Listener { player, vehicle };
         r.vehicle = match vehicle {
@@ -400,8 +399,8 @@ pub(super) fn scanner_receiver(a: &ResolvedAnchors, player: usize) -> Reception 
             None => "unavailable",
         };
         if ped == car
-            || r.pool(a, car, true, &listener).is_none()
-            || r.pool(a, ped, false, &listener).is_none()
+            || r.pool(host, a, car, true, &listener).is_none()
+            || r.pool(host, a, ped, false, &listener).is_none()
         {
             r.reason = "pool_read";
             return r;

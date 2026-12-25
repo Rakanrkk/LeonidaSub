@@ -5,6 +5,12 @@ mod npc;
 mod police;
 
 use crate::anchors::ResolvedAnchors;
+use crate::host::RuntimeHost;
+use crate::memory::{
+    begin_frame, is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_stats,
+};
+use crate::natives;
+use crate::types::{Entity, Ped};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,
@@ -13,17 +19,14 @@ use leonida_core::snapshot::{
 };
 use leonida_core::{joaat, partial_joaat};
 use leonida_db::{PoliceDispatchFsm, SubtitleDatabase};
-use leonida_vicehook::memory::{
-    begin_frame, is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_stats,
-};
-use leonida_vicehook::natives;
-use leonida_vicehook::types::{Entity, Ped};
 use rustc_hash::FxHashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod degradation_tests;
 #[cfg(test)]
 mod police_tests;
 #[cfg(test)]
@@ -88,9 +91,14 @@ impl ProbeLogger {
         }
     }
 
-    fn inspect_radio_subobject(&mut self, db: &SubtitleDatabase, ptr: usize) {
+    fn inspect_radio_subobject(
+        &mut self,
+        host: &dyn RuntimeHost,
+        db: &SubtitleDatabase,
+        ptr: usize,
+    ) {
         let mut buf = [0; 0x40];
-        if ptr <= 0x1_0000_0000 || !read_bytes(ptr, &mut buf) {
+        if ptr <= 0x1_0000_0000 || !read_bytes(host, ptr, &mut buf) {
             return;
         }
         self.hex_dump("slot.p2F8", ptr, &buf);
@@ -176,6 +184,9 @@ impl LiveProbeEngine {
         for line in anchors.summary_lines() {
             logger.line(&line);
         }
+        for line in anchors.channel_health().summary_lines() {
+            logger.line(&line);
+        }
         Self::with_logger(anchors, logger)
     }
 
@@ -234,6 +245,7 @@ impl LiveProbeEngine {
 
     pub fn tick(
         &mut self,
+        host: &dyn RuntimeHost,
         db: Option<&SubtitleDatabase>,
         cfg: &LeonidaConfig,
         snapshot: &mut HudSnapshot,
@@ -269,7 +281,7 @@ impl LiveProbeEngine {
             snapshot.radio_caption = RadioCaptionState::default();
         }
 
-        let player = natives::player_ped_id().unwrap_or(Entity::NONE);
+        let player = natives::player_ped_id(host).unwrap_or(Entity::NONE);
         if !player.is_valid() {
             self.last_slow_poll = None;
             self.last_radio_track = None;
@@ -291,17 +303,27 @@ impl LiveProbeEngine {
             return;
         }
 
+        let health = self.anchors.channel_health();
+
         // 1. One-time real GTA VI head bone discovery
-        if force_dump
-            || (!self.head_bone_probed && cfg.npc.display != leonida_core::ChannelDisplayMode::Off)
+        if !health.pedestrians.is_disabled()
+            && (force_dump
+                || (!self.head_bone_probed
+                    && cfg.npc.display != leonida_core::ChannelDisplayMode::Off))
         {
-            self.probe_head_bone_once(player);
+            self.probe_head_bone_once(host, player);
         }
 
         // 2. M1 Car Radio + Lyrics (12.5 Hz slow discovery & clock sync)
         let t_radio = Instant::now();
-        let radio_summary = if slow_due {
-            self.poll_radio(db, cfg, snapshot, force_dump)
+        let radio_summary = if health.radio_lyrics.is_disabled() {
+            if force_dump {
+                "Radio:disabled".to_string()
+            } else {
+                String::new()
+            }
+        } else if slow_due {
+            self.poll_radio(host, db, cfg, snapshot, force_dump)
         } else {
             String::new()
         };
@@ -309,15 +331,29 @@ impl LiveProbeEngine {
 
         // Reserve scanner-owned sounds before projecting nearby speakers.
         let t_pol = Instant::now();
-        let police_summary = if let Some(slow_dt_sec) = slow_elapsed {
-            self.poll_police_scanner(player, db, cfg, snapshot, slow_dt_sec, force_dump)
+        let police_summary = if health.police.is_disabled() {
+            if force_dump {
+                "Police:disabled".to_string()
+            } else {
+                String::new()
+            }
+        } else if let Some(slow_dt_sec) = slow_elapsed {
+            self.poll_police_scanner(host, player, db, cfg, snapshot, slow_dt_sec, force_dump)
         } else {
             String::new()
         };
         let pol_us = t_pol.elapsed().as_micros() as u64;
 
         let t_ped = Instant::now();
-        let speech_summary = self.poll_ped_speech(player, db, cfg, snapshot, slow_due, force_dump);
+        let speech_summary = if health.pedestrians.is_disabled() {
+            if force_dump {
+                "Speech:disabled".to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            self.poll_ped_speech(host, player, db, cfg, snapshot, slow_due, force_dump)
+        };
         let ped_us = t_ped.elapsed().as_micros() as u64;
 
         let total_us = now.elapsed().as_micros() as u64;
@@ -399,8 +435,8 @@ impl LiveProbeEngine {
         }
     }
 
-    fn probe_head_bone_once(&mut self, player: Ped) {
-        let Some(ent) = natives::get_entity_coords(player, true) else {
+    fn probe_head_bone_once(&mut self, host: &dyn RuntimeHost, player: Ped) {
+        let Some(ent) = natives::get_entity_coords(host, player, true) else {
             return;
         };
         let candidates: &[(&str, u32)] = &[
@@ -409,9 +445,9 @@ impl LiveProbeEngine {
             ("joaat(IK_Head)", joaat("IK_Head")),
         ];
         for &(label, hash) in candidates {
-            let idx = natives::get_entity_bone_index_by_name(player, hash);
+            let idx = natives::get_entity_bone_index_by_name(host, player, hash);
             if idx >= 0 {
-                if let Some(pos) = natives::get_world_position_of_entity_bone(player, idx) {
+                if let Some(pos) = natives::get_world_position_of_entity_bone(host, player, idx) {
                     let dz = pos.z - ent.z;
                     self.logger.line(&format!(
                         "[BONE] {label} (0x{hash:08X}) -> idx={idx} dz={dz:+.3}m"
@@ -429,6 +465,7 @@ impl LiveProbeEngine {
     }
 
     fn resolve_official_station_name(
+        host: &dyn RuntimeHost,
         cache: &FxHashMap<u32, String>,
         st_native_hash: u32,
         db: &SubtitleDatabase,
@@ -437,9 +474,9 @@ impl LiveProbeEngine {
         if let Some(name) = cache.get(&st_native_hash) {
             return Some(name.clone());
         }
-        if tracklist_ptr > 0x1_0000_0000 && is_readable(tracklist_ptr, 0x200) {
+        if tracklist_ptr > 0x1_0000_0000 && is_readable(host, tracklist_ptr, 0x200) {
             let mut buf = [0u8; 0x200];
-            if read_bytes(tracklist_ptr, &mut buf) {
+            if read_bytes(host, tracklist_ptr, &mut buf) {
                 for entry in buf.as_chunks::<0x20>().0 {
                     let bank_hash = u32::from_le_bytes(entry[0x14..0x18].try_into().unwrap());
                     // Ignore cross-station transition context hashes (to_news / to_ads)
@@ -460,32 +497,32 @@ impl LiveProbeEngine {
 
     /// Lock-free pure-memory mirror of `audRadioTrackSlot::GetPlayTime (vtable[17], 0x51D3B90)`:
     /// `max((*clock_table[clock_id] - slot+0x80) + slot+0x88, 0.0)` with zero game calls or locks.
-    fn read_slot_play_time_sec(&self, sp: usize) -> Option<f64> {
-        let start_time = read_copy::<f64>(sp + 0x80)?;
+    fn read_slot_play_time_sec(&self, host: &dyn RuntimeHost, sp: usize) -> Option<f64> {
+        let start_time = read_copy::<f64>(host, sp + 0x80)?;
         if !start_time.is_finite() || start_time < 0.0 {
             return None;
         }
-        let clock_mgr_base = read_ptr(self.anchors.g_radio_clock_mgr_slot?)?;
+        let clock_mgr_base = read_ptr(host, self.anchors.g_radio_clock_mgr_slot?)?;
         if clock_mgr_base < 0x1_0000_0000 {
             return None;
         }
-        let clock_ref = read_ptr(sp + 0x78)?;
+        let clock_ref = read_ptr(host, sp + 0x78)?;
         if clock_ref < 0x1_0000_0000 {
             return None;
         }
-        let clock_id = read_copy::<u16>(clock_ref + 0x08)?;
+        let clock_id = read_copy::<u16>(host, clock_ref + 0x08)?;
         if clock_id == 0xFFFF || clock_id > 0xCC {
             return None;
         }
         let entry = clock_mgr_base + 0x1660 + (clock_id as usize) * 0x468;
-        if read_copy::<u8>(entry + 0x3490)? == 0 {
+        if read_copy::<u8>(host, entry + 0x3490)? == 0 {
             return None;
         }
-        let now_sec = read_copy::<f64>(entry + 0x3030)?;
+        let now_sec = read_copy::<f64>(host, entry + 0x3030)?;
         if !now_sec.is_finite() {
             return None;
         }
-        let offset_sec = read_copy::<f64>(sp + 0x88).unwrap_or(0.0);
+        let offset_sec = read_copy::<f64>(host, sp + 0x88).unwrap_or(0.0);
         let off = if offset_sec.is_finite() {
             offset_sec
         } else {
@@ -496,6 +533,7 @@ impl LiveProbeEngine {
 
     fn poll_radio(
         &mut self,
+        host: &dyn RuntimeHost,
         db: Option<&SubtitleDatabase>,
         cfg: &LeonidaConfig,
         snapshot: &mut HudSnapshot,
@@ -517,30 +555,24 @@ impl LiveProbeEngine {
         let mut track_meta_ptr: usize = 0;
 
         if let Some(mgr_slot) = self.anchors.g_radio_manager_slot {
-            if let Some(mgr) = read_ptr(mgr_slot) {
+            if let Some(mgr) = read_ptr(host, mgr_slot) {
                 if mgr > 0x1_0000_0000 {
                     // Resolve player's audRadioAudioEntity* lock-free via 0x4FD4560 (fallback: mgr+0x0F90)
                     let ent = if let Some(fn_ent_addr) = self.anchors.fn_get_player_radio_entity {
-                        unsafe {
-                            let f: unsafe extern "C" fn(
-                                *mut core::ffi::c_void,
-                            )
-                                -> *mut core::ffi::c_void = core::mem::transmute(fn_ent_addr);
-                            f(mgr as *mut core::ffi::c_void) as usize
-                        }
+                        unsafe { host.call_win64(fn_ent_addr, &[mgr as u64]) }.unwrap_or(0) as usize
                     } else {
-                        read_ptr(mgr + 0x0F90).unwrap_or(0)
+                        read_ptr(host, mgr + 0x0F90).unwrap_or(0)
                     };
 
-                    if ent > 0x1_0000_0000 && is_readable(ent, 0x3E0) {
+                    if ent > 0x1_0000_0000 && is_readable(host, ent, 0x3E0) {
                         // Lock-free engine-on / radio-on gate verified from 0x4FD4560 + 0x4C064C0:
                         // +0x3D7 == 0 when radio is off or vehicle engine hasn't powered the radio;
                         // +0x38C == 0 (OFF) or 3 (retuning).
-                        let powered_on = read_copy::<u8>(ent + 0x3D7).unwrap_or(0) != 0;
-                        let radio_state = read_copy::<u32>(ent + 0x38C).unwrap_or(0);
+                        let powered_on = read_copy::<u8>(host, ent + 0x3D7).unwrap_or(0) != 0;
+                        let radio_state = read_copy::<u32>(host, ent + 0x38C).unwrap_or(0);
                         let retuning = radio_state == 3;
                         if powered_on && radio_state != 0 && !retuning {
-                            let st = read_ptr(ent + 0x01C0).unwrap_or(0);
+                            let st = read_ptr(host, ent + 0x01C0).unwrap_or(0);
                             if st > 0x1_0000_0000 {
                                 station_ptr = st;
                                 radio_audible = true;
@@ -548,14 +580,14 @@ impl LiveProbeEngine {
                         }
                     }
 
-                    if station_ptr != 0 && is_readable(station_ptr, 0x3B0) {
+                    if station_ptr != 0 && is_readable(host, station_ptr, 0x3B0) {
                         // Resolve station index from mgr+0x40 array (lock-free linear scan, <= 256 ptrs)
                         let station_count =
-                            read_copy::<u32>(mgr + 0x840).unwrap_or(0).min(256) as usize;
+                            read_copy::<u32>(host, mgr + 0x840).unwrap_or(0).min(256) as usize;
                         if station_count > 0 {
                             let mut raw = [0u8; 256 * std::mem::size_of::<usize>()];
                             let bytes = station_count * std::mem::size_of::<usize>();
-                            if read_bytes(mgr + 0x40, &mut raw[..bytes]) {
+                            if read_bytes(host, mgr + 0x40, &mut raw[..bytes]) {
                                 if let Some(pos) = raw[..bytes]
                                     .as_chunks::<{ std::mem::size_of::<usize>() }>()
                                     .0
@@ -567,24 +599,24 @@ impl LiveProbeEngine {
                             }
                         }
 
-                        if let Some(meta) = read_ptr(station_ptr + 0x360) {
+                        if let Some(meta) = read_ptr(host, station_ptr + 0x360) {
                             if meta > 0x1_0000_0000 {
-                                st_native_hash = read_copy::<u32>(meta + 0x08).unwrap_or(0);
+                                st_native_hash = read_copy::<u32>(host, meta + 0x08).unwrap_or(0);
                             }
                         }
-                        track_meta_ptr = read_ptr(station_ptr + 0x370).unwrap_or(0);
-                        let play_a = read_copy::<f64>(station_ptr + 0x390).unwrap_or(0.0);
-                        let play_b = read_copy::<f64>(station_ptr + 0x398).unwrap_or(0.0);
+                        track_meta_ptr = read_ptr(host, station_ptr + 0x370).unwrap_or(0);
+                        let play_a = read_copy::<f64>(host, station_ptr + 0x390).unwrap_or(0.0);
+                        let play_b = read_copy::<f64>(host, station_ptr + 0x398).unwrap_or(0.0);
                         let mut best_score: i32 = -1;
                         let mut slot_diag: [(usize, u32, f64, f64, f64, usize); 4] =
                             [(0, 0, -1.0, 0.0, 0.0, 0); 4];
                         for (i, diagnostic) in slot_diag.iter_mut().enumerate() {
-                            let sp = read_ptr(station_ptr + 0x020 + i * 8).unwrap_or(0);
-                            if sp > 0x1_0000_0000 && is_readable(sp, 0x360) {
-                                let st_state = read_copy::<u32>(sp + 0x94).unwrap_or(0);
-                                let t80 = read_copy::<f64>(sp + 0x80).unwrap_or(0.0);
-                                let dur_stream = read_copy::<f64>(sp + 0x350).unwrap_or(0.0);
-                                let stream318 = read_ptr(sp + 0x318).unwrap_or(0);
+                            let sp = read_ptr(host, station_ptr + 0x020 + i * 8).unwrap_or(0);
+                            if sp > 0x1_0000_0000 && is_readable(host, sp, 0x360) {
+                                let st_state = read_copy::<u32>(host, sp + 0x94).unwrap_or(0);
+                                let t80 = read_copy::<f64>(host, sp + 0x80).unwrap_or(0.0);
+                                let dur_stream = read_copy::<f64>(host, sp + 0x350).unwrap_or(0.0);
+                                let stream318 = read_ptr(host, sp + 0x318).unwrap_or(0);
                                 // +0x88 already contributes to the play time as a tune-in
                                 // offset. It cannot tell us when the program ends.
                                 let dur = if dur_stream > 1.0 && dur_stream < MAX_RADIO_SECONDS {
@@ -592,7 +624,7 @@ impl LiveProbeEngine {
                                 } else {
                                     0.0
                                 };
-                                let play_t = self.read_slot_play_time_sec(sp);
+                                let play_t = self.read_slot_play_time_sec(host, sp);
                                 *diagnostic =
                                     (sp, st_state, play_t.unwrap_or(-1.0), dur, t80, stream318);
 
@@ -626,7 +658,8 @@ impl LiveProbeEngine {
                                     slot_clock =
                                         play_t.filter(|t| (0.0..MAX_RADIO_SECONDS).contains(t));
                                     slot_duration = dur;
-                                    active_slot_track_meta = read_ptr(sp + 0x2F0).unwrap_or(0);
+                                    active_slot_track_meta =
+                                        read_ptr(host, sp + 0x2F0).unwrap_or(0);
                                     active_slot_stream = stream318;
                                 }
                             }
@@ -667,11 +700,11 @@ impl LiveProbeEngine {
             if base <= 0x1_0000_0000 {
                 return None;
             }
-            read_ptr(base.checked_add(offset)?).filter(|&p| p > 0x1_0000_0000)
+            read_ptr(host, base.checked_add(offset)?).filter(|&p| p > 0x1_0000_0000)
         };
         let entry = pointer_at(active_slot_ptr, 0x2F8);
         let entry_hash = entry
-            .and_then(|p| read_copy::<u32>(p.checked_add(8)?))
+            .and_then(|p| read_copy::<u32>(host, p.checked_add(8)?))
             .unwrap_or(0);
         // Entry hashes and stream IDs are different namespaces. Keep an exact
         // music recording authoritative even if a local map claims its key.
@@ -688,7 +721,7 @@ impl LiveProbeEngine {
         let cur_dur_ms = (slot_duration * 1000.0).round() as u32;
         let stream_id_raw = pointer_at(active_slot_stream, 0x48)
             .and_then(|p| pointer_at(p, 0xC0))
-            .and_then(|p| read_copy::<u32>(p.checked_add(4)?))
+            .and_then(|p| read_copy::<u32>(host, p.checked_add(4)?))
             .unwrap_or(0);
         let key = RadioTrackKey {
             station_idx: st_idx,
@@ -710,6 +743,7 @@ impl LiveProbeEngine {
             self.active_radio = None;
             self.resolved_station_name = db.and_then(|d| {
                 Self::resolve_official_station_name(
+                    host,
                     &self.station_name_cache,
                     st_native_hash,
                     d,
@@ -829,7 +863,7 @@ impl LiveProbeEngine {
                     "[RADIO] idx={st_idx} name=\"{st_log_label}\" hash=0x{st_native_hash:08X} st=0x{station_ptr:X} activeSlot=0x{active_slot_ptr:X} pos={slot_play_pos:.2}s/{slot_duration:.3}s p2F8=0x{p2f8:X}(h=0x{entry_hash:08X}) stream318=0x{active_slot_stream:X}(sid=0x{stream_id_raw:08X})"
                 ));
                 if let Some(ptr) = entry {
-                    self.logger.inspect_radio_subobject(db, ptr);
+                    self.logger.inspect_radio_subobject(host, db, ptr);
                 }
             } else if program.is_none()
                 && self.active_music.is_none()
@@ -855,7 +889,7 @@ impl LiveProbeEngine {
             && (program.is_none() || slot_play_pos < slot_duration)
             && (slot_duration <= 1.0 || slot_play_pos <= slot_duration + 1.0);
 
-        if !natives::is_live_world_cam_rendering() {
+        if !natives::is_live_world_cam_rendering(host) {
             snapshot.lyrics.visible = false;
             snapshot.radio_caption.visible = false;
             return format!("Radio:{st_log_label} (cutscene)");
@@ -901,7 +935,7 @@ fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option
     Some(elapsed.as_secs_f32())
 }
 
-fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
+pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
     snapshot.native_subtitle_size = native_size;
     snapshot.radio_caption = RadioCaptionState {
         visible: true,

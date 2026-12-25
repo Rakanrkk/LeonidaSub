@@ -10,6 +10,22 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE;
 
 const WIDTH: f32 = 620.0;
 const ROW: f32 = 56.0;
+const MAX_ROWS_BASE_HEIGHT: f32 = 448.0;
+
+pub(crate) fn panel_row_metrics(row_count: usize) -> (f32, f32, f32) {
+    let row_h = if row_count > 8 {
+        (MAX_ROWS_BASE_HEIGHT / row_count as f32).floor().max(38.0)
+    } else {
+        ROW
+    };
+    let first_y = if row_count > 8 { 164.0 } else { 171.0 };
+    let height = if row_count > 8 {
+        214.0 + row_h * row_count as f32
+    } else {
+        222.0 + row_h * row_count as f32
+    };
+    (row_h, first_y, height)
+}
 const WHITE: u32 = 0xF4F8FB;
 const MUTED: u32 = 0xB0BDCB;
 const MINT: u32 = 0x70E6CE;
@@ -99,7 +115,7 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn paint(&self, view: &PanelView, height: f32) -> Result<()> {
+    fn paint(&self, view: &PanelView, row_h: f32, first_y: f32, height: f32) -> Result<()> {
         use TextAlign::*;
         self.fill([0., 0., WIDTH, height], 16., 0x101922, 0.97)?;
         self.fill([30., 26., 42., 30.], 6., MINT, 1.)?;
@@ -139,12 +155,15 @@ impl Canvas<'_> {
                 self.fill([x, 128., tab_width, 3.5], 1.5, MINT, 1.)?;
             }
         }
+        let row_font = if row_h < 50.0 { 19.0 } else { 21.0 };
+        let bar_h = (row_h - 4.0).max(34.0);
+        let accent_h = (bar_h * 0.62).round();
         for (i, row) in view.rows.iter().enumerate() {
-            let y = 171. + ROW * i as f32;
+            let y = first_y + row_h * i as f32;
             let selected = i == view.selected;
             if selected {
-                self.fill([16., y - 26., 588., 52.], 7., ACTIVE, 1.)?;
-                self.fill([16., y - 16., 4., 32.], 2., MINT, 1.)?;
+                self.fill([16., y - bar_h * 0.5, 588., bar_h], 7., ACTIVE, 1.)?;
+                self.fill([16., y - accent_h * 0.5, 4., accent_h], 2., MINT, 1.)?;
             }
             let text_color = if selected { WHITE } else { 0xDAE4EA };
             let value_color = if selected || row.switch == Some(true) {
@@ -152,7 +171,7 @@ impl Canvas<'_> {
             } else {
                 WHITE
             };
-            self.line(row.label, [34., y, 267.], 21., Left, text_color)?;
+            self.line(row.label, [34., y, 267.], row_font, Left, text_color)?;
             let channel = !row.language.is_empty();
             if channel {
                 self.line(&row.language, [298., y, 114.], 16., Center, MUTED)?;
@@ -170,10 +189,16 @@ impl Canvas<'_> {
                     if on { 0x123632 } else { WHITE },
                     1.,
                 )?;
-                self.line(&row.value, [344., y, 180.], 20., Right, value_color)?;
+                self.line(
+                    &row.value,
+                    [344., y, 180.],
+                    row_font - 1.0,
+                    Right,
+                    value_color,
+                )?;
             } else {
                 let x = if channel { 418. } else { 312. };
-                self.line(&row.value, [x, y, 586. - x], 21., Right, value_color)?;
+                self.line(&row.value, [x, y, 586. - x], row_font, Right, value_color)?;
             }
         }
 
@@ -203,7 +228,7 @@ pub(crate) fn draw(
     w: f32,
     h: f32,
 ) -> Result<()> {
-    let height = 222. + ROW * view.rows.len() as f32;
+    let (row_h, first_y, height) = panel_row_metrics(view.rows.len());
     let scale = (h / 1080.)
         .max(0.80)
         .min(w / (WIDTH + 48.))
@@ -216,5 +241,5 @@ pub(crate) fn draw(
         x: ((w - WIDTH * scale) * 0.5).round(),
         y: ((h - height * scale) * 0.5).round(),
     };
-    canvas.paint(view, height)
+    canvas.paint(view, row_h, first_y, height)
 }

@@ -109,7 +109,7 @@ impl Broadcasts<'_> {
         let speaker = if crate::text::has_cjk(lines.0) {
             "警频"
         } else {
-            "Dispatch"
+            view.locale().text(leonida_core::i18n::Message::Police)
         };
         self.draw(Line {
             lines,

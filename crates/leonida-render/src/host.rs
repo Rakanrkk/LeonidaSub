@@ -58,6 +58,7 @@ pub struct OverlayHostOptions {
 #[derive(Debug, Clone)]
 pub struct OverlayInitReport {
     pub backend: RenderBackend,
+    pub fallbacks: Vec<String>,
     pub display_info: DisplayColorInfo,
     pub os_sdr_white_nits: f32,
     pub width: u32,
@@ -485,45 +486,69 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = (|| -> Result<(HWND, HMODULE, OverlayRenderer, RECT, RenderBackend)> {
+    let result = (|| -> Result<(HWND, HMODULE, OverlayRenderer, RECT, RenderBackend, Vec<String>)> {
         let rect = resolve_target_rect(options.target_hwnd)
             .map(inset_overlay_rect)
             .context("No drawable client area")?;
         let initial_cfg = config.read().clone();
-        let backend = options
+        let requested = options
             .backend_override
             .unwrap_or(initial_cfg.render.backend);
-        let (hwnd, class_module) = create_overlay_window(rect, options.target_hwnd, backend)?;
-        cleanup_orphaned_dcomp_windows(hwnd);
-        let renderer = OverlayRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr, backend)
-            .inspect_err(|_| destroy_overlay_window(hwnd, class_module))?;
-        Ok((hwnd, class_module, renderer, rect, backend))
+        let probe = crate::vicehook_backend::EnvironmentProbe::detect(false);
+        let candidates = crate::vicehook_backend::backend_fallback_chain(requested, &probe);
+        let mut fallbacks = Vec::new();
+        let mut last_err = None;
+        for candidate in candidates {
+            let (hwnd, class_module) =
+                match create_overlay_window(rect, options.target_hwnd, candidate) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        fallbacks.push(format!("{}: {err:#}", candidate.as_str()));
+                        last_err = Some(err);
+                        continue;
+                    }
+                };
+            cleanup_orphaned_dcomp_windows(hwnd);
+            match OverlayRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr, candidate) {
+                Ok(renderer) => {
+                    return Ok((hwnd, class_module, renderer, rect, candidate, fallbacks));
+                }
+                Err(err) => {
+                    destroy_overlay_window(hwnd, class_module);
+                    fallbacks.push(format!("{}: {err:#}", candidate.as_str()));
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No overlay backend available")))
     })();
 
-    let (mut hwnd, mut class_module, renderer, mut last_rect, mut active_backend) = match result {
-        Ok(ok) => {
-            overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
-            _alive_guard.0.store(true, Ordering::Release);
-            let report = OverlayInitReport {
-                backend: ok.4,
-                display_info: ok.2.display_info(),
-                os_sdr_white_nits: ok.2.os_sdr_white_nits(),
-                width: (ok.3.right - ok.3.left).max(1) as u32,
-                height: (ok.3.bottom - ok.3.top).max(1) as u32,
-                native_font_family: ok.2.native_font_family().to_string(),
-                ui_font_family: ok.2.ui_font_family().to_string(),
-            };
-            if init_tx.send(Ok(report)).is_err() {
-                stop_flag.store(true, Ordering::Release);
+    let (mut hwnd, mut class_module, renderer, mut last_rect, mut active_backend, _fallbacks) =
+        match result {
+            Ok(ok) => {
+                overlay_hwnd_slot.store(ok.0 .0 as usize, Ordering::Release);
+                _alive_guard.0.store(true, Ordering::Release);
+                let report = OverlayInitReport {
+                    backend: ok.4,
+                    fallbacks: ok.5.clone(),
+                    display_info: ok.2.display_info(),
+                    os_sdr_white_nits: ok.2.os_sdr_white_nits(),
+                    width: (ok.3.right - ok.3.left).max(1) as u32,
+                    height: (ok.3.bottom - ok.3.top).max(1) as u32,
+                    native_font_family: ok.2.native_font_family().to_string(),
+                    ui_font_family: ok.2.ui_font_family().to_string(),
+                };
+                if init_tx.send(Ok(report)).is_err() {
+                    stop_flag.store(true, Ordering::Release);
+                }
+                ok
             }
-            ok
-        }
-        Err(err) => {
-            let _ = init_tx.send(Err(err));
-            unsafe { CoUninitialize() };
-            return;
-        }
-    };
+            Err(err) => {
+                let _ = init_tx.send(Err(err));
+                unsafe { CoUninitialize() };
+                return;
+            }
+        };
 
     let start_time = Instant::now();
     let pacer = HighResPacer::new();

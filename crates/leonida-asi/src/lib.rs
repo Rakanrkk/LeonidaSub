@@ -12,11 +12,18 @@ use crate::input::on_keyboard;
 use crate::lifetime::{retain_module, PauseWatch};
 use crate::loader::Loader;
 use crate::window::{find_game_window, resolve_module_dir};
-use leonida_core::config::{ConfigWatcher, LeonidaConfig};
+use leonida_core::config::{ConfigWatcher, LeonidaConfig, RenderBackend};
+use leonida_core::controls::Chord;
+use leonida_core::diag::{format_diagnostic_report, DiagnosticReportInput};
+use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::{Event, Settings};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_probe::{LiveProbeEngine, ResolvedAnchors};
-use leonida_render::{emergency_hide_overlay_hwnd, OverlayHost, OverlayHostOptions};
+use leonida_render::{
+    emergency_hide_overlay_hwnd, resolve_auto_backend, EnvironmentProbe, OverlayHost,
+    OverlayHostOptions, VicehookRenderer, VicehookTextureOps,
+};
+use leonida_vicehook::abi::{VH_BLOCK_KEYBOARD, VH_BLOCK_PAD_NAV};
 use leonida_vicehook::{ViceHook, ViceHookHost};
 use parking_lot::RwLock;
 use std::path::PathBuf;
@@ -40,6 +47,35 @@ static IS_PRIMARY_INSTANCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_OPEN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+const XINPUT_PAD_NAV_MASK: u32 = 0x330F;
+
+unsafe extern "C" fn on_pause_row_selected(_id: core::ffi::c_int, _ctx: *mut core::ffi::c_void) {
+    PAUSE_OPEN_REQUESTED.store(true, Ordering::Release);
+}
+
+struct VicehookBackendOps {
+    vh: &'static ViceHook,
+}
+
+impl VicehookTextureOps for VicehookBackendOps {
+    fn create_texture_from_pixels(&mut self, bgra: &[u32], width: i32, height: i32) -> Option<i32> {
+        self.vh.create_texture_from_pixels(bgra, width, height)
+    }
+
+    fn set_texture_pixels(&mut self, texture: i32, bgra: &[u32], width: i32, height: i32) -> bool {
+        self.vh.set_texture_pixels(texture, bgra, width, height)
+    }
+
+    fn release_texture(&mut self, texture: i32) {
+        self.vh.release_texture(texture);
+    }
+
+    fn draw_image(&mut self, texture: i32, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
+        self.vh.draw_image(texture, x, y, w, h, opacity);
+    }
+}
 
 /// Acquire a process-wide named Win32 semaphore (`Local\LeonidaSub_Singleton_<pid>`) so that
 /// if ViceHook or dual ASI loaders load two copies of `LeonidaSub.asi` into the same game process,
@@ -104,9 +140,17 @@ struct Session {
     pause_watch: Option<PauseWatch>,
     hidden_until: Option<Instant>,
     overlay: Option<OverlayHost>,
+    vicehook_renderer: Option<VicehookRenderer<VicehookBackendOps>>,
+    active_backend: RenderBackend,
+    backend_fallbacks: Vec<String>,
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
+    input_owner_id: Option<i32>,
+    pause_row_id: Option<i32>,
+    last_pad_buttons: u16,
+    last_frame_at: Instant,
+    diag_notice: Option<(Message, bool)>,
 }
 
 impl Session {
@@ -157,7 +201,7 @@ impl Session {
         let pause_watch = PauseWatch::new()
             .map_err(|e| engine.logger.line(&format!("Pause watch unavailable: {e}")))
             .ok();
-        Self {
+        let mut session = Self {
             asi_dir,
             cfg_watcher,
             last_cfg_poll: Instant::now(),
@@ -172,10 +216,162 @@ impl Session {
             pause_watch,
             hidden_until: None,
             overlay: None,
+            vicehook_renderer: None,
+            active_backend: current_cfg.render.backend,
+            backend_fallbacks: Vec::new(),
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
+            input_owner_id: None,
+            pause_row_id: None,
+            last_pad_buttons: 0,
+            last_frame_at: Instant::now(),
+            diag_notice: None,
+        };
+        session.sync_pause_row(vh);
+        session
+    }
+
+    fn sync_pause_row(&mut self, vh: &ViceHook) {
+        if self.cfg.general.pause_menu_entry {
+            if self.pause_row_id.is_none() {
+                let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+                let label = locale.text(Message::Panel);
+                self.pause_row_id = unsafe {
+                    vh.pause_row_add(
+                        "LeonidaSub",
+                        label,
+                        on_pause_row_selected,
+                        core::ptr::null_mut(),
+                    )
+                };
+            }
+        } else if let Some(id) = self.pause_row_id.take() {
+            vh.pause_row_remove(id);
         }
+    }
+
+    fn sync_input_isolation(&mut self, vh: &ViceHook) {
+        let module = HMODULE(ASI_MODULE_RAW.load(Ordering::Relaxed) as *mut _);
+        if self.settings.open {
+            if self.input_owner_id.is_none() {
+                self.input_owner_id =
+                    vh.input_owner_push(module, "LeonidaSub", VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+            }
+            vh.hold_game_pad(module, "LeonidaSub", XINPUT_PAD_NAV_MASK);
+        } else {
+            if let Some(id) = self.input_owner_id.take() {
+                vh.input_owner_pop(id);
+            }
+            self.last_pad_buttons = 0;
+        }
+    }
+
+    fn poll_gamepad_nav(&mut self, vh: &ViceHook) -> Vec<Chord> {
+        if !self.settings.open {
+            self.last_pad_buttons = 0;
+            return Vec::new();
+        }
+        let Some(pad) = vh.get_pad_state() else {
+            return Vec::new();
+        };
+        let pressed = pad.buttons & !self.last_pad_buttons;
+        self.last_pad_buttons = pad.buttons;
+        if pressed == 0 {
+            return Vec::new();
+        }
+        let map: &[(u16, u32)] = &[
+            (0x0001, 0xcb), // DPAD_UP
+            (0x0002, 0xcc), // DPAD_DOWN
+            (0x0004, 0xcd), // DPAD_LEFT
+            (0x0008, 0xce), // DPAD_RIGHT
+            (0x0100, 0xc7), // LB
+            (0x0200, 0xc8), // RB
+            (0x1000, 0xc3), // A
+            (0x2000, 0xc4), // B
+        ];
+        map.iter()
+            .filter_map(|&(bit, vk)| ((pressed & bit) != 0).then_some(Chord { vk, mods: 0 }))
+            .collect()
+    }
+
+    fn export_diagnostics(&mut self, vh: &ViceHook) {
+        let health = self.engine.anchors.channel_health();
+        let map_health = |h: leonida_probe::ProbeChannelHealth| match h {
+            leonida_probe::ProbeChannelHealth::Active => leonida_core::diag::ChannelHealth::Active,
+            leonida_probe::ProbeChannelHealth::Degraded(r) => {
+                leonida_core::diag::ChannelHealth::Degraded(r)
+            }
+            leonida_probe::ProbeChannelHealth::Disabled(m) => {
+                leonida_core::diag::ChannelHealth::Disabled(m)
+            }
+        };
+        let channels = vec![
+            (
+                "Radio & Lyrics".into(),
+                self.cfg.general.language.clone(),
+                map_health(health.radio_lyrics),
+            ),
+            (
+                "Pedestrians".into(),
+                self.cfg.general.language.clone(),
+                map_health(health.pedestrians),
+            ),
+            (
+                "Police".into(),
+                self.cfg.general.language.clone(),
+                map_health(health.police),
+            ),
+        ];
+        let log_path = self.asi_dir.join("LeonidaSub.probe.log");
+        let probe_log_tail = std::fs::read_to_string(&log_path)
+            .map(|s| {
+                let lines: Vec<String> = s.lines().map(str::to_owned).collect();
+                let start = lines.len().saturating_sub(40);
+                lines[start..].to_vec()
+            })
+            .unwrap_or_default();
+        let host_loader = format!(
+            "{} (hook=0x{:X}, build={})",
+            vh.layer_name().unwrap_or_else(|| "unknown/0.3.x".into()),
+            vh.hook_version(),
+            vh.hook_build().unwrap_or_else(|| "n/a".into()),
+        );
+        let input = DiagnosticReportInput {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            os_summary: format!("Windows ({})", std::env::consts::ARCH),
+            host_loader,
+            requested_backend: self.cfg.render.backend.as_str().to_string(),
+            active_backend: self.active_backend.as_str().to_string(),
+            backend_fallbacks: self.backend_fallbacks.clone(),
+            ui_language: self.cfg.general.ui_language.clone(),
+            subtitle_language: self.cfg.general.language.clone(),
+            channels,
+            anchor_rvas: Vec::new(),
+            probe_log_tail,
+            known_paths: vec![(
+                self.asi_dir.to_string_lossy().into_owned(),
+                "<MODS_DIR>".into(),
+            )],
+            issues_url: "https://github.com/Rakanrkk/LeonidaSub/issues".into(),
+        };
+        let report = format_diagnostic_report(&input);
+        let out_path = self.asi_dir.join("LeonidaSub.diag.txt");
+        match std::fs::write(&out_path, report) {
+            Ok(()) => {
+                self.diag_notice = Some((Message::DiagSaved, false));
+                self.engine
+                    .logger
+                    .line("Diagnostics exported to LeonidaSub.diag.txt");
+            }
+            Err(err) => {
+                self.diag_notice = Some((Message::DiagError, true));
+                self.engine
+                    .logger
+                    .line(&format!("Diagnostics export failed: {err}"));
+            }
+        }
+        self.current_snap.settings = None;
     }
 
     fn apply_config(&mut self, next: LeonidaConfig, force_reload: bool) {
@@ -203,46 +399,72 @@ impl Session {
         }
     }
 
-    fn process_input(&mut self, in_view: bool) -> bool {
+    fn process_input(&mut self, vh: &ViceHook, in_view: bool) -> bool {
         let mut force_reload = false;
         let mut dump = false;
-        match input::take(in_view) {
+        let mut export_diag = false;
+
+        if PAUSE_OPEN_REQUESTED.swap(false, Ordering::AcqRel) {
+            self.settings.open = true;
+            self.diag_notice = None;
+            self.current_snap.settings = None;
+            input::update(&self.cfg.hotkeys, true);
+        }
+
+        let mut keys = match input::take(in_view) {
             None if self.settings.open => {
                 self.settings.dismiss();
+                self.diag_notice = None;
                 self.current_snap.settings = None;
                 input::update(&self.cfg.hotkeys, false);
+                Vec::new()
             }
-            Some(keys) if !keys.is_empty() => {
-                let installed = self
-                    .loader
-                    .active
-                    .as_ref()
-                    .map_or(&[][..], |db| db.stats.available_languages.as_slice());
-                let mut next = self.cfg.clone();
-                let mut changed = false;
-                for key in keys {
-                    match self.settings.input(key, &mut next, installed) {
-                        Event::None => (),
-                        Event::Preview => self.preview = !self.preview,
-                        Event::Reload => force_reload = true,
-                        Event::Dump | Event::ExportDiag => dump = true,
-                        Event::Changed => changed = true,
+            Some(k) => k,
+            None => Vec::new(),
+        };
+        keys.extend(self.poll_gamepad_nav(vh));
+
+        if !keys.is_empty() {
+            let installed = self
+                .loader
+                .active
+                .as_ref()
+                .map_or(&[][..], |db| db.stats.available_languages.as_slice());
+            let mut next = self.cfg.clone();
+            let mut changed = false;
+            self.diag_notice = None;
+            for key in keys {
+                match self.settings.input(key, &mut next, installed) {
+                    Event::None => (),
+                    Event::Preview => self.preview = !self.preview,
+                    Event::Reload => force_reload = true,
+                    Event::Dump => dump = true,
+                    Event::ExportDiag => {
+                        dump = true;
+                        export_diag = true;
+                    }
+                    Event::Changed => changed = true,
+                }
+            }
+            if changed {
+                match self.cfg_watcher.persist(&self.cfg, &next) {
+                    Ok(()) => {
+                        self.apply_config(next, false);
+                        self.sync_pause_row(vh);
+                    }
+                    Err(e) => {
+                        self.settings.save_failed();
+                        self.config_error("save", e);
                     }
                 }
-                if changed {
-                    match self.cfg_watcher.persist(&self.cfg, &next) {
-                        Ok(()) => self.apply_config(next, false),
-                        Err(e) => {
-                            self.settings.save_failed();
-                            self.config_error("save", e);
-                        }
-                    }
-                }
-                self.current_snap.settings = None;
-                input::update(&self.cfg.hotkeys, self.settings.open);
             }
-            _ => (),
+            self.current_snap.settings = None;
+            input::update(&self.cfg.hotkeys, self.settings.open);
         }
+        if export_diag {
+            self.export_diagnostics(vh);
+        }
+        self.sync_input_isolation(vh);
         if force_reload || self.last_cfg_poll.elapsed().as_secs() >= 1 {
             self.last_cfg_poll = Instant::now();
             let result = if force_reload {
@@ -297,10 +519,36 @@ impl Session {
             }
         }
         if self.overlay.is_none()
+            && self.vicehook_renderer.is_none()
             && (self.cfg.general.enabled || self.settings.open || self.preview)
             && Instant::now() >= self.next_overlay_retry_at
         {
-            if let Some(target_hwnd) = find_game_window() {
+            let probe = EnvironmentProbe::detect(vh.supports_pixel_textures());
+            let prefer_vicehook = self.cfg.render.backend == RenderBackend::Vicehook
+                || (self.cfg.render.backend == RenderBackend::Auto
+                    && resolve_auto_backend(&probe) == RenderBackend::Vicehook);
+
+            if prefer_vicehook && vh.supports_pixel_textures() {
+                if let Ok(vh_ref) = ViceHook::init() {
+                    match VicehookRenderer::new(
+                        VicehookBackendOps { vh: vh_ref },
+                        1920,
+                        1080,
+                        &self.cfg,
+                    ) {
+                        Ok(renderer) => {
+                            self.active_backend = RenderBackend::Vicehook;
+                            self.last_overlay_error = None;
+                            engine.logger.line("Overlay: VicehookRenderer active");
+                            self.vicehook_renderer = Some(renderer);
+                        }
+                        Err(err) => {
+                            self.backend_fallbacks.push(format!("vicehook: {err:#}"));
+                            self.next_overlay_retry_at = Instant::now() + Duration::from_secs(3);
+                        }
+                    }
+                }
+            } else if let Some(target_hwnd) = find_game_window() {
                 match OverlayHost::start(
                     Arc::new(RwLock::new(HudSnapshot::default())),
                     Arc::clone(&self.overlay_config),
@@ -312,6 +560,8 @@ impl Session {
                 ) {
                     Ok(overlay) => {
                         let rep = overlay.init_report().clone();
+                        self.active_backend = rep.backend;
+                        self.backend_fallbacks = rep.fallbacks.clone();
                         OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
                         engine.logger.line(&format!(
                             "Overlay: host OK backend={} hwnd=0x{:X} {}x{} hdr={} os_white={:.1}nits fonts=({}/{})",
@@ -365,7 +615,7 @@ impl Session {
             && self
                 .hidden_until
                 .is_none_or(|until| Instant::now() >= until);
-        let force_dump = self.process_input(in_view);
+        let force_dump = self.process_input(vh, in_view);
         let smoke_on = self.preview;
         let visible = self.cfg.general.enabled && in_view;
         let engine = &mut self.engine;
@@ -403,16 +653,46 @@ impl Session {
                 .active
                 .as_ref()
                 .map(|db| &db.stats.channel_languages);
-            self.current_snap.settings = Some(self.settings.view(
+            let mut view = self.settings.view(
                 &self.cfg,
                 input::system_locale(),
                 channels.unwrap_or(&Default::default()),
-            ));
+            );
+            if let Some((msg, is_err)) = self.diag_notice {
+                let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+                view.notice = Some((locale.text(msg), is_err));
+            }
+            self.current_snap.settings = Some(view);
         }
-        if let Some(overlay) = &self.overlay {
+        let dt_sec = self
+            .last_frame_at
+            .elapsed()
+            .as_secs_f32()
+            .clamp(0.001, 0.25);
+        self.last_frame_at = Instant::now();
+        if let Some(renderer) = &mut self.vicehook_renderer {
+            if let Err(err) = renderer.render_frame(&self.current_snap, &self.cfg, dt_sec) {
+                engine
+                    .logger
+                    .line(&format!("[OVERLAY_ERR] VicehookRenderer: {err:#}"));
+            }
+        } else if let Some(overlay) = &self.overlay {
             overlay.submit(self.current_snap.clone(), smoke_on, force_dump);
             if let Some(watch) = &self.pause_watch {
                 watch.pulse();
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(vh) = ViceHook::get() {
+            if let Some(id) = self.input_owner_id.take() {
+                vh.input_owner_pop(id);
+            }
+            if let Some(id) = self.pause_row_id.take() {
+                vh.pause_row_remove(id);
             }
         }
     }

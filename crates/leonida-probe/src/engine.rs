@@ -256,10 +256,18 @@ impl LiveProbeEngine {
         begin_frame();
         let was_preview = std::mem::replace(&mut self.preview_active, smoke_preview);
         if smoke_preview {
+            let preview_locale = leonida_core::i18n::Locale::resolve(
+                &cfg.general.ui_language,
+                &cfg.general.language,
+            );
             if !was_preview || snapshot.native_subtitle_size != cfg.npc.native_subtitle_size {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
                 self.npc.clear();
-                fill_smoke_preview_snapshot(snapshot, cfg.npc.native_subtitle_size);
+                fill_smoke_preview_snapshot_for_locale(
+                    snapshot,
+                    cfg.npc.native_subtitle_size,
+                    preview_locale,
+                );
             }
             return;
         }
@@ -936,14 +944,144 @@ fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option
 }
 
 pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSubtitleSize) {
+    fill_smoke_preview_snapshot_for_locale(
+        snapshot,
+        native_size,
+        leonida_core::i18n::Locale::ZhHans,
+    );
+}
+
+pub fn fill_smoke_preview_snapshot_for_locale(
+    snapshot: &mut HudSnapshot,
+    native_size: NativeSubtitleSize,
+    locale: leonida_core::i18n::Locale,
+) {
+    use leonida_core::i18n::Locale;
+
     snapshot.native_subtitle_size = native_size;
+    let source_only = matches!(locale, Locale::En);
+
+    let (
+        radio_tr,
+        lyrics_tr_0,
+        lyrics_tr_1,
+        lyrics_tr_2,
+        overhead_tr,
+        visual_headline,
+        mobility_text,
+        location_text,
+        threat_tag,
+        suspects_count_label,
+        suspect_label,
+        suspect_appearance,
+        clothing_top,
+        clothing_bottom,
+        unit_label,
+        stage_label,
+        direction,
+        major_title,
+        major_detail,
+        police_caption_tr,
+    ) = match locale {
+        Locale::ZhHans => (
+            "今晚天晴，绕点远路回家吧。",
+            "车灯在海湾上连成一线",
+            "最后一座桥染上了金色",
+            "城市渐渐退向身后",
+            "嘿，在罪恶海滩开车长点眼睛！",
+            "确认目击",
+            "向北步行",
+            "罪恶海滩 · 海洋大道",
+            "持械",
+            "1 名嫌疑人",
+            "嫌疑人",
+            "男性 · 中等身材",
+            "深色短袖",
+            "蓝色牛仔裤",
+            "巡逻车",
+            "正在接近",
+            "北侧",
+            "请求增援",
+            "海洋大道北段",
+            "发现嫌疑人，正沿海洋大道北行。",
+        ),
+        Locale::ZhHant => (
+            "今晚天晴，繞點遠路回家吧。",
+            "車燈在海灣上連成一線",
+            "最後一座橋染上了金色",
+            "城市漸漸退向身後",
+            "嘿，在罪惡海灘開車長點眼睛！",
+            "確認目擊",
+            "向北步行",
+            "罪惡海灘 · 海洋大道",
+            "持械",
+            "1 名嫌疑人",
+            "嫌疑人",
+            "男性 · 中等身材",
+            "深色短袖",
+            "藍色牛仔褲",
+            "巡邏車",
+            "正在接近",
+            "北側",
+            "請求增援",
+            "海洋大道北段",
+            "發現嫌疑人，正沿海洋大道北行。",
+        ),
+        _ => (
+            if source_only {
+                ""
+            } else {
+                "Clear skies tonight. Take the long way home."
+            },
+            if source_only {
+                ""
+            } else {
+                "Headlights stretch across the bay"
+            },
+            if source_only {
+                ""
+            } else {
+                "The last bridge turns to gold"
+            },
+            if source_only {
+                ""
+            } else {
+                "And the city slips away"
+            },
+            if source_only {
+                ""
+            } else {
+                "Hey, watch where you're driving in Vice Beach!"
+            },
+            "Visual Confirmed",
+            "On foot northbound",
+            "Vice Beach · Ocean Drive",
+            "Armed",
+            "1 Suspect",
+            "Suspect",
+            "Male · Medium build",
+            "Dark T-shirt",
+            "Blue jeans",
+            "Patrol unit",
+            "Approaching",
+            "North",
+            "Backup Requested",
+            "North Ocean Drive",
+            if source_only {
+                ""
+            } else {
+                "Suspect spotted heading north on Ocean Drive."
+            },
+        ),
+    };
+
     snapshot.radio_caption = RadioCaptionState {
         visible: true,
         station_name: "Coast FM".into(),
         program_name: "Night Drive".into(),
         speaker: Some("DJ".into()),
         source: "Clear skies tonight. Take the long way home.".into(),
-        translated: "今晚天晴，绕点远路回家吧。".into(),
+        translated: radio_tr.into(),
         alpha: 1.0,
     };
     snapshot.lyrics = LyricsPanelState {
@@ -961,7 +1099,7 @@ pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: Nati
                 start_sec: 35.0,
                 end_sec: 40.0,
                 source: "Headlights stretch across the bay".to_string(),
-                translated: "车灯在海湾上连成一线".to_string(),
+                translated: lyrics_tr_0.to_string(),
                 is_active: false,
                 progress: 1.0,
             },
@@ -970,7 +1108,7 @@ pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: Nati
                 start_sec: 40.0,
                 end_sec: 46.0,
                 source: "The last bridge turns to gold".to_string(),
-                translated: "最后一座桥染上了金色".to_string(),
+                translated: lyrics_tr_1.to_string(),
                 is_active: true,
                 progress: 0.45,
             },
@@ -979,7 +1117,7 @@ pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: Nati
                 start_sec: 46.0,
                 end_sec: 52.0,
                 source: "And the city slips away".to_string(),
-                translated: "城市渐渐退向身后".to_string(),
+                translated: lyrics_tr_2.to_string(),
                 is_active: false,
                 progress: 0.0,
             },
@@ -993,50 +1131,50 @@ pub fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: Nati
         distance_scale: 0.94,
         alpha: 1.0,
         source: "Hey, watch where you're driving in Vice Beach!".to_string(),
-        translated: "嘿，在罪恶海滩开车长点眼睛！".to_string(),
+        translated: overhead_tr.to_string(),
     }];
     snapshot.police = PoliceHudState {
         visible: true,
         wanted_level: 2,
         visual_state: PoliceVisualState::VisualConfirmed,
-        visual_headline: "确认目击".to_string(),
+        visual_headline: visual_headline.to_string(),
         visual_age_sec: 2.0,
         report_age_sec: 2.0,
         mobility_age_sec: 2.0,
         tracker_age_sec: 0.0,
-        mobility_text: Some("向北步行".to_string()),
-        location_text: Some("罪恶海滩 · 海洋大道".to_string()),
+        mobility_text: Some(mobility_text.to_string()),
+        location_text: Some(location_text.to_string()),
         location_age_sec: 2.0,
         tracker_text: None,
-        threat_tags: vec!["持械".to_string()],
-        suspects_count_label: Some("1 名嫌疑人".to_string()),
+        threat_tags: vec![threat_tag.to_string()],
+        suspects_count_label: Some(suspects_count_label.to_string()),
         suspects: vec![PoliceSuspectCard {
-            label: "嫌疑人".to_string(),
-            appearance: "男性 · 中等身材".to_string(),
+            label: suspect_label.to_string(),
+            appearance: suspect_appearance.to_string(),
             clothing: ClothingSnapshot {
-                top: Some("深色短袖".to_string()),
+                top: Some(clothing_top.to_string()),
                 top_color_hex: Some(0x2B3A4A),
-                bottom: Some("蓝色牛仔裤".to_string()),
+                bottom: Some(clothing_bottom.to_string()),
                 bottom_color_hex: Some(0x3B6EA5),
                 ..Default::default()
             },
         }],
         deployments: vec![DeploymentItem {
-            unit_label: "巡逻车".to_string(),
-            stage_label: "正在接近".to_string(),
-            direction: Some("北侧".to_string()),
+            unit_label: unit_label.to_string(),
+            stage_label: stage_label.to_string(),
+            direction: Some(direction.to_string()),
             age_sec: 3.0,
             remaining_sec: 17.0,
             is_urgent: false,
         }],
         major_event: MajorEventBanner {
             visible: true,
-            title: "请求增援".to_string(),
-            detail: "海洋大道北段".to_string(),
+            title: major_title.to_string(),
+            detail: major_detail.to_string(),
             alpha: 1.0,
         },
         caption_source: "Suspect spotted heading north on Ocean Drive.".to_string(),
-        caption_translated: "发现嫌疑人，正沿海洋大道北行。".to_string(),
+        caption_translated: police_caption_tr.to_string(),
         caption_visible: true,
         card_alpha: 1.0,
         caption_alpha: 1.0,
@@ -1059,6 +1197,83 @@ mod tests {
         assert!(snap.lyrics.visible && !snap.lyrics.lines.is_empty());
         assert!(!snap.overhead_captions.is_empty());
         assert!(snap.police.visible && snap.police.caption_visible);
+    }
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    }
+
+    fn snapshot_has_cjk(snap: &HudSnapshot) -> bool {
+        has_cjk(&snap.radio_caption.translated)
+            || snap.lyrics.lines.iter().any(|l| has_cjk(&l.translated))
+            || snap
+                .overhead_captions
+                .iter()
+                .any(|c| has_cjk(&c.translated))
+            || has_cjk(&snap.police.visual_headline)
+            || snap.police.mobility_text.as_deref().is_some_and(has_cjk)
+            || snap.police.location_text.as_deref().is_some_and(has_cjk)
+            || snap.police.threat_tags.iter().any(|t| has_cjk(t))
+            || snap
+                .police
+                .suspects_count_label
+                .as_deref()
+                .is_some_and(has_cjk)
+            || snap.police.suspects.iter().any(|s| {
+                has_cjk(&s.label)
+                    || has_cjk(&s.appearance)
+                    || s.clothing.top.as_deref().is_some_and(has_cjk)
+                    || s.clothing.bottom.as_deref().is_some_and(has_cjk)
+            })
+            || snap.police.deployments.iter().any(|d| {
+                has_cjk(&d.unit_label)
+                    || has_cjk(&d.stage_label)
+                    || d.direction.as_deref().is_some_and(has_cjk)
+            })
+            || has_cjk(&snap.police.major_event.title)
+            || has_cjk(&snap.police.major_event.detail)
+            || has_cjk(&snap.police.caption_translated)
+    }
+
+    #[test]
+    fn preview_localizes_chinese_and_eliminates_cjk_for_non_chinese_locales() {
+        use leonida_core::i18n::Locale;
+
+        let mut zh_hans = HudSnapshot::default();
+        fill_smoke_preview_snapshot_for_locale(
+            &mut zh_hans,
+            NativeSubtitleSize::Medium,
+            Locale::ZhHans,
+        );
+        assert!(snapshot_has_cjk(&zh_hans));
+        assert_eq!(zh_hans.police.visual_headline, "确认目击");
+
+        let mut zh_hant = HudSnapshot::default();
+        fill_smoke_preview_snapshot_for_locale(
+            &mut zh_hant,
+            NativeSubtitleSize::Medium,
+            Locale::ZhHant,
+        );
+        assert!(snapshot_has_cjk(&zh_hant));
+        assert_eq!(zh_hant.police.visual_headline, "確認目擊");
+
+        for locale in [Locale::En, Locale::De, Locale::Ru] {
+            let mut snap = HudSnapshot::default();
+            fill_smoke_preview_snapshot_for_locale(&mut snap, NativeSubtitleSize::Medium, locale);
+            assert!(
+                !snapshot_has_cjk(&snap),
+                "unexpected CJK leaked in preview for locale {locale:?}"
+            );
+            if locale == Locale::En {
+                assert!(snap.radio_caption.translated.is_empty());
+                assert!(snap.police.caption_translated.is_empty());
+                assert!(snap
+                    .overhead_captions
+                    .iter()
+                    .all(|c| c.translated.is_empty()));
+                assert!(snap.lyrics.lines.iter().all(|l| l.translated.is_empty()));
+            }
+        }
     }
 
     #[test]

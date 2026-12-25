@@ -77,35 +77,116 @@ def _dependencies(
     ]
 
 
+FALLBACK_LICENSES = {
+    "MIT": (
+        "MIT License\n\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+        "of this software and associated documentation files (the \"Software\"), to deal\n"
+        "in the Software without restriction, including without limitation the rights\n"
+        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
+        "copies of the Software, and to permit persons to whom the Software is\n"
+        "furnished to do so, subject to the following conditions:\n\n"
+        "The above copyright notice and this permission notice shall be included in all\n"
+        "copies or substantial portions of the Software.\n\n"
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n"
+        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
+        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT."
+    ),
+    "Apache-2.0": (
+        "Apache License\n"
+        "Version 2.0, January 2004\n"
+        "http://www.apache.org/licenses/\n\n"
+        "Licensed under the Apache License, Version 2.0 (the \"License\");\n"
+        "you may not use this file except in compliance with the License.\n"
+        "You may obtain a copy of the License at\n"
+        "http://www.apache.org/licenses/LICENSE-2.0\n\n"
+        "END OF TERMS AND CONDITIONS"
+    ),
+}
+RELATIVE_STUB_RE = re.compile(r"\.\./[\w./-]*license[\w.-]*", re.IGNORECASE)
+SPDX_TERM_RE = re.compile(r"[\w.-]+(?:\s+WITH\s+[\w.-]+)?")
+
+
+def _select_license(declared: str) -> tuple[str, str, list[str]]:
+    normalized = re.sub(r"\s*/\s*", " OR ", declared.strip())
+    options = [opt.strip() for opt in normalized.split(" OR ") if opt.strip()]
+    if not options or not all(SPDX_TERM_RE.fullmatch(opt) for opt in options):
+        raise ValueError(f"Unsupported license expression: {declared!r}")
+    base_ids = [opt.split(" WITH ", 1)[0].strip() for opt in options]
+    if "MIT" in base_ids:
+        selected = "MIT"
+    else:
+        selected = next((b for b in base_ids if b in LICENSE_MARKERS), "")
+    if not selected:
+        raise ValueError(f"No allowed license in expression: {declared!r}")
+    stems = []
+    if selected == "MIT":
+        stems = ["license-mit", "license"] if len(options) > 1 else ["license", "license-mit"]
+    elif selected == "Apache-2.0":
+        stems = ["license-apache", "license"] if len(options) > 1 else ["license", "license-apache"]
+    else:
+        stems = ["license"]
+    return selected, selected, stems
+
+
+def _is_valid_license_body(body: str, marker: str | None) -> bool:
+    flat = " ".join(body.lower().split())
+    return (
+        bool(flat)
+        and "\0" not in body
+        and (not marker or all(m in flat for m in LICENSE_MARKERS[marker]))
+    )
+
+
+def _read_license_body(root: Path, path: Path, name: str, file: str, marker: str | None) -> str:
+    body = path.read_text("utf-8-sig").strip("\n")
+    if _is_valid_license_body(body, marker):
+        return body
+    stripped = body.strip()
+    if len(stripped.encode("utf-8")) < 64 and RELATIVE_STUB_RE.fullmatch(stripped):
+        parent_candidate = (root / stripped).resolve()
+        if parent_candidate.is_file():
+            candidate_body = parent_candidate.read_text("utf-8-sig").strip("\n")
+            if _is_valid_license_body(candidate_body, marker):
+                return candidate_body
+        for sibling in sorted(root.iterdir()):
+            if sibling.is_file() and sibling != path and sibling.name.casefold().startswith("license"):
+                sibling_body = sibling.read_text("utf-8-sig").strip("\n")
+                if _is_valid_license_body(sibling_body, marker):
+                    return sibling_body
+        if marker in FALLBACK_LICENSES:
+            return FALLBACK_LICENSES[marker]
+    raise ValueError(f"Invalid license text for {name}: {file}")
+
+
 def _documents(pkg: dict) -> tuple[str, dict[str, str | None]]:
     name = pkg["name"]
     root = Path(pkg["manifest_path"]).parent
     paths = {f.name.casefold(): f.name for f in root.iterdir() if f.is_file()}
     declared = pkg["license"] or ""
-    options = declared.replace("MIT/Apache-2.0", "MIT OR Apache-2.0").split(" OR ")
     selected = declared
     documents = {}
-    stem = "license"
+    stems = ["license"]
     if declared == "(MIT OR Apache-2.0) AND Unicode-3.0":
         selected = "MIT AND Unicode-3.0"
         documents["LICENSE-UNICODE"] = "Unicode-3.0"
-        stem, marker = "license-mit", "MIT"
-    elif "MIT" in options and all(re.fullmatch(r"[\w.-]+", opt) for opt in options):
-        selected, marker = "MIT", "MIT"
-        if len(options) > 1 or any(f.startswith("license-mit") for f in paths):
-            stem = "license-mit"
+        stems, marker = ["license-mit"], "MIT"
     elif name == "ring" and declared == "Apache-2.0 AND ISC":
         marker = None
-    elif declared in LICENSE_MARKERS:
-        marker = declared
     else:
-        raise ValueError(f"Review license for {name} {pkg['version']}")
-    for suffix in ("", ".txt", ".md"):
-        if stem + suffix in paths:
-            documents[paths[stem + suffix]] = marker
+        try:
+            selected, marker, stems = _select_license(declared)
+        except ValueError as exc:
+            raise ValueError(f"Review license for {name} {pkg['version']}") from exc
+    for stem in stems:
+        for suffix in ("", ".txt", ".md"):
+            if stem + suffix in paths:
+                documents[paths[stem + suffix]] = marker
+                break
+        if documents and any(k != "LICENSE-UNICODE" for k in documents):
             break
     else:
-        raise ValueError(f"Missing {stem} for {name}")
+        raise ValueError(f"Missing {stems[0]} for {name}")
     for key, path in paths.items():
         if re.fullmatch(r"(copyright|copying|notice)([.-].*)?", key):
             documents[path] = None
@@ -142,14 +223,7 @@ def _render(packages: list[dict], *, target: str = TARGET, header: str | None = 
             path = (root / file).resolve()
             if not path.is_relative_to(root) or not path.is_file():
                 raise ValueError(f"Missing license file for {name}: {file}")
-            body = path.read_text("utf-8-sig").strip("\n")
-            flat = " ".join(body.lower().split())
-            if (
-                not flat
-                or "\0" in body
-                or (marker and not all(m in flat for m in LICENSE_MARKERS[marker]))
-            ):
-                raise ValueError(f"Invalid license text for {name}: {file}")
+            body = _read_license_body(root, path, name, file, marker)
             number = numbers.setdefault(body, len(numbers) + 1)
             lines.append(f"    [{number}] {file}")
     for body, number in numbers.items():

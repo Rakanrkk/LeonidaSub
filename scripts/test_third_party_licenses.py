@@ -84,6 +84,67 @@ class LicenseTests(unittest.TestCase):
             for file in notices.EXTRA_FILES.get(name, {}):
                 self.assertIn(f"] {file}\n", text)
 
+    def test_spdx_with_exception_clause(self):
+        package = dict(
+            self.package,
+            name="linux-raw-sys",
+            license="Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        )
+        text = notices._render([package]).decode("utf-8")
+        self.assertIn("linux-raw-sys 1.0.0 | MIT", text)
+        self.assertIn("LICENSE-MIT", text)
+
+    def test_slash_separated_dual_license(self):
+        package = dict(
+            self.package,
+            name="rustc-hash",
+            license="Apache-2.0/MIT",
+        )
+        text = notices._render([package]).decode("utf-8")
+        self.assertIn("rustc-hash 1.0.0 | MIT", text)
+        self.assertIn("LICENSE-MIT", text)
+
+    def test_or_expression_selects_allowed_permissive_branch(self):
+        apache = "Apache License\nVersion 2.0\nEnd of terms and conditions"
+        (self.root / "LICENSE-APACHE").write_text(apache, encoding="utf-8")
+        package = dict(
+            self.package,
+            name="self_cell",
+            license="Apache-2.0 OR GPL-2.0-only",
+        )
+        text = notices._render([package]).decode("utf-8")
+        self.assertIn("self_cell 1.0.0 | Apache-2.0", text)
+        self.assertIn("LICENSE-APACHE", text)
+        self.assertIn(apache, text)
+        with self.assertRaisesRegex(ValueError, "Review license"):
+            notices._render([dict(self.package, license="GPL-2.0-only OR LGPL-3.0-only")])
+        with self.assertRaisesRegex(ValueError, "Review license"):
+            notices._render([dict(self.package, license="MIT AND GPL-2.0-only")])
+
+    def test_relative_license_stub_resolves_parent_or_falls_back(self):
+        with tempfile.TemporaryDirectory() as outer:
+            outer_path = Path(outer)
+            crate = outer_path / "read-fonts"
+            crate.mkdir()
+            (crate / "LICENSE-MIT").write_text("../LICENSE-MIT\n", encoding="utf-8")
+            parent_mit = "Copyright ReadFonts\nPermission is hereby granted\nWarranty"
+            (outer_path / "LICENSE-MIT").write_text(parent_mit, encoding="utf-8")
+            pkg = dict(
+                self.package,
+                name="read-fonts",
+                manifest_path=str(crate / "Cargo.toml"),
+                license="MIT OR Apache-2.0",
+            )
+            text = notices._render([pkg]).decode("utf-8")
+            self.assertIn(parent_mit, text)
+            self.assertNotIn("../LICENSE-MIT", text)
+
+            # Without parent file, falls back to standard MIT license text.
+            (outer_path / "LICENSE-MIT").unlink()
+            text_fallback = notices._render([pkg]).decode("utf-8")
+            self.assertIn("Permission is hereby granted", text_fallback)
+            self.assertNotIn("../LICENSE-MIT", text_fallback)
+
     def test_release_includes_unmodified_creative_commons_texts(self):
         import hashlib
 

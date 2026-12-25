@@ -1,0 +1,7 @@
+name = "LeonidaSub"
+version = "1.0.0"
+author = "LeonidaSub Contributors"
+description = "Real-time 4-channel subtitles & tactical police dispatch HUD"
+library = "libleonidasub_pengvin.so"
+abi = "1.8"
+enabled = false

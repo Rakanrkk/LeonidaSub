@@ -71,9 +71,9 @@ Captions hide automatically on pause, focus loss, or scripted cutscenes, and rem
 
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), exit the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup locates your launchers and `mods/` folder (`plugins/` for pure VISE). Pick your subtitle language and click **Install**. Existing databases are reused; otherwise Setup downloads and verifies the base library (~165 MiB download, ~3 GiB unpacked), fetches any selected community language pack, and indexes local `audio.rpf`.
-3. In game, press `End` to preview the four regions and press `\` to open the 5-page settings panel (41 options).
+3. In game, press `End` to preview the four regions and press `\` to open the 5-page settings panel (42 options).
 
-> **Updates, Offline Reuse & Removal**: Run a newer installer on the same folder to update while preserving `LeonidaSub.toml` and downloaded databases. On slow connections, place upstream subtitle ZIPs next to Setup with their original filenames to reuse local files and download only missing ranges ([details](docs/installer.md#slow-or-interrupted-connections)). Setup also includes offline repair, diagnostic export, and uninstall.
+> **Auto-Update, Offline Reuse & Removal**: By default LeonidaSub checks and stages verified updates in the background (configurable under `\` → **Advanced** → **Auto update** as `Auto` / `Notify` / `Off`, or trigger **Check updates** anytime; updates hot-swap cleanly while the game is running and apply on reload or next launch). Running a newer installer manually also preserves `LeonidaSub.toml` and downloaded databases. On slow connections, place upstream subtitle ZIPs next to Setup with their original filenames to reuse local files and download only missing ranges ([details](docs/installer.md#slow-or-interrupted-connections)). Setup also includes offline repair, diagnostic export, and uninstall.
 
 ### Linux / Steam Deck (Native `PengVIn` & Wine / Proton)
 
@@ -162,7 +162,7 @@ Target executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, PE tim
 
 ### 15 UI & Dispatch Card Languages
 
-The 5-page settings panel (41 options), police dispatch card terms (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major event alerts), installer prompts, and diagnostics include 15 languages (`ui_language = "auto"` follows your OS language by default, or select one in the first panel row):
+The 5-page settings panel (42 options), police dispatch card terms (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major event alerts), installer prompts, and diagnostics include 15 languages (`ui_language = "auto"` follows your OS language by default, or select one in the first panel row):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -201,7 +201,7 @@ When building a custom translation pack, run `leonidasub-pack verify-pack <dir_o
 | Key / Input | Action |
 | --- | --- |
 | `\` (Backslash) | Open or close the 5-page [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
-| **Pause Menu Entry** | Under `ViceHook 0.28.1+` or native `PengVIn`, select **LeonidaSub** directly from the game's Pause Menu (can be disabled under Advanced) |
+| **Pause Menu Entry** | Under native `PengVIn`, select **Settings → PengVIn → Mods → LeonidaSub** directly from the game's Pause Menu |
 | **Gamepad (panel open only)** | `D-Pad Up/Down` select rows, `D-Pad Left/Right` adjust, `LB` / `RB` switch tabs, `A` (Cross) toggle, `B` (Circle) back/close; gamepad input is neither read nor blocked while the panel is closed |
 | `End` | Toggle 4-channel layout preview |
 | `;` (Semicolon) | Cycle installed subtitle languages (including `en` English SDH) |
@@ -267,7 +267,7 @@ Run `leonidasub-pack doctor` first, or check:
 1. **`larp` Safe Mode**: After a crash or force-kill, `larp` disables all plugins on the next launch. Exit the game normally once and restart.
 2. **Launcher mod flag disabled**: `ReVIctory` needs `VICTORY_MODS=1`; `Nerr` needs **Load local DLL and ASI mods** (`LARP_LOAD_MODS=1`); macOS `WinMac` needs `WINMAC_MODS=1`; Linux `PengVIn` needs `LeonidaSub` enabled under **Mods**.
 3. **Pure `VISE` folder placement**: When `vise_core.dll` is present, `LeonidaSub.asi` goes in `plugins/`—do not place an extra `ViceHook.dll` inside `mods/`.
-4. **Non-US keyboard layout**: On some layouts (such as Italian), `\` sits left of `1` and is captured by ViceHook's console key. Change `[hotkeys] panel_vk` in `LeonidaSub.toml` to `0x79` (`F10`), or open **LeonidaSub** from the game's Pause Menu to rebind.
+4. **Non-US keyboard layout**: On some layouts (such as Italian), `\` sits left of `1` and is captured by ViceHook's console key. Change `[hotkeys] panel_vk` in `LeonidaSub.toml` to `0x79` (`F10`).
 </details>
 
 <details>

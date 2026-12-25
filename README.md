@@ -71,9 +71,9 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 1. 先安装 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安装器会自动查找本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有的字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时下载所选社区语言包并索引本地 `audio.rpf`。
-3. 进入游戏后按 `End` 可预览四路位置（再按关闭），按 `\` 打开 5 页设置面板（共 41 项）。
+3. 进入游戏后按 `End` 可预览四路位置（再按关闭），按 `\` 打开 5 页设置面板（共 42 项）。
 
-> **更新、离线复用与卸载**：更新时直接对原目录运行新版安装器，`LeonidaSub.toml` 和已有字幕库都会保留。网络较慢时，可把上游字幕 ZIP 保持原文件名放在安装器同目录，安装器会直接校验复用、只补缺失分块（详见[安装指南](docs/installer.md)）。安装器内也支持离线修复、导出诊断报告和卸载。
+> **自动更新、离线复用与卸载**：默认后台自动检查并静默下载校验更新（可在 `\` → **高级** → **自动更新** 切换为 `自动` / `仅提示` / `关闭`，或点 **检查更新** 立即执行；游戏运行中可在线完成热替换，重载或下次启动生效）。手动运行新版安装器同样保留 `LeonidaSub.toml` 和已有字幕库。网络较慢时，可把上游字幕 ZIP 保持原文件名放在安装器同目录，安装器会直接校验复用、只补缺失分块（详见[安装指南](docs/installer.md)）。安装器内也支持离线修复、导出诊断报告和卸载。
 
 ### Linux / Steam Deck（原生 `PengVIn` 与 Wine / Proton）
 
@@ -162,7 +162,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 15 种界面与警情卡语言
 
-游戏内 5 页设置面板（41 项）、警情卡状态词（目击、出行方式、车身与衣着颜色、车型分类、威胁标签、增援单位与重大事件提示）、安装器与诊断输出内置以下 15 种语言（默认 `ui_language = "auto"` 跟随系统语言，也可在设置面板第一行手动指定）：
+游戏内 5 页设置面板（42 项）、警情卡状态词（目击、出行方式、车身与衣着颜色、车型分类、威胁标签、增援单位与重大事件提示）、安装器与诊断输出内置以下 15 种语言（默认 `ui_language = "auto"` 跟随系统语言，也可在设置面板第一行手动指定）：
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 

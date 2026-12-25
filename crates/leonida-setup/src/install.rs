@@ -1,20 +1,37 @@
 use crate::{
     discovery::{self, Installation},
     library::{self, Plan, BUNDLE, CONFIG},
-    program::{self, exists as path_exists, Snapshot, FILES, RECEIPT},
 };
 use anyhow::{bail, ensure, Context, Result};
+use leonida_pack::program::{self, exists as path_exists, Snapshot, FILES, RECEIPT};
 use lzma_rust2::XzReader;
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Cursor, Read},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+#[cfg(windows)]
+fn apply_no_window(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    cmd.creation_flags(CREATE_NO_WINDOW.0)
+}
+
+#[cfg(not(windows))]
+fn apply_no_window(cmd: &mut Command) -> &mut Command {
+    cmd
+}
+
+pub fn export_diagnostic(target: &Installation) -> Result<PathBuf> {
+    let report = leonida_pack::agent_cli::build_diagnostic_text(Some(target));
+    let dest = target.mods.join("LeonidaSub.diag.txt");
+    fs::write(&dest, report).with_context(|| format!("无法写入诊断文件 {}", dest.display()))?;
+    Ok(dest)
+}
 
 const PROGRAM: &[u8] = include_bytes!(env!("LEONIDA_PROGRAM"));
 
@@ -51,8 +68,8 @@ pub fn preflight(target: &Installation) -> Result<()> {
 
 fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>> {
     let exe = std::env::current_exe()?;
-    let mut child = Command::new(stage.join("leonidasub-pack.exe"))
-        .current_dir(stage)
+    let mut cmd = Command::new(stage.join("leonidasub-pack.exe"));
+    cmd.current_dir(stage)
         .args(["fetch"])
         .arg(to)
         .env(
@@ -61,10 +78,9 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>
         )
         .env("LEONIDASUB_SETUP", "1")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .spawn()
-        .context("无法启动字幕下载工具")?;
+        .stderr(Stdio::piped());
+    apply_no_window(&mut cmd);
+    let mut child = cmd.spawn().context("无法启动字幕下载工具")?;
     let reader = BufReader::new(child.stdout.take().unwrap());
     let mut hashes = Vec::new();
     let result = std::thread::scope(|scope| -> Result<_> {
@@ -297,15 +313,14 @@ fn index_radio_best_effort(
         return false;
     };
     progress("正在索引本地电台节目...");
-    Command::new(pack_exe)
-        .args(["index-radio"])
+    let mut cmd = Command::new(pack_exe);
+    cmd.args(["index-radio"])
         .arg(&archive)
         .arg(db)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .status()
-        .is_ok_and(|status| status.success())
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+    cmd.status().is_ok_and(|status| status.success())
 }
 
 pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> Result<[usize; 4]> {
@@ -481,6 +496,9 @@ mod tests {
         let no_audio = Installation {
             game: Some(game.clone()),
             mods: mods.clone(),
+            kind: discovery::RuntimeKind::ViceHook,
+            launcher: None,
+            hints: Vec::new(),
         };
         assert_eq!(find_audio_rpf(&no_audio), None);
 
@@ -491,6 +509,9 @@ mod tests {
         let via_txt = Installation {
             game: None,
             mods: mods.clone(),
+            kind: discovery::RuntimeKind::ViceHook,
+            launcher: None,
+            hints: Vec::new(),
         };
         assert_eq!(find_audio_rpf(&via_txt), None);
         fs::write(
@@ -507,6 +528,9 @@ mod tests {
         let target = Installation {
             game: None,
             mods: dir.path().join("mods"),
+            kind: discovery::RuntimeKind::ViceHook,
+            launcher: None,
+            hints: Vec::new(),
         };
         let db = dir.path().join("db");
         fs::create_dir_all(db.join("radio")).unwrap();

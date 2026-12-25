@@ -430,12 +430,18 @@ dependencies = [
  "flate2",
  "leonida-core",
  "leonida-db",
+ "object",
  "rusqlite",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "toml_edit",
  "ureq",
+ "windows",
 ]
 
 [[package]]
@@ -456,8 +462,8 @@ dependencies = [
  "anyhow",
  "leonida-core",
  "leonida-db",
+ "leonida-pack",
  "lzma-rust2",
- "object",
  "rusqlite",
  "serde_json",
  "sha2",

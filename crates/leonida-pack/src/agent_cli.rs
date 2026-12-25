@@ -1,0 +1,430 @@
+use crate::{
+    discovery::{
+        self, enable_pengvin_mod, ensure_vicehook_in_frame, resolve_plugin_dest, Installation,
+        RuntimeKind, PENGVIN_LIBRARY, PENGVIN_MOD_ID,
+    },
+    fetch, index_radio, langs,
+};
+use anyhow::{bail, ensure, Context, Result};
+use leonida_core::{
+    config::LeonidaConfig,
+    diag::{format_diagnostic_report, ChannelHealth, DiagnosticReportInput},
+};
+use leonida_db::{discover_languages, SubtitleDatabase};
+use serde::Serialize;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Serialize)]
+pub struct DiscoverOutput {
+    pub ok: bool,
+    pub installations: Vec<Installation>,
+}
+
+pub fn cmd_discover(json_out: bool) -> Result<()> {
+    let installations = discovery::discover(None)?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&DiscoverOutput {
+                ok: true,
+                installations,
+            })?
+        );
+        return Ok(());
+    }
+    if installations.is_empty() {
+        println!("No supported GTA VI launcher/mods installation detected.");
+        return Ok(());
+    }
+    for (i, inst) in installations.iter().enumerate() {
+        println!(
+            "[{}] {:?} | launcher={} | mods={}",
+            i + 1,
+            inst.kind,
+            inst.launcher.as_deref().unwrap_or("unknown"),
+            inst.mods.display()
+        );
+        if let Some(game) = &inst.game {
+            println!("    game: {}", game.display());
+        }
+        for hint in &inst.hints {
+            println!("    hint: {hint}");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DoctorReport {
+    pub ok: bool,
+    pub healthy: bool,
+    pub mods: PathBuf,
+    pub kind: RuntimeKind,
+    pub db_dir: Option<PathBuf>,
+    pub languages: Vec<String>,
+    pub checks: Vec<DoctorCheck>,
+    pub hints: Vec<String>,
+}
+
+fn resolve_single_target(explicit: Option<&Path>) -> Result<Installation> {
+    let mut found = discovery::discover(explicit)?;
+    ensure!(
+        !found.is_empty(),
+        "no supported installation found; pass an explicit target directory"
+    );
+    ensure!(
+        found.len() == 1,
+        "multiple installations found ({}); pass an explicit target directory",
+        found
+            .iter()
+            .map(|i| i.mods.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(found.remove(0))
+}
+
+pub fn run_doctor(target: &Installation) -> DoctorReport {
+    let mut checks = Vec::new();
+    let mut healthy = true;
+
+    match discovery::validate_installation(target) {
+        Ok(()) => checks.push(DoctorCheck {
+            name: "runtime".to_string(),
+            ok: true,
+            detail: format!("{:?} validated", target.kind),
+        }),
+        Err(e) => {
+            healthy = false;
+            checks.push(DoctorCheck {
+                name: "runtime".to_string(),
+                ok: false,
+                detail: e.to_string(),
+            });
+        }
+    }
+
+    let plugin_ok = match target.kind {
+        RuntimeKind::PengVIn => {
+            let mod_dir = target.mods.join(PENGVIN_MOD_ID);
+            mod_dir.join("mod.toml").is_file() && mod_dir.join(PENGVIN_LIBRARY).is_file()
+        }
+        _ => {
+            let dest = resolve_plugin_dest(&target.mods, "LeonidaSub.asi");
+            dest.is_file()
+        }
+    };
+    if !plugin_ok {
+        healthy = false;
+    }
+    checks.push(DoctorCheck {
+        name: "plugin".to_string(),
+        ok: plugin_ok,
+        detail: if plugin_ok {
+            "plugin binary present".to_string()
+        } else {
+            "plugin binary missing".to_string()
+        },
+    });
+
+    let cfg_path = target.mods.join("LeonidaSub.toml");
+    let cfg = LeonidaConfig::load_or_default(&cfg_path).ok();
+    let db_dir = cfg
+        .as_ref()
+        .and_then(|c| c.general.db_dir.as_ref().map(|d| target.mods.join(d)))
+        .filter(|d| d.is_dir())
+        .or_else(|| LeonidaConfig::db_search_paths(&target.mods).find(|d| d.is_dir()));
+
+    let mut languages = Vec::new();
+    if let Some(ref db) = db_dir {
+        languages = discover_languages(db);
+        let preferred = cfg
+            .as_ref()
+            .map(|c| c.general.language.as_str())
+            .unwrap_or("zh-Hans");
+        match SubtitleDatabase::open(db, preferred) {
+            Ok(loaded) => {
+                let all_ok = loaded.stats.music_tracks > 0
+                    && loaded.stats.radio_tracks > 0
+                    && loaded.stats.npc_tracks > 0;
+                if !all_ok {
+                    healthy = false;
+                }
+                checks.push(DoctorCheck {
+                    name: "database".to_string(),
+                    ok: all_ok,
+                    detail: format!(
+                        "music={} radio={} npc={} police={}",
+                        loaded.stats.music_tracks,
+                        loaded.stats.radio_tracks,
+                        loaded.stats.npc_tracks,
+                        loaded.stats.police_tracks
+                    ),
+                });
+            }
+            Err(e) => {
+                healthy = false;
+                checks.push(DoctorCheck {
+                    name: "database".to_string(),
+                    ok: false,
+                    detail: format!("failed to open db: {e}"),
+                });
+            }
+        }
+    } else {
+        healthy = false;
+        checks.push(DoctorCheck {
+            name: "database".to_string(),
+            ok: false,
+            detail: "subtitle database directory not found".to_string(),
+        });
+    }
+
+    DoctorReport {
+        ok: true,
+        healthy,
+        mods: target.mods.clone(),
+        kind: target.kind,
+        db_dir,
+        languages,
+        checks,
+        hints: target.hints.clone(),
+    }
+}
+
+pub fn cmd_doctor(explicit: Option<&Path>, json_out: bool) -> Result<()> {
+    let target = resolve_single_target(explicit)?;
+    let report = run_doctor(&target);
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "LeonidaSub Doctor: {} ({:?}) -> {}",
+            report.mods.display(),
+            report.kind,
+            if report.healthy {
+                "HEALTHY"
+            } else {
+                "ISSUES FOUND"
+            }
+        );
+        for c in &report.checks {
+            println!(
+                "  [{}] {}: {}",
+                if c.ok { "OK" } else { "ERR" },
+                c.name,
+                c.detail
+            );
+        }
+        for hint in &report.hints {
+            println!("  [HINT] {hint}");
+        }
+    }
+    if !report.healthy {
+        bail!("doctor reported issues");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallOutput {
+    pub ok: bool,
+    pub mods: PathBuf,
+    pub kind: RuntimeKind,
+    pub db_dir: PathBuf,
+    pub plugin_path: PathBuf,
+    pub vicehook_ini_updated: bool,
+    pub pengvin_enabled: bool,
+    pub radio_indexed: bool,
+    pub languages: Vec<String>,
+    pub hints: Vec<String>,
+}
+
+pub fn cmd_install(
+    explicit: Option<&Path>,
+    _yes: bool,
+    req_langs: &[String],
+    include_police: bool,
+    json_out: bool,
+    extract_npc_fn: fn(&Path, &Path) -> Result<()>,
+) -> Result<()> {
+    let target = resolve_single_target(explicit)?;
+    ensure!(
+        !discovery::running(&target),
+        "game is currently running; close it before installing"
+    );
+
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+
+    let mut vicehook_ini_updated = false;
+    let mut pengvin_enabled = false;
+    let plugin_path = match target.kind {
+        RuntimeKind::PengVIn => {
+            let mod_dir = target.mods.join(PENGVIN_MOD_ID);
+            fs::create_dir_all(&mod_dir)?;
+            let mod_toml = mod_dir.join("mod.toml");
+            if !mod_toml.is_file() {
+                fs::write(
+                    &mod_toml,
+                    concat!(
+                        "name = \"LeonidaSub\"\n",
+                        "version = \"",
+                        env!("CARGO_PKG_VERSION"),
+                        "\"\n",
+                        "author = \"LeonidaSub Contributors\"\n",
+                        "description = \"Real-time 4-channel subtitles & tactical police dispatch HUD\"\n",
+                        "library = \"libleonidasub_pengvin.so\"\n",
+                        "abi = \"1.8\"\n",
+                        "enabled = false\n"
+                    ),
+                )?;
+            }
+            let so_dst = mod_dir.join(PENGVIN_LIBRARY);
+            if let Some(src_dir) = &exe_dir {
+                let src_so = src_dir.join(PENGVIN_LIBRARY);
+                if src_so.is_file() && src_so != so_dst {
+                    fs::copy(&src_so, &so_dst)?;
+                }
+            }
+            enable_pengvin_mod(&target.mods)?;
+            pengvin_enabled = true;
+            so_dst
+        }
+        _ => {
+            fs::create_dir_all(&target.mods)?;
+            let asi_dst = resolve_plugin_dest(&target.mods, "LeonidaSub.asi");
+            if let Some(src_dir) = &exe_dir {
+                let src_asi = src_dir.join("LeonidaSub.asi");
+                if src_asi.is_file() && src_asi != asi_dst {
+                    fs::copy(&src_asi, &asi_dst)?;
+                }
+            }
+            if target.kind == RuntimeKind::WineProton {
+                vicehook_ini_updated = ensure_vicehook_in_frame(&target.mods.join("ViceHook.ini"))?;
+            }
+            asi_dst
+        }
+    };
+
+    let db_dir = target.mods.join("LeonidaSub/db");
+    fetch::cmd_fetch(&db_dir, include_police, false, extract_npc_fn)?;
+    if !req_langs.is_empty() {
+        let mut search_dirs = Vec::new();
+        if let Some(d) = &exe_dir {
+            search_dirs.push(d.clone());
+        }
+        langs::fetch_language_packs(&db_dir, req_langs, &search_dirs, false)?;
+    }
+
+    let mut radio_indexed = false;
+    if let Some(game) = &target.game {
+        let rpf = game.join("audio.rpf");
+        if rpf.is_file() && !db_dir.join("radio/recordings.v1.json").is_file() {
+            radio_indexed = index_radio::run(&rpf, &db_dir).is_ok();
+        }
+    }
+
+    let out = InstallOutput {
+        ok: true,
+        mods: target.mods,
+        kind: target.kind,
+        db_dir: db_dir.clone(),
+        plugin_path,
+        vicehook_ini_updated,
+        pengvin_enabled,
+        radio_indexed,
+        languages: discover_languages(&db_dir),
+        hints: target.hints,
+    };
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("Installed LeonidaSub into {}", out.mods.display());
+    }
+    Ok(())
+}
+
+pub fn build_diagnostic_text(target: Option<&Installation>) -> String {
+    let mut input = DiagnosticReportInput {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os_summary: format!("{} {}", env::consts::OS, env::consts::ARCH),
+        host_loader: target
+            .and_then(|t| t.launcher.clone())
+            .unwrap_or_else(|| "unknown".to_string()),
+        requested_backend: "auto".to_string(),
+        active_backend: "offline-cli".to_string(),
+        ui_language: "auto".to_string(),
+        subtitle_language: "zh-Hans".to_string(),
+        issues_url: "https://github.com/Rakanrkk/LeonidaSub/issues".to_string(),
+        ..Default::default()
+    };
+
+    if let Some(inst) = target {
+        input
+            .known_paths
+            .push(("<MODS_DIR>".to_string(), inst.mods.display().to_string()));
+        if let Some(game) = &inst.game {
+            input
+                .known_paths
+                .push(("<GAME_DIR>".to_string(), game.display().to_string()));
+        }
+        let cfg_path = inst.mods.join("LeonidaSub.toml");
+        if let Ok(cfg) = LeonidaConfig::load_or_default(&cfg_path) {
+            input.requested_backend = format!("{:?}", cfg.render.backend);
+            input.ui_language = cfg.general.ui_language.clone();
+            input.subtitle_language = cfg.general.language.clone();
+        }
+        let report = run_doctor(inst);
+        for check in &report.checks {
+            let health = if check.ok {
+                ChannelHealth::Active
+            } else {
+                ChannelHealth::Degraded(check.detail.clone())
+            };
+            input
+                .channels
+                .push((check.name.clone(), check.detail.clone(), health));
+        }
+        let log_path = inst.mods.join("LeonidaSub.probe.log");
+        if let Ok(text) = fs::read_to_string(log_path) {
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            let start = lines.len().saturating_sub(40);
+            input.probe_log_tail = lines[start..].to_vec();
+        }
+    }
+
+    format_diagnostic_report(&input)
+}
+
+pub fn cmd_diag(explicit: Option<&Path>, out_path: Option<&Path>) -> Result<()> {
+    let target = discovery::discover(explicit).ok().and_then(|mut v| {
+        if v.len() == 1 {
+            Some(v.remove(0))
+        } else {
+            None
+        }
+    });
+    let report = build_diagnostic_text(target.as_ref());
+    let dest = out_path.map(PathBuf::from).unwrap_or_else(|| {
+        target
+            .as_ref()
+            .map(|t| t.mods.join("LeonidaSub.diag.txt"))
+            .unwrap_or_else(|| PathBuf::from("LeonidaSub.diag.txt"))
+    });
+    fs::write(&dest, report).with_context(|| format!("writing {}", dest.display()))?;
+    println!("Wrote diagnostic report to {}", dest.display());
+    Ok(())
+}

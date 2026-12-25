@@ -1,13 +1,12 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod discovery;
 mod install;
 mod library;
-#[path = "../../leonida-pack/src/program.rs"]
-mod program;
 mod ui;
 
 use anyhow::{bail, ensure, Context, Result};
+use leonida_pack::program;
 use serde_json::{json, Value};
 use std::{env, fs::File, path::PathBuf, process::ExitCode};
 
@@ -20,6 +19,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     let mut operation = None;
     let mut save = false;
     let mut silent = false;
+    let mut req_langs: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -32,6 +32,15 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
             Some("--db") if db.is_none() => {
                 db = Some(PathBuf::from(args.next().context("缺少字幕库目录")?))
             }
+            Some("--lang") => {
+                let val = args.next().context("缺少语言代码")?;
+                for part in val.to_string_lossy().split(',') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        req_langs.push(trimmed.to_string());
+                    }
+                }
+            }
             Some("--check") if !check => check = true,
             Some("--repair") if operation.is_none() => {
                 operation = Some(install::Maintenance::Repair)
@@ -40,7 +49,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
                 operation = Some(install::Maintenance::Uninstall)
             }
             Some("--save-changes") if !save => save = true,
-            Some("--silent") if !silent => silent = true,
+            Some("--silent" | "--yes" | "--headless") if !silent => silent = true,
             _ => bail!("未知或重复参数：{}", arg.to_string_lossy()),
         }
     }
@@ -86,9 +95,13 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     let tracks = if check {
         plan.tracks
     } else {
-        Some(install::install(&target, &plan, |_| {})?)
+        let t = install::install(&target, &plan, |_| {})?;
+        if !req_langs.is_empty() {
+            let _ = leonida_pack::langs::fetch_language_packs(&plan.db, &req_langs, &[], false);
+        }
+        Some(t)
     };
-    let plugin = target.mods.join("LeonidaSub.asi");
+    let plugin = discovery::resolve_plugin_dest(&target.mods, "LeonidaSub.asi");
     let installed = if plugin.is_file() {
         Some(program::digest(&plugin)?)
     } else {

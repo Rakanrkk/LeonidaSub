@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-pub(super) fn run(archive: &Path, db: &Path) -> Result<()> {
+pub fn run(archive: &Path, db: &Path) -> Result<()> {
     let dir = db.join("radio");
     let conn =
         Connection::open_with_flags(dir.join("tracks.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)

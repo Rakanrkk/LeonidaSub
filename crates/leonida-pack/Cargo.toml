@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+name = "leonida_pack"
+path = "src/lib.rs"
+
 [[bin]]
 name = "leonidasub-pack"
 path = "src/main.rs"
@@ -14,9 +18,23 @@ anyhow.workspace = true
 flate2 = "1"
 leonida-core = { path = "../leonida-core" }
 leonida-db = { path = "../leonida-db" }
+object = { version = "0.41", default-features = false, features = ["read_core", "pe", "std"] }
 rusqlite.workspace = true
 ruzstd = "0.7"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+thiserror.workspace = true
+toml.workspace = true
+toml_edit = "0.22"
 ureq = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile = "3"

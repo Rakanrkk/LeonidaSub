@@ -1,0 +1,419 @@
+use crate::{
+    fetch::{locate_central_directory, parse_central_directory, write_decoded_entry},
+    program::sha256_hex,
+    request_error, TempFileGuard,
+};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+
+pub const UPSTREAM_INDEX_URL: &str =
+    "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/latest/download/index.json";
+
+const FALLBACK_INDEX_JSON: &str = include_str!("../translations-index.v1.3.0.json");
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TranslationsIndex {
+    pub schema_version: u32,
+    pub release_tag: String,
+    #[serde(default)]
+    pub locales: BTreeMap<String, String>,
+    #[serde(default)]
+    pub locale_fallbacks: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub packs: Vec<PackEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PackEntry {
+    pub locale: String,
+    #[serde(default)]
+    pub native_name: String,
+    pub resource_id: String,
+    #[serde(default)]
+    pub audio_revision: String,
+    #[serde(default)]
+    pub subtitle_revision: String,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub coverage: Coverage,
+    pub bundle_zip: Option<BundleZip>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Coverage {
+    pub approved: u64,
+    pub draft: u64,
+    pub outdated: u64,
+    pub untranslated: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BundleZip {
+    pub filename: String,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledPackSummary {
+    pub locale: String,
+    pub source: String,
+    pub files: Vec<String>,
+}
+
+pub fn load_fallback_index() -> Result<TranslationsIndex> {
+    serde_json::from_str(FALLBACK_INDEX_JSON).context("parsing bundled translations index")
+}
+
+pub fn fetch_index() -> Result<(TranslationsIndex, bool)> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+    match agent
+        .get(UPSTREAM_INDEX_URL)
+        .set(
+            "User-Agent",
+            concat!("LeonidaSub/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+    {
+        Ok(resp) => {
+            let text = resp.into_string().context("reading upstream index.json")?;
+            let index: TranslationsIndex =
+                serde_json::from_str(&text).context("parsing upstream index.json")?;
+            Ok((index, true))
+        }
+        Err(_) => Ok((load_fallback_index()?, false)),
+    }
+}
+
+pub fn find_bundle_for_locale<'a>(
+    index: &'a TranslationsIndex,
+    locale: &str,
+) -> Option<&'a BundleZip> {
+    index
+        .packs
+        .iter()
+        .find(|p| p.locale.eq_ignore_ascii_case(locale))
+        .and_then(|p| p.bundle_zip.as_ref())
+}
+
+fn find_local_zip(filename: &str, search_dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in search_dirs {
+        let candidate = dir.join(filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if let Some(parent) = dir.parent() {
+            let parent_cand = parent.join(filename);
+            if parent_cand.is_file() {
+                return Some(parent_cand);
+            }
+        }
+    }
+    None
+}
+
+fn safe_rel_path(name: &str) -> Result<PathBuf> {
+    let normalized = name.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => bail!("unsafe path inside zip archive: {name}"),
+        }
+    }
+    ensure!(!out.as_os_str().is_empty(), "empty path in zip archive");
+    Ok(out)
+}
+
+pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<String>> {
+    fs::create_dir_all(languages_dir)?;
+    let mut file = File::open(zip_path)
+        .with_context(|| format!("opening language pack {}", zip_path.display()))?;
+    let file_len = file.metadata()?.len();
+    let tail_len = file_len.min(128 * 1024);
+    file.seek(SeekFrom::Start(file_len - tail_len))?;
+    let mut tail = vec![0u8; tail_len as usize];
+    file.read_exact(&mut tail)?;
+
+    let (cd_off, cd_size) = locate_central_directory(&tail)?;
+    ensure!(
+        cd_off
+            .checked_add(cd_size)
+            .is_some_and(|end| end <= file_len),
+        "ZIP central directory out of bounds"
+    );
+    file.seek(SeekFrom::Start(cd_off))?;
+    let mut cd = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd)?;
+    let entries = parse_central_directory(&cd)?;
+
+    let mut extracted = Vec::new();
+    for entry in &entries {
+        if entry.name.ends_with('/') {
+            continue;
+        }
+        let rel = safe_rel_path(&entry.name)?;
+        // Strip leading "languages/" if present so both layouts land cleanly in languages/<locale>/...
+        let rel = rel.strip_prefix("languages").unwrap_or(&rel).to_path_buf();
+        let dst = languages_dir.join(&rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        // Read local file header to find data start
+        file.seek(SeekFrom::Start(entry.lfh_offset))?;
+        let mut lfh = [0u8; 30];
+        file.read_exact(&mut lfh)?;
+        ensure!(&lfh[0..4] == b"PK\x03\x04", "invalid ZIP local file header");
+        let fn_len = u16::from_le_bytes([lfh[26], lfh[27]]) as u64;
+        let ex_len = u16::from_le_bytes([lfh[28], lfh[29]]) as u64;
+        let data_off = entry
+            .lfh_offset
+            .checked_add(30 + fn_len + ex_len)
+            .context("ZIP data offset overflow")?;
+        file.seek(SeekFrom::Start(data_off))?;
+        let mut comp = vec![0u8; entry.comp_size as usize];
+        file.read_exact(&mut comp)?;
+
+        let (guard, mut out_file) = TempFileGuard::create(&dst)?;
+        write_decoded_entry(comp.as_slice(), entry, false, &mut out_file)
+            .with_context(|| format!("extracting {}", entry.name))?;
+        drop(out_file);
+        fs::rename(&guard.0, &dst)?;
+        extracted.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(extracted)
+}
+
+pub fn fetch_language_packs(
+    dst_db_dir: &Path,
+    locales: &[String],
+    local_search_dirs: &[PathBuf],
+    force: bool,
+) -> Result<Vec<InstalledPackSummary>> {
+    if locales.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (index, _) = fetch_index()?;
+    let languages_dir = dst_db_dir.join("languages");
+    let mut results = Vec::new();
+
+    for raw_locale in locales {
+        let locale = raw_locale.trim();
+        if locale.is_empty() || locale.eq_ignore_ascii_case("en") {
+            continue;
+        }
+        let target_locale_dir = languages_dir.join(locale);
+        if !force
+            && target_locale_dir.is_dir()
+            && fs::read_dir(&target_locale_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    e.path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
+                })
+        {
+            results.push(InstalledPackSummary {
+                locale: locale.to_string(),
+                source: "already-installed".to_string(),
+                files: Vec::new(),
+            });
+            continue;
+        }
+
+        let Some(bundle) = find_bundle_for_locale(&index, locale) else {
+            if locale.eq_ignore_ascii_case("zh-Hans") {
+                continue;
+            }
+            bail!(
+                "no language pack available for '{locale}' in upstream index ({})",
+                index.release_tag
+            );
+        };
+
+        let mut search = vec![dst_db_dir.to_path_buf()];
+        search.extend(local_search_dirs.iter().cloned());
+        if let Ok(cwd) = std::env::current_dir() {
+            search.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                search.push(parent.to_path_buf());
+            }
+        }
+
+        let (zip_path, source, _temp_guard) =
+            if let Some(local) = find_local_zip(&bundle.filename, &search) {
+                let bytes = fs::read(&local)?;
+                let digest = sha256_hex(&bytes);
+                if digest.eq_ignore_ascii_case(&bundle.sha256) {
+                    (local, "local-zip".to_string(), None)
+                } else {
+                    download_bundle(bundle, dst_db_dir)?
+                }
+            } else {
+                download_bundle(bundle, dst_db_dir)?
+            };
+
+        let files = extract_pack_zip(&zip_path, &languages_dir)?;
+        results.push(InstalledPackSummary {
+            locale: locale.to_string(),
+            source,
+            files,
+        });
+    }
+    Ok(results)
+}
+
+fn download_bundle(
+    bundle: &BundleZip,
+    dst_db_dir: &Path,
+) -> Result<(PathBuf, String, Option<TempFileGuard>)> {
+    fs::create_dir_all(dst_db_dir)?;
+    let dst = dst_db_dir.join(&bundle.filename);
+    let (guard, mut file) = TempFileGuard::create(&dst)?;
+    let resp = ureq::get(&bundle.url)
+        .set(
+            "User-Agent",
+            concat!("LeonidaSub/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(request_error)
+        .with_context(|| format!("downloading {}", bundle.filename))?;
+    let mut reader = resp.into_reader();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)?;
+    let digest = sha256_hex(&buf);
+    ensure!(
+        digest.eq_ignore_ascii_case(&bundle.sha256),
+        "SHA-256 mismatch for {}: expected {}, got {}",
+        bundle.filename,
+        bundle.sha256,
+        digest
+    );
+    io::Write::write_all(&mut file, &buf)?;
+    drop(file);
+    let path = guard.0.clone();
+    Ok((path, "downloaded".to_string(), Some(guard)))
+}
+
+#[derive(Debug, Serialize)]
+struct LangsReport {
+    release_tag: String,
+    online: bool,
+    installed: Vec<String>,
+    upstream: Vec<UpstreamLangSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct UpstreamLangSummary {
+    locale: String,
+    native_name: String,
+    channels: Vec<ChannelCoverage>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChannelCoverage {
+    resource_id: String,
+    approved: u64,
+    total: u64,
+}
+
+pub fn cmd_langs(db_dir: Option<&Path>, json_out: bool) -> Result<()> {
+    let (index, online) = fetch_index()?;
+    let installed = db_dir
+        .filter(|d| d.is_dir())
+        .map(leonida_db::discover_languages)
+        .unwrap_or_default();
+
+    let mut grouped: BTreeMap<String, (String, Vec<ChannelCoverage>)> = BTreeMap::new();
+    for pack in &index.packs {
+        let entry = grouped
+            .entry(pack.locale.clone())
+            .or_insert_with(|| (pack.native_name.clone(), Vec::new()));
+        entry.1.push(ChannelCoverage {
+            resource_id: pack.resource_id.clone(),
+            approved: pack.coverage.approved,
+            total: pack.coverage.total,
+        });
+    }
+    let upstream: Vec<UpstreamLangSummary> = grouped
+        .into_iter()
+        .map(|(locale, (native_name, channels))| UpstreamLangSummary {
+            locale,
+            native_name,
+            channels,
+        })
+        .collect();
+
+    if json_out {
+        let report = LangsReport {
+            release_tag: index.release_tag,
+            online,
+            installed,
+            upstream,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "Upstream translations index: {} ({})",
+        index.release_tag,
+        if online { "online" } else { "offline snapshot" }
+    );
+    if !installed.is_empty() {
+        println!("Installed locally: {}", installed.join(", "));
+    }
+    for lang in &upstream {
+        let channels = lang
+            .channels
+            .iter()
+            .map(|c| format!("{}={}/{}", c.resource_id, c.approved, c.total))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("  {:8} ({}) -> {}", lang.locale, lang.native_name, channels);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_translations_index_parses_and_has_known_locales() {
+        let index = load_fallback_index().unwrap();
+        assert_eq!(index.schema_version, 1);
+        assert_eq!(index.release_tag, "v1.3.0");
+        assert!(find_bundle_for_locale(&index, "ko").is_some());
+        assert!(find_bundle_for_locale(&index, "ru").is_some());
+        assert!(find_bundle_for_locale(&index, "zh-Hant").is_some());
+    }
+
+    #[test]
+    fn safe_rel_path_rejects_zip_slip() {
+        assert!(safe_rel_path("../evil.sqlite").is_err());
+        assert!(safe_rel_path("/etc/passwd").is_err());
+        assert_eq!(
+            safe_rel_path("ko/radio.sqlite").unwrap(),
+            PathBuf::from("ko/radio.sqlite")
+        );
+    }
+}

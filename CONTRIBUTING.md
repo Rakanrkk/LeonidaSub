@@ -1,6 +1,6 @@
 # Contributing to LeonidaSub
 
-English · [简体中文](CONTRIBUTING.zh-CN.md) · [README](README.en.md)
+English · [简体中文](CONTRIBUTING.zh-CN.md) · [README](README.md)
 
 We welcome issues and pull requests in English and Chinese.
 

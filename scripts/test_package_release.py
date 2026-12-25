@@ -86,8 +86,8 @@ class ReleaseTests(unittest.TestCase):
             (release.ROOT / "CHANGELOG.md").read_text("utf-8"), publishing=False
         )
         for guide, heading in (
-            ("README.md", "简体中文"),
-            ("README.en.md", "English"),
+            ("README.md", "English"),
+            ("README.zh-CN.md", "简体中文"),
         ):
             with self.subTest(guide=guide):
                 body = release.payload(guide).decode("utf-8")
@@ -118,7 +118,7 @@ class ReleaseTests(unittest.TestCase):
             )
 
         for en, zh in (
-            ("README.md", "README.en.md"),
+            ("README.md", "README.zh-CN.md"),
             ("CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md"),
             ("docs/design.md", "docs/design.zh-CN.md"),
             ("docs/releasing.md", "docs/releasing.zh-CN.md"),
@@ -168,7 +168,9 @@ class ReleaseTests(unittest.TestCase):
             return anchors
 
         md_files = sorted(
-            list(release.ROOT.glob("*.md")) + list((release.ROOT / "docs").glob("*.md"))
+            list(release.ROOT.glob("*.md"))
+            + list((release.ROOT / "docs").glob("*.md"))
+            + list((release.ROOT / "docs" / "i18n").glob("*.md"))
         )
         anchor_cache = {f.resolve(): collect_anchors(f.read_text("utf-8")) for f in md_files}
         link_pat = re.compile(r'(?:!?\[[^\]]*\]\(([^)]+)\))|(?:(?:href|src)="([^"]+)")')

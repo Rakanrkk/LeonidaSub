@@ -4,8 +4,24 @@
 
 <br/>
 
-<b>简体中文</b> &nbsp;&middot;&nbsp; <a href="README.en.md">English</a>
+<b>English</b> &nbsp;&middot;&nbsp;
+<a href="README.zh-CN.md">简体中文</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.zh-Hant.md">繁體中文</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.ja.md">日本語</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.ko.md">한국어</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.ru.md">Русский</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.fr.md">Français</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.de.md">Deutsch</a>
+<br/>
+<a href="docs/i18n/README.it.md">Italiano</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.pl.md">Polski</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.pt-BR.md">Português (Brasil)</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.es.md">Español</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.es-419.md">Español (Latinoamérica)</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.th.md">ไทย</a> &nbsp;&middot;&nbsp;
+<a href="docs/i18n/README.tr.md">Türkçe</a>
 
+<br/>
 <br/>
 
 <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Rakanrkk/LeonidaSub?style=flat-square&amp;color=ce5578&amp;label=Release"></a>
@@ -18,30 +34,28 @@
 <a href="https://qm.qq.com/q/NOtXjDYGAM"><img alt="QQ 群 1141623969" src="https://img.shields.io/badge/QQ%E7%BE%A4-1141623969-12b7f5?style=flat-square"></a>
 <br/>
 
-<a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>下载 Windows 安装器</b></a> &nbsp;&middot;&nbsp;
-<a href="#安装">安装</a> &nbsp;&middot;&nbsp;
-<a href="#自动更新">自动更新</a> &nbsp;&middot;&nbsp;
-<a href="#支持平台与启动器">支持平台</a> &nbsp;&middot;&nbsp;
-<a href="#多语言界面与字幕包">语言与字幕</a> &nbsp;&middot;&nbsp;
-<a href="#按键与手柄">按键与手柄</a> &nbsp;&middot;&nbsp;
-<a href="#性能与资源开销">性能开销</a> &nbsp;&middot;&nbsp;
-<a href="#征集实测与问题反馈">实测反馈</a> &nbsp;&middot;&nbsp;
-<a href="#常见问题">常见问题</a>
+<a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download Windows Installer</b></a> &nbsp;&middot;&nbsp;
+<a href="#install">Install</a> &nbsp;&middot;&nbsp;
+<a href="#auto-update">Auto-Update</a> &nbsp;&middot;&nbsp;
+<a href="#supported-platforms--launchers">Platforms</a> &nbsp;&middot;&nbsp;
+<a href="#languages--subtitle-packs">Languages</a> &nbsp;&middot;&nbsp;
+<a href="#controls--gamepad">Controls</a> &nbsp;&middot;&nbsp;
+<a href="#performance--resource-overhead">Performance</a> &nbsp;&middot;&nbsp;
+<a href="#testing--bug-reports">Feedback</a> &nbsp;&middot;&nbsp;
+<a href="#faq">FAQ</a>
 
 </div>
 
 ---
 
-> **v1.0.0 正式版发布（2026-12-25）** — 现支持 Windows、Linux / Steam Deck（原生 `PengVIn` `.so` 与 Proton）和 macOS Apple Silicon，包含 15 种界面与警情卡语言、四路英文原文字幕兜底、后台静默热更新及 `LB + RB + ↓` 手柄快捷面板。详见 [v1.0.0 发行页](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) 与 [更新记录](CHANGELOG.md#v100-2026-12-25)。
+> **v1.0.0 is out (2026-12-25)** — Now running across Windows, Linux / Steam Deck (native `PengVIn` `.so` and Proton), and macOS Apple Silicon, with 15 UI & dispatch card languages, 4-channel English SDH fallback, background live updates, and the `LB + RB + ↓` gamepad shortcut. See the [v1.0.0 Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) and [Changelog](CHANGELOG.md#v100-2026-12-25).
 
-加入 LeonidaSub 官方 QQ 交流群：[1141623969](https://qm.qq.com/q/NOtXjDYGAM)
+Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 
-GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
-
-**LeonidaSub** 直接在游戏进程内读取当前播放的音频状态与说话人位置，把这四路实时字幕连同一块简洁的左上角警情卡片补齐到画面上。支持 **Windows x64**、**Linux / Steam Deck**（原生 `PengVIn` 插件与 Wine / Proton）和 **macOS Apple Silicon**（仅用于离线单人模式，适配 `1.0.2.1` 构建，PE 时间戳 `1794606036`）。
+**LeonidaSub** reads active audio state and speaker positions directly inside the game process, bringing real-time captions for all four channels onto the screen alongside a compact top-left police dispatch card. Runs on **Windows x64**, **Linux / Steam Deck** (native `PengVIn` `.so` plugin and Wine / Proton), and **macOS Apple Silicon** (offline single-player only, targeting build `1.0.2.1`, PE timestamp `1794606036`).
 
 <p align="center">
-  <img src="docs/assets/overview-zh.png" alt="" width="100%">
+  <img src="docs/assets/overview-en.png" alt="" width="100%">
 </p>
 
 ![](docs/assets/pedestrians.jpg)
@@ -55,69 +69,68 @@ GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台�
 
 https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
-| 频道 | 画面表现 |
+| Channel | How It Behaves |
 | --- | --- |
-| **路人头顶对话** | 按 144 Hz 平滑跟随说话人头部移动，走远后自然缩小淡出；多人同时开口会自动错开位置，避开准星与底部剧情对白，隔墙或视线受阻时可自动隐藏 |
-| **车载电台** | 主持人串场、新闻、访谈和广告居中显示在原生对白上方；通过本地 `audio.rpf` 录音指纹索引区分时长相近的广告与超 2 小时的电台长节目 |
-| **警用无线电 + 警情卡** | 调度字幕居中显示在原生对白下方。默认仅在有星追捕、闪星搜寻，或无星但乘坐在警车内、走近执勤警车/警员可听范围时才出字，平时在室内或普通街道保持静默。左上角警情卡实时整理目击位置、车辆特征、嫌疑人衣着与增援动向，撤回通报时局部清除，消星后自动收起 |
-| **右侧滚动歌词** | 电台播歌时在画面右侧高亮当前唱句并平滑滚动，可单显原文、译文或双语对照，也可开关曲名歌手信息卡 |
+| **Pedestrian Overhead** | Tracks each speaker's head smoothly at 144 Hz, scaling down and fading with distance; staggers overlapping conversations away from your crosshair and native dialogue, and optionally hides behind walls |
+| **Car Radio** | Shows DJ banter, news, talk segments, and ads centered above native dialogue; uses a local `audio.rpf` recording index to tell apart equal-length ads and 2-hour+ radio shows |
+| **Police Radio + Dispatch Card** | Centered below native dialogue. By default it only appears during active pursuits, flashing-star searches, or at zero stars when you are in a police car or within earshot of a nearby cruiser/officer—staying quiet indoors or on ordinary streets. The top-left card summarizes sighting status, vehicle details, suspect outfits, and backup units, clearing automatically when stars drop |
+| **Scrolling Lyrics** | Highlights the current sung line on the right side of the screen with smooth scrolling; supports original, translated, or bilingual lines plus an optional track/artist card |
 
-暂停游戏、切出窗口或进入剧情过场时字幕自动收起，切到电影视角（Cinematic Camera）时照常显示。
+Captions hide automatically when you pause, alt-tab, or enter a cutscene, and stay visible in Cinematic Camera mode.
 
 ---
 
-<a id="安装"></a>
+<a id="install"></a>
 <a id="installation"></a>
 
-## 安装与自动更新
+## Install & Auto-Update
 
-### Windows 图形安装器
+### Windows Installer
 
-1. 装好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
-2. 安装器会自动定位本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时拉取所选社区语言包并建立本地 `audio.rpf` 电台索引。
-3. 进入游戏后按 `End` 可预览四路字幕布局（再按一次关闭），按 `\` 打开 5 页设置面板（共 43 项）。
+1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
+2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
+3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (43 options).
 
-> **离线与弱网复用**：网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
+> **Offline & Unstable-Network Reuse**: On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
 
-### Linux / Steam Deck（原生 `PengVIn` 与 Wine / Proton）
+### Linux / Steam Deck (Native `PengVIn` & Wine / Proton)
 
-在终端执行一行命令即可（自动核对 `SHA256SUMS.txt` 并调用原生 Linux 安装工具，无需通过 Wine 运行安装器）：
+Run one command in your terminal (verifies `SHA256SUMS.txt` and runs the native Linux installer—no Wine needed to run Setup):
 
 ```bash
 curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh
 ```
 
-- 自动识别原生 **`PengVIn 0.3.2`**（读取 `~/.config/PengVIn/config.toml`，部署 `leonidasub/mod.toml` + `libleonidasub_pengvin.so` 并启用 `.pengvin/state.toml`）以及 **Steam Proton / Flatpak / Lutris / Heroic / Bottles / umu / AmericasLauncher** 等 Wine 前缀（部署 `LeonidaSub.asi` 并在 `ViceHook.ini` 补齐 `[overlay] in_frame=1`）。
-- 多个前缀共用同一份字幕库，不重复占空间；无交互或指定目录安装可追加 `-- -s -- --yes --lang zh-Hans` 或 `-- -s -- --yes --mods-folder <路径> --json`。
+- Detects native **`PengVIn 0.3.2`** (`~/.config/PengVIn/config.toml` → installs `leonidasub/mod.toml` + `libleonidasub_pengvin.so` and enables `.pengvin/state.toml`) as well as **Steam Proton, Flatpak, Lutris, Heroic, Bottles, umu, and AmericasLauncher** Wine prefixes (installs `LeonidaSub.asi` and sets `[overlay] in_frame=1` in `ViceHook.ini`).
+- Shares a single subtitle database across prefixes; append `-- -s -- --yes --lang zh-Hans` or `-- -s -- --yes --mods-folder <path> --json` for non-interactive runs.
 
-### macOS Apple Silicon（`Florida Driving Sim` 与 `WinMac`）
+### macOS Apple Silicon (`Florida Driving Sim` & `WinMac`)
 
-在终端跑上面同一条 `install.sh` 命令，或下载 [`LeonidaSub-macos-arm64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-macos-arm64.zip) 解压后双击 **`Install LeonidaSub.command`** 按弹窗引导完成安装。
+Run the same `install.sh` command above, or download [`LeonidaSub-macos-arm64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-macos-arm64.zip), extract it, and double-click **`Install LeonidaSub.command`**.
 
-### 交给 AI 编程助手自动安装
+### Let Your AI Coding Agent Install It
 
-如果你在使用 Claude Code、Codex、Antigravity、Cursor 或 OpenCode，把下面这句发给它即可——它会按仓库内的 [`llms.txt`](llms.txt) 自动定位目录、部署插件、拉取字幕库并运行 `doctor --json` 完成自检：
+If you use Claude Code, Codex, Antigravity, Cursor, or OpenCode, send it this line—it will follow [`llms.txt`](llms.txt) to locate your launchers, install the plugin, fetch databases, and verify everything with `doctor --json`:
 
 ```text
 Install or update LeonidaSub for my GTA VI setup by following https://raw.githubusercontent.com/Rakanrkk/LeonidaSub/main/llms.txt and verify it with leonidasub-pack doctor --json.
 ```
 
-<a id="更新与卸载"></a>
 <a id="updating-and-removal"></a>
 
-### 自动更新
+### Auto-Update
 
-- **后台静默检查与热替换**：Windows（`.asi`）与 Linux 原生 `PengVIn`（`.so`）默认会在启动游戏后后台检查 GitHub 最新发行版（每 6 小时最多检查一次，不拖慢启动），核对 `SHA256SUMS.txt` 校验值后在线完成文件替换并弹出游戏内提示，按 `Insert` 重载插件或下次启动游戏即生效。
-- **社区语言包同步与配置保护**：检查更新时也会顺带比对并刷新本地已安装的社区翻译包（如简繁中、韩语、俄语的后续增补与校对），同时原样保留你的 `LeonidaSub.toml`、基准字幕库以及启动器里设置的 `.off` / `.disabled` 开关状态。
-- **模式切换与手动更新**：可在游戏内按 `\` → **高级** → **自动更新**（`PengVIn` 下也可在暂停菜单 **Settings → PengVIn → Mods → LeonidaSub**）切换为 `自动`、`仅提示` 或 `关闭`（也可设环境变量 `LEONIDASUB_DISABLE_AUTO_UPDATE=1`），或点击 **检查更新** 立即执行。Wine / Proton、macOS 及游戏外环境可随时在插件目录运行 `leonidasub-pack update`（Windows 下也可运行 `update-leonidasub.bat` 或新版安装器，Linux / macOS 也可重新执行上面的 `install.sh`）。
+- **Background checks & live hot-swap**: On Windows (`.asi`) and native Linux `PengVIn` (`.so`), LeonidaSub checks GitHub Releases quietly in the background after launch (throttled to once every 6 hours so startup stays fast), verifies `SHA256SUMS.txt`, swaps program files in place even while the game is running, and shows an in-game notice—active on `Insert` reload or next launch.
+- **Language-pack sync & config preservation**: Update checks also refresh any installed community translation packs (`zh-Hans`, `zh-Hant`, `ko`, `ru`, etc.) when upstream checksums change, while leaving your `LeonidaSub.toml`, base `db/`, and launcher `.off` / `.disabled` toggles untouched.
+- **Modes & manual updates**: Switch between `Auto`, `Notify`, and `Off` under `\` → **Advanced** → **Auto update** (or **Settings → PengVIn → Mods → LeonidaSub** on Linux, or set `LEONIDASUB_DISABLE_AUTO_UPDATE=1`), or trigger **Check updates** anytime. On Wine / Proton, macOS, or outside the game, run `leonidasub-pack update` in your mods folder (or `update-leonidasub.bat` / Setup on Windows, or re-run `install.sh` on Linux and macOS).
 
 <details>
-<summary><b>启动器标准包（ViceHook 拖拽包 / VISE <code>.vmod</code>）与命令行工具 <code>leonidasub-pack</code></b></summary>
+<summary><b>Launcher Packages (ViceHook Drag-and-Drop / VISE <code>.vmod</code>) &amp; <code>leonidasub-pack</code> CLI</b></summary>
 
-- **拖入 ViceHook `install.bat`**：下载 [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip)（`vicemod.json` 格式）直接拖到 ViceHook 的 `install.bat` 上，再执行一次 `leonidasub-pack fetch ./LeonidaSub/db` 下载字幕库。
-- **导入 VISE**：下载 [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod)（`vise.vmod.v1` 格式），用 `vise-manage` 装进 `plugins/`。
-- **手动解压 ZIP**：把 [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) 解压到 `ViceHook.dll` 旁边，双击 `install-subtitles.bat`（选 `1` 装完整四路，选 `2` 跳过警频仅约 30 MiB），日后也可运行 `update-leonidasub.bat` 手动更新。
-- **`leonidasub-pack` 常用命令**（可加 `--help` 查看完整参数）：
+- **Drop onto ViceHook `install.bat`**: Drag [`LeonidaSub-vicehook-mod.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vicehook-mod.zip) (`vicemod.json` format) onto ViceHook's `install.bat`, then run `leonidasub-pack fetch ./LeonidaSub/db` once for the subtitle database.
+- **Import into VISE**: Install [`LeonidaSub-vise.vmod`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-vise.vmod) (`vise.vmod.v1` format) into `plugins/` via `vise-manage`.
+- **Manual Windows ZIP**: Extract [`LeonidaSub-windows-x64.zip`](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-windows-x64.zip) beside `ViceHook.dll` and run `install-subtitles.bat` (**1** for all four channels, **2** to skip police radio at ~30 MiB). You can also run `update-leonidasub.bat` manually anytime.
+- **`leonidasub-pack` commands** (pass `--help` for full flags):
   ```text
   leonidasub-pack discover --json
   leonidasub-pack install --yes --lang ko --json
@@ -135,211 +148,210 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ---
 
-## 支持平台与启动器
+## Supported Platforms & Launchers
 
-适配游戏主程序：**Xbox Series `1.0.2.1`**（`game_scarlett_master.exe`，PE 时间戳 `1794606036`，Series X 与 Series S 档位共用同一主程序）。
+Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, PE timestamp `1794606036`; Series X and Series S profiles use the same executable).
 
-### 兼容层与启动器
+### Compatibility Layers & Launchers
 
-| 平台 | 运行时 / 启动器 | 自动识别目录 | 备注 | 默认后端 | 状态 |
+| Platform | Runtime / Launcher | Auto-Detected Path | Notes | Default Backend | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Windows x64** | **larp (LarpCity)** / **larp-more-better** / **CNF-Larp-Community** | `bin/` 上级 `mods/`、`larp.exe` 同级 `mods/`、`%LOCALAPPDATA%\larp\mods` | 游戏被强杀后下次启动会进 Safe Mode（不加载插件），正常退出重开即可 | `dcomp` (`auto`) | 已验证 |
-| **Windows x64** | **VODKA** / **Vodka-RDNA** | `launcher-config.json` 目录、`%LOCALAPPDATA%\VODKA\mods`、`%APPDATA%\app.vglalala.vodka-rdna\mods` | 更新时会保留启动器里设的 `.off` / `.disabled` 禁用状态 | `dcomp` / `layered` | 已验证 |
-| **Windows x64** | **VIctory** / **VIctory-NVIDIA** / **Bogdy's VIctory** / **foxhound** | `%VICTORY_HOME%\mods`、`%LOCALAPPDATA%\victory\mods`、`victory-*.exe` 同级 `mods/` | 开启 DLSS 帧生成并用 OBS 游戏源录屏时，可切到 `vicehook` + `in_frame=1` | `dcomp` (`auto`) | 已验证 |
-| **Windows x64** | **VISE (`letilav0/VISE`)** | Runner 同级 `plugins/`（检测到 `vise_core.dll` 时自动选用） | 无需在 `mods/` 中再放一份 `ViceHook.dll`；直接兼容 VISE `0.30.0-compat` 接口 | `dcomp` / `vicehook` | 已适配，欢迎反馈 |
-| **Windows x64** | **AmericasLauncher** / **VILauncher** | 解析 `%LOCALAPPDATA%\AmericasLauncher\config.json` 与 `%APPDATA%\VILauncher\settings.json` | 托管目录和本地自编译 runner 的 `mods/` 都能定位 | `dcomp` (`auto`) | 已适配，欢迎反馈 |
-| **Windows x64** | **ReVIctory** / **Nerr** | 游戏目录 `mods/`、`%LOCALAPPDATA%\revictory\mods`、`larp-nerr.exe` 同级 `mods/` | ReVIctory 需加 `VICTORY_MODS=1`；Nerr 需勾选加载本地 ASI（`LARP_LOAD_MODS=1`） | `dcomp` (`auto`) | 已适配，欢迎反馈 |
-| **Windows x64** | **darner** / **Kelvaroq** / **Kovak** / **MiniXS** | `%DARNER_HOME%\mods`、`%LOCALAPPDATA%\darner\mods` 或手动指定 | Kelvaroq 需在 Mods 页添加 `ViceHookKelvaroq.dll`；原版 `CNF-Larp`/`GIMZZY` 需 `xinput1_4.dll` | `dcomp` (`auto`) | 已适配，欢迎反馈 |
-| **Linux / Steam Deck** | **原生 `PengVIn 0.3.2`**（RADV / Vulkan） | `~/.config/PengVIn/config.toml` 的 `[title].mods` 或 `~/.local/share/PengVIn/mods/leonidasub/` | 原生加载 `libleonidasub_pengvin.so`（ABI `1.8`），可在 `Pause → Settings → PengVIn → Mods` 直接改设置和热键 | 原生 Vulkan `Overlay` | 已适配，欢迎反馈 |
-| **Linux / Steam Deck** | **Wine / Proton / Gamescope**（Steam、Lutris、Heroic、Bottles、umu） | 自动扫描各启动器与 Flatpak 的 Wine Prefix 内 `mods/` | 安装器会自动在 `ViceHook.ini` 写入 `[overlay] in_frame=1`，避开 Wine+DXVK D2D 崩溃与 Gamescope 透明窗黑屏 | `vicehook` (`auto`) | 已适配，欢迎反馈 |
-| **macOS (M1–M5)** | **Florida Driving Sim (FDS)** | `~/Library/Application Support/Florida Driving Sim/mods/LeonidaSub/` | 需 `ViceHook 0.33.0+`（通过 `FdsGetModHostApi` 桥接进 Metal 画面）；换插件后需重开游戏 | `vicehook` (`auto`) | 已适配，欢迎反馈 |
-| **macOS (M1–M5)** | **WinMac** | `$WINMAC_DIR` 或 `~/WinMac*/target/*/release/mods/` | 启动需带 `WINMAC_MODS=1`；上游原版需 `WINMAC_GPU=d3d12` + `in_frame=1`（`WinMac-flash` 分支支持 `metal`） | `vicehook` (`auto`) | 已适配，欢迎反馈 |
+| **Windows x64** | **larp (LarpCity)** / **larp-more-better** / **CNF-Larp-Community** | `mods/` beside `bin/` or `larp.exe`, `%LOCALAPPDATA%\larp\mods` | Force-killing boots the next session into Safe Mode (mods disabled); close normally once to recover | `dcomp` (`auto`) | Verified |
+| **Windows x64** | **VODKA** / **Vodka-RDNA** | `launcher-config.json` dir, `%LOCALAPPDATA%\VODKA\mods`, `%APPDATA%\app.vglalala.vodka-rdna\mods` | Preserves `.off` / `.disabled` plugin states across updates | `dcomp` / `layered` | Verified |
+| **Windows x64** | **VIctory** / **VIctory-NVIDIA** / **Bogdy's VIctory** / **foxhound** | `%VICTORY_HOME%\mods`, `%LOCALAPPDATA%\victory\mods`, `mods/` beside `victory-*.exe` | When recording DLSS Frame Gen via OBS Game Capture, switch to `vicehook` + `in_frame=1` | `dcomp` (`auto`) | Verified |
+| **Windows x64** | **VISE (`letilav0/VISE`)** | `plugins/` beside runner `.exe` (when `vise_core.dll` is present) | Do not put a second `ViceHook.dll` in `mods/`; works directly with VISE `0.30.0-compat` exports | `dcomp` / `vicehook` | Supported, feedback welcome |
+| **Windows x64** | **AmericasLauncher** / **VILauncher** | Parses `%LOCALAPPDATA%\AmericasLauncher\config.json` & `%APPDATA%\VILauncher\settings.json` | Finds both managed and locally built runner `mods/` folders | `dcomp` (`auto`) | Supported, feedback welcome |
+| **Windows x64** | **ReVIctory** / **Nerr** | Game folder `mods/`, `%LOCALAPPDATA%\revictory\mods`, `mods/` beside `larp-nerr.exe` | ReVIctory requires `VICTORY_MODS=1`; Nerr requires **Load local DLL and ASI mods** (`LARP_LOAD_MODS=1`) | `dcomp` (`auto`) | Supported, feedback welcome |
+| **Windows x64** | **darner** / **Kelvaroq** / **Kovak** / **MiniXS** | `%DARNER_HOME%\mods`, `%LOCALAPPDATA%\darner\mods`, or explicit path | Kelvaroq requires adding `ViceHookKelvaroq.dll` under Mods; stock `CNF-Larp`/`GIMZZY` require `xinput1_4.dll` | `dcomp` (`auto`) | Supported, feedback welcome |
+| **Linux / Steam Deck** | **Native `PengVIn 0.3.2`** (RADV / Vulkan) | `[title].mods` in `~/.config/PengVIn/config.toml` or `~/.local/share/PengVIn/mods/leonidasub/` | Native `libleonidasub_pengvin.so` (`ABI 1.8`); settings and binds live under `Pause → Settings → PengVIn → Mods` | Native Vulkan `Overlay` | Supported, feedback welcome |
+| **Linux / Steam Deck** | **Wine / Proton / Gamescope** (Steam, Lutris, Heroic, Bottles, umu) | Scans launcher and Flatpak Wine prefixes | Installer sets `[overlay] in_frame=1` in `ViceHook.ini` to avoid Wine+DXVK D2D aborts and Gamescope black windows | `vicehook` (`auto`) | Supported, feedback welcome |
+| **macOS (M1–M5)** | **Florida Driving Sim (FDS)** | `~/Library/Application Support/Florida Driving Sim/mods/LeonidaSub/` | Requires `ViceHook 0.33.0+` (`FdsGetModHostApi` Metal bridge); restart game after plugin updates | `vicehook` (`auto`) | Supported, feedback welcome |
+| **macOS (M1–M5)** | **WinMac** | `$WINMAC_DIR` or `~/WinMac*/target/*/release/mods/` | Launch with `WINMAC_MODS=1`; upstream requires `WINMAC_GPU=d3d12` + `in_frame=1` (`WinMac-flash` supports `metal`) | `vicehook` (`auto`) | Supported, feedback welcome |
 
-> `ScarlettMac`、`Silvex`（macOS）与 `Vesper`（Windows）目前没有对外开放插件加载接口，暂不支持。
+> `ScarlettMac`, `Silvex` (macOS), and `Vesper` (Windows) do not currently expose a public plugin loader interface.
 
-### 渲染后端（游戏内 `\` → 高级 → 渲染后端可实时热切换）
+### Render Backends (Hot-Swappable in `\` → Advanced → Renderer)
 
-| 后端 | 实现方式 | 适用场景 | OBS「游戏源捕获」 |
+| Backend | How It Works | When to Use It | OBS Game Capture |
 | --- | --- | --- | --- |
-| **`auto`（默认）** | 按环境自动选定并逐级回退 | 原生 Windows 默认走 `dcomp`（异常时按 `single_swapchain → layered → vicehook` 回退）；检测到 Wine/Proton、macOS FDS 或 WinMac 自动选用 `vicehook` | 随实际生效后端 |
-| **`dcomp`** | DirectComposition 多图层合成 | Windows 11 常规首选；路人头顶与滚动歌词走独立 144 Hz 图层，支持 HDR 纸白亮度自动跟随或手动固定尼特值 | 否（用窗口或显示器捕获） |
-| **`single_swapchain`** | DirectComposition 单交换链 | 供部分对多子图层支持不佳的显卡驱动备用 | 否 |
-| **`layered`** | Win32 `UpdateLayeredWindow` | 绕开 DirectComposition 与 DWM Flip 管线，用于解决个别驱动下的透明层泛白或闪烁 | 否 |
-| **`vicehook`** | WIC 离屏排版 + `setTexturePixels` 局部缓存 | 每条字幕/卡片独立缓存局部矩形纹理（仅文字变化时重传像素，位置跟随与淡入淡出零拷贝），由 ViceHook / VISE 直接绘制；适合 Wine/Proton/Gamescope、macOS Metal 与独占全屏 | 支持（`ViceHook.ini` 开 `in_frame=1` 时直接录进游戏帧） |
-| **PengVIn Vulkan**（Linux `.so`） | `cosmic-text` 排版 + `Overlay::canvas_draw` | Linux `PengVIn` 原生专用，不依赖 Windows 字体组件，支持中日韩、泰文、西里尔与拉丁描边文字渲染 | 支持（原生合成在 Vulkan 游戏帧内） |
+| **`auto` (default)** | Picks by environment with automatic fallback | Uses `dcomp` on native Windows (falling back `single_swapchain → layered → vicehook` if needed) and automatically picks `vicehook` on Wine/Proton, macOS FDS, and WinMac | Follows active backend |
+| **`dcomp`** | Multi-layer DirectComposition | Everyday Windows 11 choice; runs dedicated 144 Hz layers for overhead captions and scrolling lyrics, with auto or fixed-nit HDR paper white | No (use Window/Display Capture) |
+| **`single_swapchain`** | Single-swapchain DirectComposition | Fallback for GPU drivers with multi-surface sublayer quirks | No |
+| **`layered`** | Win32 `UpdateLayeredWindow` | Bypasses DirectComposition and DWM Flip pipelines to avoid driver-specific overlay washout or flicker | No |
+| **`vicehook`** | Offscreen WIC/D2D + `setTexturePixels` sub-rect cache | Caches a tight sub-rectangle texture per active caption/card (only re-uploading pixels when text changes, zero uploads during movement or fades); built for Wine/Proton/Gamescope, macOS Metal, and exclusive fullscreen | Yes (when `in_frame=1` is set in `ViceHook.ini`) |
+| **PengVIn Vulkan** (Linux `.so`) | `cosmic-text` shaping + `Overlay::canvas_draw` | Native Linux `PengVIn` renderer with zero Windows font dependencies; renders CJK, Thai, Cyrillic, and Latin scripts cleanly | Yes (composited inside the game's Vulkan frame) |
 
 ---
 
-## 多语言界面与字幕包
+## Languages & Subtitle Packs
 
-### 15 种界面与警情卡语言
+### 15 UI & Dispatch Card Languages
 
-5 页设置面板（43 项）、左上角警情卡（目击状态、出行方式、车身与衣着颜色、车型分类、威胁标签、增援单位与重大事件提示）、安装器与诊断引导内置了 15 种语言（默认跟随系统语言，也可在设置面板首行手动切换）：
+All 5 settings pages (43 options), the top-left dispatch card (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major alerts), installer dialogs, and diagnostics support 15 languages (following your OS language by default, or selectable in the first panel row):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
-切到非中文语言时，若某个频道尚未安装对应语种翻译包（或包内缺少个别条目），会自动回退显示英文原文字幕（双语模式下自动合并成单行，不会上下重复两行英文）；警情卡上的街区名与虚构车名保留英文原名。
+When using a non-Chinese language, any channel or line without a translation falls back to clean original English text (collapsed to a single line in bilingual mode instead of duplicating English twice), and street/vehicle names on the dispatch card stay in English.
 
-### 字幕库与社区语言包
+### Subtitle Databases & Community Packs
 
-支持上游 [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 的 `SPEC.md v1` 语言包结构（`<db_root>/languages/<locale>/{music,radio,npc,police_unified}.sqlite`）与在线 `index.json` 目录：
+Compatible with upstream [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) `SPEC.md v1` language packs (`<db_root>/languages/<locale>/{music,radio,npc,police_unified}.sqlite`) and its online `index.json` catalog:
 
-| 字幕语言 | 代码 | 车载电台 (`radio`) | 路人对话 (`npc`) | 警用无线电 (`police`) | 歌曲歌词 (`music`) | 说明 |
+| Subtitle Language | Tag | Car Radio (`radio`) | Pedestrians (`npc`) | Police Scanner (`police`) | Song Lyrics (`music`) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| **English (SDH)** | `en` | 33,728 条 (100%) | 82,134 条 (100%) | 1,114,648 条 (100%) | 33,918 条 (100%) | 基准库自带完整四路英文原文字幕 |
-| **简体中文** | `zh-Hans` | 33,728 条 (100%) | 82,134 条 (100%) | 1,114,648 条 (100%) | 33,800+ 条 (99.6%) | 安装器默认下载 |
-| **繁體中文** | `zh-Hant` | 33,728 条 (100%) | 82,134 条 (100%) | 1,114,648 条 (100%) | 33,800+ 条 (99.6%) | 安装器可选，或跑 `leonidasub-pack fetch <db> --lang zh-Hant` |
-| **한국어（韩语）** | `ko` | 33,728 条 (100%) | 82,134 条 (100%) | 1,114,648 条 (100%) | 回退英文原文 | 安装器可选，或跑 `leonidasub-pack fetch <db> --lang ko` |
-| **Русский（俄语）** | `ru` | 1,214 条（持续更新） | 回退英文原文 | 回退英文原文 | 回退英文原文 | 跑 `leonidasub-pack fetch <db> --lang ru`；未译句子自动显示英文原文 |
-| **其他自制语言包** | 任意 BCP-47 | 视包内覆盖而定 | 视包内覆盖而定 | 视包内覆盖而定 | 视包内覆盖而定 | 放进 `LeonidaSub/db/languages/<locale>/` 即自动识别，缺行自动用英文兜底 |
+| **English (SDH)** | `en` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,918 cues (100%) | Included in the base database across all four channels |
+| **Simplified Chinese** | `zh-Hans` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,800+ cues (99.6%) | Downloaded by default |
+| **Traditional Chinese** | `zh-Hant` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | 33,800+ cues (99.6%) | Select in Setup or run `leonidasub-pack fetch <db> --lang zh-Hant` |
+| **Korean (`한국어`)** | `ko` | 33,728 cues (100%) | 82,134 cues (100%) | 1,114,648 cues (100%) | Falls back to English | Select in Setup or run `leonidasub-pack fetch <db> --lang ko` |
+| **Russian (`Русский`)** | `ru` | 1,214 cues (updating) | Falls back to English | Falls back to English | Falls back to English | Run `leonidasub-pack fetch <db> --lang ru`; untranslated lines show original English |
+| **Custom Packs** | Any BCP-47 | Per pack | Per pack | Per pack | Per pack | Drop into `LeonidaSub/db/languages/<locale>/`; missing lines fall back to English |
 
-如果你在做新语种的翻译包，可以用 `leonidasub-pack verify-pack <目录或.zip>` 在本地一键检查表结构、`meta` 字段、UTF-8 编码和时间轴顺序，规范详见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md#数据与翻译)。
+Building a translation pack for another language? Run `leonidasub-pack verify-pack <dir_or_zip>` locally to check SQLite tables, `meta` keys, UTF-8 encoding, and timestamps—see [CONTRIBUTING.md](CONTRIBUTING.md#data-and-translation).
 
 ---
 
-## 按键与手柄
+## Controls & Gamepad
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/settings-zh-Hans-subtitles.png" alt=""></td>
-    <td width="50%"><img src="docs/assets/settings-zh-Hans-appearance.png" alt=""></td>
+    <td width="50%"><img src="docs/assets/settings-en-subtitles.png" alt=""></td>
+    <td width="50%"><img src="docs/assets/settings-en-appearance.png" alt=""></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/assets/settings-zh-Hans-police.png" alt=""></td>
-    <td width="50%"><img src="docs/assets/settings-zh-Hans-advanced.png" alt=""></td>
+    <td width="50%"><img src="docs/assets/settings-en-police.png" alt=""></td>
+    <td width="50%"><img src="docs/assets/settings-en-advanced.png" alt=""></td>
   </tr>
 </table>
 
-| 按键 / 输入 | 作用 |
+| Key / Input | Action |
 | --- | --- |
-| `\`（反斜杠） | 打开或关闭 5 页[游戏内设置面板](docs/settings.zh-CN.md)（面板内 `End` 换页、`PgUp` / `PgDn` 选行、`-` / `=` 调整或改键） |
-| **手柄唤出与导航** | **`LB + RB + 方向键下`**（PS `L1 + R1 + ↓`，“双肩键 + 下/字幕区”，可在面板 **快捷键 → 手柄开关面板** 切换预设或关闭）随时打开或关闭设置面板；面板打开期间 `方向键上/下` 选行、`方向键左/右` 调整、`LB` / `RB` 换页、`A`（×）确认、`B`（○）返回或关闭，面板关闭时不拦截任何手柄输入 |
-| **PengVIn 菜单集成** | Linux 原生 `PengVIn` 下，也可直接在游戏暂停菜单 **Settings → PengVIn → Mods → LeonidaSub** 里改配置与绑键 |
-| `End` | 开关四路字幕位置预览 |
-| `;`（分号） | 循环切换已装好的字幕语言（含 `en` 英文原文） |
-| `Page Up` | 显示或隐藏全部字幕 |
-| `Page Down` | 在「仅译文」和「双语」之间切换车台、路人与警频 |
-| `Pause` | 往 `LeonidaSub.probe.log` 写一次实时探测快照 |
-| `Insert` | ViceHook 热重载全部插件 |
+| `\` (Backslash) | Open or close the 5-page [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
+| **Gamepad Open & Nav** | **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`, "bumpers + down/subtitles"; change preset or disable under **Shortcuts → Gamepad open**) opens or closes the settings panel anytime; while open, `D-Pad Up/Down` selects rows, `D-Pad Left/Right` adjusts, `LB` / `RB` switches tabs, `A` (Cross) confirms, and `B` (Circle) goes back/closes; completely untouched while closed |
+| **PengVIn Menu** | On native Linux `PengVIn`, options and keybinds are also available under **Settings → PengVIn → Mods → LeonidaSub** |
+| `End` | Toggle 4-channel layout preview |
+| `;` (Semicolon) | Cycle installed subtitle languages (including `en` English SDH) |
+| `Page Up` | Show or hide all subtitles |
+| `Page Down` | Toggle car radio, pedestrians, and police between target-only and bilingual |
+| `Pause` | Write a live probe snapshot to `LeonidaSub.probe.log` |
+| `Insert` | ViceHook hot-reload of all plugins |
 
-面板里的修改立即生效，并会保留原有注释写回 [`LeonidaSub.toml`](LeonidaSub.example.toml)。在支持输入隔离的宿主（`ViceHook 0.21+`）上，打开面板期间会自动隔离按键输入，避免同时误触后层其他修改器菜单。
+Changes apply right away and save back to [`LeonidaSub.toml`](LeonidaSub.example.toml) without stripping your comments. On hosts supporting `inputOwnerPush` (`ViceHook 0.21+`), opening the panel isolates input so navigation keys don't trigger other trainer menus behind it.
 
 ---
 
-## 性能与资源开销
+## Performance & Resource Overhead
 
-针对闹市人群、高星追捕和高速跨区流送做了轻量处理：音频探测全部采用无锁内存读取，0 星时不扫描全局语音池，路人视线遮挡射线分摊到多帧并带缓存；111 万条统一警频/语音库在内存中仅保留紧凑索引（进程常驻内存增量约 90–110 MiB），命中时按主键单条读取 SQLite，无需将数 GB 文本常驻内存。底层细节见[架构设计](docs/design.zh-CN.md)。
+Built to stay out of the way in dense crowds, 5-star chases, and high-speed map streaming: audio polling uses lock-free memory reads, skips global speech scans at zero stars, and spreads pedestrian line-of-sight raycasts across frames; the 1.11M-row unified speech index keeps only a compact lookup map in RAM (~90–110 MiB RSS delta) and reads matched SQLite rows on demand. Architecture details live in [Design](docs/design.md).
 
-Windows x64 同进程基准实测（`cargo test --release --locked -p leonida-probe scanner_poll_cost -- --nocapture`）：
+In-process Windows x64 benchmark (`cargo test --release --locked -p leonida-probe scanner_poll_cost -- --nocapture`):
 
-| 采样场景 | 中位数耗时 | P95 耗时 | 占 60 FPS 单帧（16,667 µs）比例 |
+| Scenario | Median | P95 | Share of 60 FPS Frame (16,667 µs) |
 | --- | ---: | ---: | ---: |
-| 仅检查警频接收器可听性（未绑定） | 0.76 µs | 0.81 µs | < 0.005% |
-| 完整轮询（0 星，无活跃接收器） | 1.05 µs | 1.12 µs | < 0.007% |
-| 完整轮询（有星，警员单发回复） | 1.70 µs | 2.19 µs | 0.01% |
-| 完整轮询（0 星，附近警车/警员空间接收） | 4.80 µs | 4.86 µs | 0.03% |
-| 完整轮询（128 槽含 16 名行人 + 异车前台 + 末槽空间命中） | 12.03 µs | 12.90 µs | 0.07% |
+| Police receiver audibility check only (unbound) | 0.76 µs | 0.81 µs | < 0.005% |
+| Full poll (0 stars, no active receiver) | 1.05 µs | 1.12 µs | < 0.007% |
+| Full poll (wanted, officer one-shot reply) | 1.70 µs | 2.19 µs | 0.01% |
+| Full poll (0 stars, nearby cruiser/officer spatial reception) | 4.80 µs | 4.86 µs | 0.03% |
+| Full poll (128 slots with 16 peds + foreign car frontend + last-slot spatial hit) | 12.03 µs | 12.90 µs | 0.07% |
 
-常规轮询间隔不低于 75 ms；两次轮询之间由渲染线程按 144 Hz 独立插值更新路人头顶位置与歌词滚动。
-
----
-
-## 征集实测与问题反馈
-
-Windows 主流兼容层均已完成实机测试；以下环境因手头设备有限，无论运行正常还是遇到问题，都很欢迎反馈实测情况：
-
-- **Linux / Steam Deck**：原生 `PengVIn 0.3.2`（SteamOS / RADV）下的多语种字体清晰度与帧率表现；Proton / GE-Proton + Gamescope 下 `vicehook`（`in_frame=1`）全屏表现。
-- **macOS Apple Silicon**：`Florida Driving Sim`（`ViceHook 0.33.0+` Metal 桥接）与 `WinMac`（`WINMAC_MODS=1`）下的画面缩放与手柄菜单操作。
-- **多显卡、超宽屏与录屏**：AMD RDNA / Intel Arc / 双显卡笔记本、21:9 与 32:9 超宽屏、HDR（含配合 RenoDX）、DLSS / FSR 帧生成及 OBS 游戏源录制。
-- **其他启动器**：纯 `VISE`（`plugins/` 模式）、`AmericasLauncher`、`VILauncher`、`Kelvaroq`、`ReVIctory`、`Nerr`、`Vodka-RDNA`。
-
-### 怎么附带诊断信息
-
-1. 在游戏里按 `\` → **高级** → 选中 **导出诊断信息** 按 `=`（游戏外也可直接运行安装器或 `leonidasub-pack diag`）。
-2. 同目录会生成一份 `LeonidaSub.diag.txt`，记录版本号、宿主兼容层、当前渲染后端、语言包状态、25 个内存锚点结果与最近报错，并自动脱敏系统用户名和个人路径。
-3. 到 [GitHub Issues](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) 或 [Discussions](https://github.com/Rakanrkk/LeonidaSub/discussions) 附上 `LeonidaSub.diag.txt`（画面异常请附截图）即可。
-
-- 调整匹配逻辑、改进界面或补充多语言界面译文欢迎直接提 PR（构建说明见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)）。
-- 外部字幕包内的译文错漏请提交至上游翻译仓 [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues)。
+Regular polls run at ≥ 75 ms intervals while the render thread interpolates 144 Hz head tracking and lyric scrolling independently.
 
 ---
 
-## 常见问题
+## Testing & Bug Reports
+
+Mainstream Windows setups are well tested, while hardware coverage on the combinations below is still limited—if you run one of them, both bug reports and working-setup confirmations are welcome:
+
+- **Linux / Steam Deck**: Native `PengVIn 0.3.2` (SteamOS / RADV) multi-script font sharpness and frame pacing; Proton / GE-Proton + Gamescope fullscreen stability with `vicehook` (`in_frame=1`).
+- **macOS Apple Silicon**: `Florida Driving Sim` (`ViceHook 0.33.0+` Metal bridge) and `WinMac` (`WINMAC_MODS=1`) scaling and controller menu navigation.
+- **GPUs, Ultrawide & Capture**: AMD RDNA, Intel Arc, dual-GPU laptops, 21:9 and 32:9 ultrawide aspect ratios, HDR (including RenoDX), DLSS / FSR Frame Generation, and OBS Game Capture.
+- **Other Launchers**: Pure `VISE` (`plugins/` layout), `AmericasLauncher`, `VILauncher`, `Kelvaroq`, `ReVIctory`, `Nerr`, and `Vodka-RDNA`.
+
+### Exporting Diagnostics
+
+1. In game, press `\` → **Advanced** → select **Export diagnostics** and press `=` (or run Setup / `leonidasub-pack diag` outside the game).
+2. This saves `LeonidaSub.diag.txt` beside the plugin—recording versions, host layer, render backend, language packs, all 25 memory anchor statuses, and recent errors, while automatically scrubbing your OS username and personal paths.
+3. Attach `LeonidaSub.diag.txt` (plus a screenshot for visual glitches) to a [GitHub Issue](https://github.com/Rakanrkk/LeonidaSub/issues/new/choose) or [Discussion](https://github.com/Rakanrkk/LeonidaSub/discussions).
+
+- Pull requests for matching logic, HUD tweaks, and UI phrasing across any of the 15 languages are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md).
+- For translation typos inside external subtitle packs, report them upstream at [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/issues).
+
+---
+
+## FAQ
 
 <details>
-<summary><b>1. Windows Defender 或杀毒软件报毒 / 拦截 <code>.asi</code>？</b></summary>
+<summary><b>1. Windows Defender or antivirus flags the installer or <code>.asi</code>?</b></summary>
 
-`.asi` 插件需要加载进游戏进程读取音频内存，未附带商业代码签名的开源模组二进制较易触发杀软启发式误报。所有发行文件均由 [GitHub Actions CI](.github/workflows/ci.yml) 从公开源码自动编译并附带 `SHA256SUMS.txt`，请从本仓库 [Releases](https://github.com/Rakanrkk/LeonidaSub/releases) 下载。
+`.asi` plugins load into the game process and read audio memory, which routinely triggers heuristic warnings on unsigned open-source mod binaries. Every release is built directly from public source on [GitHub Actions CI](.github/workflows/ci.yml) with `SHA256SUMS.txt`—stick to official [GitHub Releases](https://github.com/Rakanrkk/LeonidaSub/releases).
 </details>
 
 <details>
-<summary><b>2. 进游戏按 <code>\</code> 没反应，也没有任何字幕？</b></summary>
+<summary><b>2. Pressing <code>\</code> does nothing in game and no subtitles show up?</b></summary>
 
-可先运行 `leonidasub-pack doctor` 自动检查，或按以下四项排查：
-1. **`larp` 进入了安全模式**：若上次游戏异常退出或被强制结束，`larp` 下次启动会默认禁用所有插件；正常退出游戏后重新启动即可恢复。
-2. **启动器的 Mod 开关未开启**：`ReVIctory` 需设环境变量 `VICTORY_MODS=1`；`Nerr` 需勾选 **Load local DLL and ASI mods**（`LARP_LOAD_MODS=1`）；macOS `WinMac` 需带 `WINMAC_MODS=1`；Linux `PengVIn` 需在启动器 **Mods** 页开启 `LeonidaSub`。
-3. **纯 `VISE` 放错了目录**：目录内存在 `vise_core.dll` 时，`LeonidaSub.asi` 应放入 `plugins/`，不要在 `mods/` 中额外放置 `ViceHook.dll`。
-4. **特殊键盘布局按键冲突**：部分欧式键盘（如意大利语布局）的 `\` 位于数字 `1` 左侧，可能被 ViceHook 的控制台快捷键占用；在 `LeonidaSub.toml` 中将 `[hotkeys] panel_vk` 改为 `0x79`（即 `F10`）即可。
+Run `leonidasub-pack doctor` for a quick check, or walk through these four common causes:
+1. **`larp` Safe Mode**: After a crash or force-kill, `larp` disables all plugins on the next boot. Exit the game normally once and start it again.
+2. **Launcher mod switch off**: `ReVIctory` needs `VICTORY_MODS=1`; `Nerr` needs **Load local DLL and ASI mods** (`LARP_LOAD_MODS=1`); macOS `WinMac` needs `WINMAC_MODS=1`; Linux `PengVIn` needs `LeonidaSub` toggled on under **Mods**.
+3. **Pure `VISE` folder placement**: When `vise_core.dll` is present, `LeonidaSub.asi` belongs in `plugins/`—do not add a separate `ViceHook.dll` inside `mods/`.
+4. **Non-US keyboard layout**: On some European layouts (such as Italian), `\` sits left of `1` and is intercepted by ViceHook's console key. Set `[hotkeys] panel_vk` in `LeonidaSub.toml` to `0x79` (`F10`).
 </details>
 
 <details>
-<summary><b>3. OBS「游戏源捕获」录不到字幕，或 Steam Deck 游戏模式下黑块 / 闪烁？</b></summary>
+<summary><b>3. OBS Game Capture misses subtitles, or Steam Deck Gaming Mode shows a black box or flicker?</b></summary>
 
-1. 按 `\` → **高级** → 将 **渲染后端** 切换为 `vicehook`（Linux 与 macOS 下 `auto` 已默认选用该后端）。
-2. 打开 `ViceHook.dll` 旁边的 `ViceHook.ini`，确认包含以下两行：
+1. Press `\` → **Advanced** → set **Renderer** to `vicehook` (`auto` already picks this on Linux and macOS).
+2. In `ViceHook.ini` beside `ViceHook.dll`, make sure you have:
    ```ini
    [overlay]
    in_frame=1
    ```
-   开启后字幕会直接绘入游戏最终呈现帧，OBS 游戏源、Steam 自带录屏与 Gamescope 均可正常采集显示。
+   Captions are then drawn directly into the presented game frame so OBS Game Capture, Steam Game Recording, and Gamescope see them natively.
 </details>
 
-<a id="可选修复--电台节目漏字幕"></a>
 <a id="optional-fix-for-missing-radio-programs"></a>
 <details>
-<summary><b>4. 放歌有歌词，但有些电台主持人聊天、新闻或广告没出字幕？</b></summary>
+<summary><b>4. Song lyrics work, but some radio DJ segments, news bulletins, or ads have no captions?</b></summary>
 
-游戏电台会在同一条流上轮播时长相同的广告、新闻或两小时以上的长节目，需要借助本地 `audio.rpf` 的录音指纹索引来区分具体段落。安装器与 `leonidasub-pack install / update` 默认会自动生成该索引；若之后移动过游戏本体目录，手动执行一次并重启游戏即可：
+GTA VI reuses the same radio streams across equal-length ads, news, and 2-hour+ talk shows, so LeonidaSub needs a hash table of your local `audio.rpf` to tell them apart. Setup and `leonidasub-pack install / update` build this automatically; if you moved your game folder afterward, run once and restart the game:
 ```text
 leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 ```
 </details>
 
 <details>
-<summary><b>5. 画面上出现白色块或整屏泛白（部分 Win11 24H2 / 双显卡笔记本）？</b></summary>
+<summary><b>5. Transparent overlay shows white blocks or washed-out colors on Windows 11 24H2?</b></summary>
 
-`v0.2.8+` 已修复双显卡跨卡合成与 Windows 自动颜色管理（ACM）导致的泛白。若个别显卡驱动仍有异常，可按 `\` → **高级** → 将 **渲染后端** 切换为 `layered` 或 `vicehook`，即时生效无需重启。
+`v0.2.8+` fixes dual-GPU cross-adapter composition and Windows Auto Color Management (ACM) washout. If a specific driver still misbehaves, press `\` → **Advanced** → switch **Renderer** to `layered` or `vicehook` (takes effect right away without restarting).
 </details>
 
 ---
 
-## 文档索引
+## Documentation
 
-- [游戏内 5 页设置与配置项说明](docs/settings.zh-CN.md) · [English](docs/settings.md)
-- [安装、离线复用、修复与卸载说明](docs/installer.md)
-- [架构设计：从音频状态到画面合成](docs/design.zh-CN.md) · [English](docs/design.md)
-- [四路播放实例匹配分析](docs/m0-analysis.md) · [English](docs/m0-analysis.en.md)
-- [1.0.2.1 25 个内存特征锚点与偏移表](docs/m0-offsets.md) · [English](docs/m0-offsets.en.md)
-- [警频接收器判定与日志排查](docs/police.md) · [English](docs/police.en.md)
-- [AI Agent 无交互安装规程 (`llms.txt`)](llms.txt)
-- [构建与贡献指南](CONTRIBUTING.zh-CN.md) · [English](CONTRIBUTING.md)
-- [发版校验](docs/releasing.zh-CN.md) · [路线图](ROADMAP.md) · [更新记录](CHANGELOG.md)
+- [In-Game 5-Page Settings & Configuration Reference](docs/settings.md) · [简体中文](docs/settings.zh-CN.md)
+- [Installer, Offline Reuse, Repair & Removal Guide](docs/installer.md)
+- [Architecture: From Audio State to Presentation](docs/design.md) · [简体中文](docs/design.zh-CN.md)
+- [4-Channel Playback Matching Analysis](docs/m0-analysis.md) · [English](docs/m0-analysis.en.md)
+- [Build 1.0.2.1 25 Memory Anchors & Offsets](docs/m0-offsets.en.md) · [简体中文](docs/m0-offsets.md)
+- [Police Receiver Verification & Log Guide](docs/police.en.md) · [简体中文](docs/police.md)
+- [AI Agent Headless Installation Guide (`llms.txt`)](llms.txt)
+- [Building & Contributing Guide](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md)
+- [Release Verification](docs/releasing.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 ---
 
-## 来源、许可与致谢
+## Origins, Licenses & Credits
 
-LeonidaSub 仅面向离线单人故事模式，代码以 [MIT 许可](LICENSE) 开源。**本仓库不包含任何游戏二进制、音频、台词、歌词或字幕数据库文件**；各组成部分来源与许可相互独立：
+LeonidaSub is for offline single-player story mode only and is open-sourced under the [MIT License](LICENSE). **This repository contains no game binaries, audio, dialogue text, lyrics, or subtitle database files**; each part of the ecosystem carries its own license:
 
-| 组成部分 | 作者 / 上游仓库 | 许可 |
+| Component | Author / Upstream | License |
 | --- | --- | --- |
-| 早期电台与播客字幕数据 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) | Richard Lew（`@liusihang`） | 见原仓库 |
-| 四路字幕数据库发行 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 与多语言社区翻译 [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) | LocalizationPlus 团队（基于 Likely7 与社区的 [Veyra](https://github.com/Likely7/Veyra-NRVideo)）及各语种译者 | 软件 GPL-3.0 / 社区原创译文 CC BY-SA 4.0；数据不随本仓分发，由用户安装时按需下载 |
-| 四路浮层界面参考 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) | `@jimokulou2-ops` | 见原仓库 |
-| Rust 进程内探测、四后端渲染、Linux `PengVIn` 插件与三端安装工具 | LeonidaSub | [MIT](LICENSE) |
+| Early radio & podcast subtitle data, [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) | Richard Lew (`@liusihang`) | See upstream |
+| Four-channel subtitle database releases, [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) & community translations, [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) | LocalizationPlus team (built on [Veyra](https://github.com/Likely7/Veyra-NRVideo) by Likely7 & community) and community translators | Software GPL-3.0 / community translations CC BY-SA 4.0; not distributed in this repository and downloaded on demand at install time |
+| Four-channel overlay layout reference, [GameSub Overlay (GSO)](https://github.com/jimokulou2-ops/gamesub-overlay) | `@jimokulou2-ops` | See upstream |
+| Rust in-process probes, 4-backend renderer, Linux `PengVIn` plugin & 3-OS installers | LeonidaSub | [MIT](LICENSE) |
 
-LeonidaSub 起步时参考了 GSO 的数据库准备方式、双语显示和警情面板布局。完整上游版本记录与第三方依赖许可详见 [NOTICE.md](NOTICE.md#简体中文)。
+LeonidaSub started from GSO's database preparation, bilingual display, and police panel layout. Full upstream versions and third-party dependency licenses are listed in [NOTICE.md](NOTICE.md#english).
 
-感谢 [ViceHook](https://github.com/0x000NULL/vicehook) 作者 Ethan Aldrich、整理 [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md)（CC BY 4.0）的 ScriptHook VI 贡献者、`pengvin-mod`（MIT）SDK 作者、参与歌词排版的 `@zeke-chin`、社区翻译项目全体译者，以及帮忙实机复现和贡献修复的 `@life2015`、`@rimu2222`、`@3035444613a-cmyk`、`@macjasontk`、`@hl1944059072-stack`。
+Thanks to Ethan Aldrich for [ViceHook](https://github.com/0x000NULL/vicehook), the ScriptHook VI contributors behind [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) (CC BY 4.0), the `pengvin-mod` (MIT) authors, `@zeke-chin` for lyric typography, everyone in the community translation project, and `@life2015`, `@rimu2222`, `@3035444613a-cmyk`, `@macjasontk`, and `@hl1944059072-stack` for bug fixes and diagnostics.
 
-[构建与贡献](CONTRIBUTING.zh-CN.md) · [架构设计](docs/design.zh-CN.md) · [路线图](ROADMAP.md) · [安全报告](SECURITY.md#中文)
+[Build and contribute](CONTRIBUTING.md) · [Architecture](docs/design.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)

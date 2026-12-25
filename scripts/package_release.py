@@ -42,7 +42,7 @@ FILES = {
     "LICENSE": "LICENSE",
     "NOTICE.md": "NOTICE.md",
     "README.md": "README.md",
-    "README.en.md": "README.en.md",
+    "README.zh-CN.md": "README.zh-CN.md",
     "CHANGELOG.md": "CHANGELOG.md",
 }
 CONTENTS = sorted({*BINS, *FILES, LICENSES})

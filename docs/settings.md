@@ -2,7 +2,7 @@
 
 English · [简体中文](settings.zh-CN.md)
 
-In v1.0.0, the in-game settings panel organizes 43 settings across 5 tabs (**Subtitles** 7, **Appearance** 8, **Police** 8, **Advanced** 11, **Shortcuts** 9), available in 15 UI languages across Windows (`\` or gamepad **`LB + RB + D-Pad Down`**) and native Linux `PengVIn` (`Settings → PengVIn → Mods → LeonidaSub`). [Upgrading from an earlier version](../README.en.md#install) keeps your existing `LeonidaSub.toml` settings.
+In v1.0.0, the in-game settings panel organizes 43 settings across 5 tabs (**Subtitles** 7, **Appearance** 8, **Police** 8, **Advanced** 11, **Shortcuts** 9), available in 15 UI languages across Windows (`\` or gamepad **`LB + RB + D-Pad Down`**) and native Linux `PengVIn` (`Settings → PengVIn → Mods → LeonidaSub`). [Upgrading from an earlier version](../README.md#install) keeps your existing `LeonidaSub.toml` settings.
 
 ## Subtitles
 

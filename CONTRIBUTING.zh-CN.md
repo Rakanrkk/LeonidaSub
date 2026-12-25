@@ -1,6 +1,6 @@
 # 参与 LeonidaSub
 
-简体中文 · [English](CONTRIBUTING.md) · [项目主页](README.md)
+简体中文 · [English](CONTRIBUTING.md) · [项目主页](README.zh-CN.md)
 
 欢迎用中文或英文提交问题和拉取请求。
 

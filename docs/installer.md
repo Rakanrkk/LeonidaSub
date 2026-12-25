@@ -1,6 +1,6 @@
 # Windows setup
 
-[Player instructions](../README.en.md#install) · [玩家安装说明](../README.md#安装) · [Releasing](releasing.md)
+[Player instructions](../README.md#install) · [玩家安装说明](../README.zh-CN.md#安装) · [Releasing](releasing.md)
 
 ## Distribution
 

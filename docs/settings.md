@@ -8,7 +8,7 @@ In v1.0.0, the in-game settings panel organizes 42 settings across 5 tabs (**Sub
 
 Press `\` to open or close settings, even with subtitles hidden. **End** changes pages. **PgUp** and **PgDn** select a row. Use **−** or **=** to change it. The plugin saves the change immediately.
 
-![Subtitles page with Traditional Chinese selected and Simplified Chinese for pedestrians and police](assets/settings-en-subtitles.png)
+![](assets/settings-en-subtitles.png)
 
 - **Interface language** follows your system locale by default and supports 15 languages: `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, and `tr`. Missing labels use English.
 - **Subtitle language** cycles through installed translations. The middle column shows the library each channel uses. Non-Chinese locales fall back to clean English source lines when a channel translation is missing.

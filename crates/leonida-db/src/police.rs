@@ -152,10 +152,9 @@ impl PoliceIndex {
                     let mut wave_to_bank: FxHashMap<u32, u64> = FxHashMap::default();
                     wave_to_bank.reserve(1_120_000);
                     let mut alternate_sources: FxHashMap<u32, Vec<Variant>> = FxHashMap::default();
-                    let mut seen_ids: FxHashSet<String> = FxHashSet::default();
                     let mut indexed_sources = 0usize;
 
-                    let mut index_conn = |conn: &Connection| -> Result<()> {
+                    let mut index_conn = |conn: &Connection, check_dup: bool| -> Result<()> {
                         if conn
                             .prepare("SELECT canonical_source_id FROM subtitle_sources LIMIT 1")
                             .is_err()
@@ -167,27 +166,28 @@ impl PoliceIndex {
                         let mut rows = stmt.query([])?;
                         while let Some(row) = rows.next()? {
                             if let Ok(aid) = row.get::<_, String>(0) {
-                                if !seen_ids.insert(aid.clone()) {
-                                    continue;
-                                }
                                 if let Some((bank, wave)) = parse_audio_bank_wave(&aid) {
-                                    indexed_sources += 1;
-                                    if let std::collections::hash_map::Entry::Vacant(slot) =
-                                        wave_to_bank.entry(wave)
-                                    {
-                                        slot.insert(bank);
+                                    if let Some(&existing_bank) = wave_to_bank.get(&wave) {
+                                        if check_dup && existing_bank == bank {
+                                            continue;
+                                        }
+                                        let list = alternate_sources.entry(wave).or_default();
+                                        if check_dup && list.iter().any(|v| v.id.as_ref() == aid) {
+                                            continue;
+                                        }
+                                        indexed_sources += 1;
+                                        list.push(Variant::new(aid));
                                     } else {
-                                        alternate_sources
-                                            .entry(wave)
-                                            .or_default()
-                                            .push(Variant::new(aid));
+                                        indexed_sources += 1;
+                                        wave_to_bank.insert(wave, bank);
                                     }
                                 } else if let Some(wave) = variant_stream(&aid) {
+                                    let list = alternate_sources.entry(wave).or_default();
+                                    if check_dup && list.iter().any(|v| v.id.as_ref() == aid) {
+                                        continue;
+                                    }
                                     indexed_sources += 1;
-                                    alternate_sources
-                                        .entry(wave)
-                                        .or_default()
-                                        .push(Variant::new(aid));
+                                    list.push(Variant::new(aid));
                                 }
                             }
                         }
@@ -195,11 +195,11 @@ impl PoliceIndex {
                     };
 
                     if primary_has_sources {
-                        index_conn(&sub_conn)?;
+                        index_conn(&sub_conn, false)?;
                     }
                     if let Some(ref base) = baseline_conn {
                         if baseline_has_sources {
-                            index_conn(base)?;
+                            index_conn(base, primary_has_sources)?;
                         }
                     }
 
@@ -728,6 +728,7 @@ fn index_variant_durations(
         .values_mut()
         .filter(|v| v.len() > 1)
         .flatten()
+        .filter(|v| v.duration_ms == 0)
         .collect();
     shared.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let tx = conn.unchecked_transaction()?;
@@ -736,7 +737,9 @@ fn index_variant_durations(
         for variant in shared {
             let end: Option<f32> =
                 query.query_row([variant.id.as_ref()], |row| Ok(row.get(0).ok()))?;
-            variant.duration_ms = (end.unwrap_or_default() * 1000.0).round() as u32;
+            if let Some(sec) = end {
+                variant.duration_ms = (sec * 1000.0).round() as u32;
+            }
         }
     }
     tx.commit()?;
@@ -837,5 +840,66 @@ mod tests {
         let loaded = index.load_source(track.id.clone()).expect("cached hit");
         assert_eq!(loaded.id, track.id);
         assert_eq!(loaded.cues.len(), 1);
+    }
+
+    #[test]
+    fn dual_db_preserves_primary_only_colliding_variant_duration() {
+        let dir = std::env::temp_dir().join(format!(
+            "leonida_police_dual_db_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary_path = dir.join("primary.sqlite");
+        let baseline_path = dir.join("baseline.sqlite");
+
+        {
+            let conn = Connection::open(&primary_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+                 CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, ko TEXT, speaker TEXT);
+                 CREATE INDEX cue_time ON subtitle_cue(audio_id, a);
+                 INSERT INTO subtitle_sources VALUES ('audio_1_00001234'), ('audio_2_00001234');
+                 INSERT INTO subtitle_cue VALUES ('audio_1_00001234', 0.0, 1.2, 'Line A', '라인 A', 'dispatch');
+                 INSERT INTO subtitle_cue VALUES ('audio_2_00001234', 0.0, 2.5, 'Line B', '라인 B', 'dispatch');",
+            )
+            .unwrap();
+        }
+        {
+            let conn = Connection::open(&baseline_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+                 CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+                 CREATE INDEX cue_time ON subtitle_cue(audio_id, a);
+                 INSERT INTO subtitle_sources VALUES ('audio_1_00001234');
+                 INSERT INTO subtitle_cue VALUES ('audio_1_00001234', 0.0, 1.2, 'Line A', '台词 A', 'dispatch');",
+            )
+            .unwrap();
+        }
+
+        let plan = crate::ChannelLoadPlan {
+            primary: Some(crate::SubtitlePackSource {
+                path: primary_path,
+                translated_col: "ko",
+            }),
+            baseline: Some(crate::SubtitlePackSource {
+                path: baseline_path,
+                translated_col: "zh",
+            }),
+            active_lang: Some("ko".into()),
+            source_only: false,
+        };
+        let index = PoliceIndex::load_with_plan(&dir, &plan).unwrap();
+        assert_eq!(index.indexed_sources, 2);
+        let hit = index
+            .resolve_dispatch(0x0000_1234, Some(2500))
+            .expect("primary-only variant duration must not be zeroed by baseline");
+        assert_eq!(hit.id, "audio_2_00001234");
+        assert_eq!(hit.cues[0].translated, "라인 B");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

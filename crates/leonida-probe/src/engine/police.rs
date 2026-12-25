@@ -543,6 +543,15 @@ impl LiveProbeEngine {
         let previous = self.last_wanted_level;
         let (wanted, player_ptr) = self.scanner_player(host, player, force_dump);
         self.last_wanted_level = wanted as i32;
+        let locale = match db {
+            Some(db) if !db.stats.active_language.is_empty() => {
+                db.police_locale(&cfg.general.ui_language)
+            }
+            _ => {
+                leonida_core::i18n::Locale::resolve(&cfg.general.language, &cfg.general.ui_language)
+            }
+        };
+        self.police_fsm.set_locale(locale);
         self.police_fsm.set_config(cfg.police.clone());
         self.police_fsm.set_wanted_level(wanted);
         self.police_fsm.tick(dt_sec);

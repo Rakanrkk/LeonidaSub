@@ -334,35 +334,50 @@ impl ResolvedAnchors {
 
         let radio_missing = missing(&[
             ("g_RadioManager_slot", self.g_radio_manager_slot),
-            ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
             ("g_RadioClockMgr_slot", self.g_radio_clock_mgr_slot),
         ]);
         let radio_lyrics = if !radio_missing.is_empty() {
             ProbeChannelHealth::Disabled(radio_missing)
-        } else if self.g_interactive_music_mgr_slot.is_none() {
-            ProbeChannelHealth::Degraded(
-                "missing g_InteractiveMusicMgr_slot (interactive music degraded)".to_string(),
-            )
         } else {
-            ProbeChannelHealth::Active
+            let mut notes = Vec::new();
+            if self.fn_get_player_radio_entity.is_none() {
+                notes.push("missing GetPlayerRadioEntity (mgr+0x0F90 fallback)");
+            }
+            if self.g_interactive_music_mgr_slot.is_none() {
+                notes.push("missing g_InteractiveMusicMgr_slot (interactive music degraded)");
+            }
+            if notes.is_empty() {
+                ProbeChannelHealth::Active
+            } else {
+                ProbeChannelHealth::Degraded(notes.join("; "))
+            }
         };
+
+        let sound_pool_missing = missing(&[
+            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
+            ("g_SoundSlotStride", self.g_sound_slot_stride),
+            ("SpeechSound_vtable", self.vt_speech_sound),
+        ]);
 
         let ped_missing = missing(&[
             ("ResolvePedHandle", self.fn_resolve_ped_handle),
             ("GetSpeechAudioEntity", self.fn_get_speech_audio_entity),
-            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
-            ("g_SoundSlotStride", self.g_sound_slot_stride),
-            ("SpeechSound_vtable", self.vt_speech_sound),
         ]);
         let pedestrians = if !ped_missing.is_empty() {
             ProbeChannelHealth::Disabled(ped_missing)
         } else {
             let mut notes = Vec::new();
+            if !sound_pool_missing.is_empty() {
+                notes.push(format!(
+                    "local-clock fallback: missing {}",
+                    sound_pool_missing.join(", ")
+                ));
+            }
             if self.fn_get_bone_world_pos.is_none() {
-                notes.push("missing GetBoneWorldPos (entity-coords fallback)");
+                notes.push("missing GetBoneWorldPos (entity-coords fallback)".to_string());
             }
             if self.g_ped_spatial_grid_slot.is_none() {
-                notes.push("missing g_PedSpatialGrid_slot (native nearby-peds path)");
+                notes.push("missing g_PedSpatialGrid_slot (native nearby-peds path)".to_string());
             }
             if notes.is_empty() {
                 ProbeChannelHealth::Active
@@ -373,14 +388,18 @@ impl ResolvedAnchors {
 
         let police_missing = missing(&[
             ("g_PoliceScanner", self.g_police_scanner),
-            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
-            ("g_SoundSlotStride", self.g_sound_slot_stride),
             ("ScannerSpeechPhrase_vtable", self.vt_scanner_speech_phrase),
-            ("SpeechSound_vtable", self.vt_speech_sound),
         ]);
         let police = if !police_missing.is_empty() {
             ProbeChannelHealth::Disabled(police_missing)
         } else {
+            let mut notes = Vec::new();
+            if !sound_pool_missing.is_empty() {
+                notes.push(format!(
+                    "local-clock fallback: missing {}",
+                    sound_pool_missing.join(", ")
+                ));
+            }
             let rx_missing = missing(&[
                 ("ScannerFE", self.g_scanner_fe),
                 ("ScannerPos", self.g_scanner_pos),
@@ -389,13 +408,16 @@ impl ResolvedAnchors {
                 ("PedComponents", self.g_ped_components),
                 ("ScannerListeners", self.g_scanner_listeners),
             ]);
-            if rx_missing.is_empty() {
-                ProbeChannelHealth::Active
-            } else {
-                ProbeChannelHealth::Degraded(format!(
+            if !rx_missing.is_empty() {
+                notes.push(format!(
                     "wanted_only fallback: missing {}",
                     rx_missing.join(", ")
-                ))
+                ));
+            }
+            if notes.is_empty() {
+                ProbeChannelHealth::Active
+            } else {
+                ProbeChannelHealth::Degraded(notes.join("; "))
             }
         };
 
@@ -548,6 +570,22 @@ mod tests {
         );
         assert_eq!(h.pedestrians, ProbeChannelHealth::Active);
         assert_eq!(h.police, ProbeChannelHealth::Active);
+    }
+
+    #[test]
+    fn missing_degradable_anchors_report_degraded_not_disabled() {
+        let mut a = full_anchors();
+        a.fn_get_player_radio_entity = None;
+        a.g_sound_pool_buckets_slot = None;
+        a.g_sound_slot_stride = None;
+        a.vt_speech_sound = None;
+        let h = a.channel_health();
+        assert!(h.radio_lyrics.is_degraded());
+        assert!(!h.radio_lyrics.is_disabled());
+        assert!(h.pedestrians.is_degraded());
+        assert!(!h.pedestrians.is_disabled());
+        assert!(h.police.is_degraded());
+        assert!(!h.police.is_disabled());
     }
 
     #[test]

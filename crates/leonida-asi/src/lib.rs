@@ -1,24 +1,23 @@
 #![allow(non_snake_case)]
 //! LeonidaSub ASI entry point. ViceHook owns the subtitle state and a dedicated DComp host draws it.
 
-mod anchors;
 mod input;
 mod lifetime;
 mod loader;
-mod probe;
+#[cfg(test)]
+mod pixels_tests;
 mod window;
 
-use crate::anchors::ResolvedAnchors;
 use crate::input::on_keyboard;
 use crate::lifetime::{retain_module, PauseWatch};
 use crate::loader::Loader;
-use crate::probe::LiveProbeEngine;
 use crate::window::{find_game_window, resolve_module_dir};
 use leonida_core::config::{ConfigWatcher, LeonidaConfig};
 use leonida_core::panel::{Event, Settings};
 use leonida_core::snapshot::HudSnapshot;
+use leonida_probe::{LiveProbeEngine, ResolvedAnchors};
 use leonida_render::{emergency_hide_overlay_hwnd, OverlayHost, OverlayHostOptions};
-use leonida_vicehook::abi::ViceHook;
+use leonida_vicehook::{ViceHook, ViceHookHost};
 use parking_lot::RwLock;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -137,7 +136,8 @@ impl Session {
         ));
 
         // Resolve 1.0.2.1 memory anchors via verified AOB signatures
-        let anchors = ResolvedAnchors::resolve(vh.game_base(), vh.game_version());
+        let host = ViceHookHost::new(vh);
+        let anchors = ResolvedAnchors::resolve(&host);
         let log_path = asi_dir.join("LeonidaSub.probe.log");
         let mut engine = LiveProbeEngine::new(anchors, log_path);
         engine.logger.line(&startup_line(
@@ -380,7 +380,9 @@ impl Session {
         }
         self.current_snap.visible = visible;
         if visible || force_dump {
+            let host = ViceHookHost::new(vh);
             engine.tick(
+                &host,
                 self.loader.active.as_ref(),
                 &self.cfg,
                 &mut self.current_snap,

@@ -1,7 +1,9 @@
 use super::*;
 use crate::anchors::ResolvedAnchors;
+use crate::host::mock::LocalTestHost;
 use leonida_core::PoliceHudState;
 use leonida_db::PoliceTrack;
+use std::ffi::c_void;
 use std::path::PathBuf;
 
 const WAVE: u32 = 0xda40_09f9;
@@ -14,11 +16,11 @@ const CAR: usize = 0x700;
 const FRONT: u64 = (2u64 << 32) | 300;
 const SPATIAL: u64 = (3u64 << 32) | 301;
 
-extern "C" fn resolve_ped(ped: *const Entity) -> *mut c_void {
+extern "win64" fn resolve_ped(ped: *const Entity) -> *mut c_void {
     unsafe { (*ped).b as *mut c_void }
 }
 
-unsafe extern "C" fn wanted_level(ped: *mut c_void) -> i32 {
+unsafe extern "win64" fn wanted_level(ped: *mut c_void) -> i32 {
     ped.cast::<u64>().read_unaligned() as i32
 }
 
@@ -488,6 +490,7 @@ impl Rig {
         put(&mut self.ped, 0, wanted.to_le_bytes());
         let mut snap = HudSnapshot::default();
         self.engine.poll_police_scanner(
+            &LocalTestHost::default(),
             Ped {
                 a: wanted,
                 b: self.ped.as_ptr() as u64,
@@ -531,7 +534,12 @@ fn scanner_poll_cost() {
         mixer.receivers(fe, pos);
         measure_poll(&format!("receiver={}", expected.label()), || {
             assert_eq!(
-                scanner_receiver(black_box(&r.engine.anchors), r.ped.as_ptr() as usize).receiver,
+                scanner_receiver(
+                    &LocalTestHost::default(),
+                    black_box(&r.engine.anchors),
+                    r.ped.as_ptr() as usize
+                )
+                .receiver,
                 expected
             );
         });

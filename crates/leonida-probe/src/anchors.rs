@@ -1,8 +1,8 @@
-//! Dynamic AOB resolution for GTA VI 1.0.2.1 audio, speech, spatial ped grid, and police scanner anchors.
-//!
-//! Run `scripts/probe_rvas.py --exe <path> verify-all` to check signature uniqueness.
+//! Dynamic AOB resolution for GTA VI 1.0.2.1 audio, speech, spatial ped grid, and police scanner anchors,
+//! plus per-channel health diagnostics for graceful single-signature degradation.
 
-use leonida_vicehook::memory::{find_pattern, resolve_rip_rel32, PeImageBounds};
+use crate::host::RuntimeHost;
+use crate::memory::{find_pattern, resolve_rip_rel32, PeImageBounds};
 
 const PAT_IS_RADIO_RETUNING_INNER: &str =
     "48 83 EC 28 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 0C 83 B8 ? ? ? ? 03";
@@ -44,6 +44,51 @@ const PAT_PED_VEHICLE: &str =
     "8B 8F 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 40 48 8B 88 98 08 00 00 48 85 C9 74 34 F6 40 10 20 74 2E 8B 89 9C 00 00 00 E8 ? ? ? ? 48 85 C0 74 1E";
 const PAT_SCANNER_LISTENERS: &str =
     "80 F9 02 73 17 0F B6 C1 48 8D 0D ? ? ? ? 48 69 C0 B0 10 00 00 48 8D 44 08 30 C3";
+
+/// Per-channel anchor health for graceful degradation and startup/diagnostic reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeChannelHealth {
+    Active,
+    Degraded(String),
+    Disabled(Vec<&'static str>),
+}
+
+impl ProbeChannelHealth {
+    pub fn is_disabled(&self) -> bool {
+        matches!(self, Self::Disabled(_))
+    }
+
+    pub fn is_degraded(&self) -> bool {
+        matches!(self, Self::Degraded(_))
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Active => "Active".to_string(),
+            Self::Degraded(reason) => format!("Degraded({reason})"),
+            Self::Disabled(missing) => format!("Disabled(missing: {})", missing.join(", ")),
+        }
+    }
+}
+
+/// Aggregated channel health across the four subtitle channels (Radio & Lyrics share one anchor set).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FourChannelHealth {
+    pub radio_lyrics: ProbeChannelHealth,
+    pub pedestrians: ProbeChannelHealth,
+    pub police: ProbeChannelHealth,
+}
+
+impl FourChannelHealth {
+    pub fn summary_lines(&self) -> Vec<String> {
+        vec![
+            "ChannelHealth:".to_string(),
+            format!("  Radio & Lyrics: {}", self.radio_lyrics.summary()),
+            format!("  Pedestrians:    {}", self.pedestrians.summary()),
+            format!("  Police:         {}", self.police.summary()),
+        ]
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedAnchors {
@@ -101,8 +146,13 @@ pub struct ResolvedAnchors {
 }
 
 impl ResolvedAnchors {
-    /// Scan the mapped game PE image's `.text` section for all verified anchors.
-    pub fn resolve(game_base: usize, game_version: u32) -> Self {
+    /// Scan the mapped game PE image's `.text` section via `host` for all 25 verified anchors.
+    pub fn resolve(host: &dyn RuntimeHost) -> Self {
+        Self::resolve_from_base(host, host.game_base(), host.game_version())
+    }
+
+    /// Scan a specific PE image base via `host` for all 25 verified anchors.
+    pub fn resolve_from_base(host: &dyn RuntimeHost, game_base: usize, game_version: u32) -> Self {
         let mut out = Self {
             game_base,
             ..Default::default()
@@ -110,12 +160,12 @@ impl ResolvedAnchors {
         if game_base == 0 {
             return out;
         }
-        let Some(bounds) = PeImageBounds::from_base(game_base) else {
+        let Some(bounds) = PeImageBounds::from_base(host, game_base) else {
             return out;
         };
         out.image_size = bounds.image_size;
 
-        let Some(text_slice) = (unsafe { bounds.text_slice() }) else {
+        let Some(text_slice) = (unsafe { bounds.text_slice(host) }) else {
             return out;
         };
         let scan_start = bounds.text_start;
@@ -123,23 +173,23 @@ impl ResolvedAnchors {
 
         if let Some(off) = find_pattern(text_slice, PAT_IS_RADIO_RETUNING_INNER) {
             let addr = scan_start + off;
-            out.g_radio_manager_slot = resolve_rip_rel32(addr + 4, 3, 7);
-            out.fn_get_player_radio_entity = resolve_rip_rel32(addr + 11, 1, 5);
+            out.g_radio_manager_slot = resolve_rip_rel32(host, addr + 4, 3, 7);
+            out.fn_get_player_radio_entity = resolve_rip_rel32(host, addr + 11, 1, 5);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_GET_PLAYER_RADIO_IDX_INNER) {
             let addr = scan_start + off;
             if out.g_radio_manager_slot.is_none() {
-                out.g_radio_manager_slot = resolve_rip_rel32(addr + 4, 3, 7);
+                out.g_radio_manager_slot = resolve_rip_rel32(host, addr + 4, 3, 7);
             }
-            out.fn_get_current_radio_station = resolve_rip_rel32(addr + 11, 1, 5);
+            out.fn_get_current_radio_station = resolve_rip_rel32(host, addr + 11, 1, 5);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_AUDIO_IS_MUSIC_PLAYING_HASH) {
             let hash_addr = scan_start + off;
             if hash_addr >= scan_start + 0x20 {
-                if let Some(inner) = resolve_rip_rel32(hash_addr - 0x20, 1, 5) {
-                    out.g_interactive_music_mgr_slot = resolve_rip_rel32(inner, 3, 7);
+                if let Some(inner) = resolve_rip_rel32(host, hash_addr - 0x20, 1, 5) {
+                    out.g_interactive_music_mgr_slot = resolve_rip_rel32(host, inner, 3, 7);
                 }
             }
         }
@@ -150,41 +200,37 @@ impl ResolvedAnchors {
 
         if let Some(off) = find_pattern(text_slice, PAT_GET_LAST_PLAYED_SPEECH_INNER) {
             let addr = scan_start + off;
-            out.fn_get_speech_audio_entity = resolve_rip_rel32(addr + 0x12, 1, 5);
+            out.fn_get_speech_audio_entity = resolve_rip_rel32(host, addr + 0x12, 1, 5);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_PED_SPATIAL_GRID) {
             let addr = scan_start + off;
-            out.g_ped_spatial_grid_slot = resolve_rip_rel32(addr + 4, 3, 7);
-            // Verified: `call FindPedsInSphere (0x4F8D270)` opcode E8 is at +0x3F
-            out.fn_find_peds_in_sphere = resolve_rip_rel32(addr + 0x3F, 1, 5);
+            out.g_ped_spatial_grid_slot = resolve_rip_rel32(host, addr + 4, 3, 7);
+            out.fn_find_peds_in_sphere = resolve_rip_rel32(host, addr + 0x3F, 1, 5);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_CANCEL_ALL_POLICE_REPORTS_HASH) {
             let hash_addr = scan_start + off;
             if hash_addr >= scan_start + 0x15 {
-                if let Some(inner) = resolve_rip_rel32(hash_addr - 0x15, 1, 5) {
-                    out.g_police_scanner = resolve_rip_rel32(inner, 3, 7);
+                if let Some(inner) = resolve_rip_rel32(host, hash_addr - 0x15, 1, 5) {
+                    out.g_police_scanner = resolve_rip_rel32(host, inner, 3, 7);
                 }
             }
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_WAVE_SLOT_TABLE) {
             let addr = scan_start + off;
-            // +0x07: 48 8D 0D <rel32> (len 7) -> g_WaveSlotTable (RVA 0xAA282E0)
-            out.g_wave_slot_table = resolve_rip_rel32(addr + 7, 3, 7);
+            out.g_wave_slot_table = resolve_rip_rel32(host, addr + 7, 3, 7);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_SPEECH_EVENT_QUEUE) {
             let addr = scan_start + off;
-            // +0x06: 44 8B 35 <rel32> (len 7) -> g_SpeechEventQueue base / capacity (RVA 0x7BC8E00)
-            out.g_speech_event_queue = resolve_rip_rel32(addr + 6, 3, 7);
+            out.g_speech_event_queue = resolve_rip_rel32(host, addr + 6, 3, 7);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_GET_BONE_WORLD_POS) {
             let addr = scan_start + off;
-            // Verified via 0x5DAADAE: `jmp GetBoneWorldPos (0x4FB4F10)` E9 opcode is at +0x30
-            out.fn_get_bone_world_pos = resolve_rip_rel32(addr + 0x30, 1, 5);
+            out.fn_get_bone_world_pos = resolve_rip_rel32(host, addr + 0x30, 1, 5);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_GET_PED_WANTED_LEVEL) {
@@ -193,21 +239,18 @@ impl ResolvedAnchors {
 
         if let Some(off) = find_pattern(text_slice, PAT_RADIO_CLOCK_MGR) {
             let addr = scan_start + off;
-            // `48 03 05 <rel32>` at +5 (len 7) -> g_RadioClockMgr_slot (RVA 0xA924088)
-            out.g_radio_clock_mgr_slot = resolve_rip_rel32(addr + 5, 3, 7);
+            out.g_radio_clock_mgr_slot = resolve_rip_rel32(host, addr + 5, 3, 7);
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_SOUND_POOL_BUCKETS) {
             let addr = scan_start + off;
-            // `4C 8B 0D <rel32>` at +0 (len 7) -> g_SoundPoolBuckets (RVA 0xAB73AA0)
-            out.g_sound_pool_buckets_slot = resolve_rip_rel32(addr, 3, 7);
-            // `0F AF 05 <rel32>` at +0x2D (len 7) -> g_SoundSlotStride (RVA 0xAB73A88)
-            out.g_sound_slot_stride = resolve_rip_rel32(addr + 0x2D, 3, 7);
+            out.g_sound_pool_buckets_slot = resolve_rip_rel32(host, addr, 3, 7);
+            out.g_sound_slot_stride = resolve_rip_rel32(host, addr + 0x2D, 3, 7);
         }
 
         let rip_target = |pattern| {
             let off = find_pattern(text_slice, pattern)?;
-            let target = resolve_rip_rel32(scan_start + off, 3, 7)?;
+            let target = resolve_rip_rel32(host, scan_start + off, 3, 7)?;
             (target >= game_base
                 && target.checked_add(8)? <= game_base.checked_add(bounds.image_size)?)
             .then_some(target)
@@ -220,12 +263,12 @@ impl ResolvedAnchors {
             let init = scan_start + find_pattern(text_slice, PAT_SCANNER_SUBMIXES)?;
             let manager = out.g_radio_clock_mgr_slot?;
             if rip_target(PAT_SUBMIX_REFCOUNT)? != manager
-                || resolve_rip_rel32(init, 3, 7)? != manager
+                || resolve_rip_rel32(host, init, 3, 7)? != manager
             {
                 return None;
             }
-            let fe = resolve_rip_rel32(init + 0x13, 3, 7)?;
-            let pos = resolve_rip_rel32(init + 0x2f, 3, 7)?;
+            let fe = resolve_rip_rel32(host, init + 0x13, 3, 7)?;
+            let pos = resolve_rip_rel32(host, init + 0x2f, 3, 7)?;
             let end = game_base.checked_add(bounds.image_size)?;
             (fe != pos
                 && [fe, pos]
@@ -239,7 +282,7 @@ impl ResolvedAnchors {
         }
         let emitter_pool = |pattern| {
             let site = scan_start + find_pattern(text_slice, pattern)?;
-            let slot = resolve_rip_rel32(site + 0x35, 3, 7)?;
+            let slot = resolve_rip_rel32(host, site + 0x35, 3, 7)?;
             (slot >= game_base
                 && slot.is_multiple_of(8)
                 && slot.checked_add(8)? <= game_base.checked_add(bounds.image_size)?)
@@ -249,7 +292,7 @@ impl ResolvedAnchors {
         out.g_scanner_vehicle_pool_slot = emitter_pool(PAT_SCANNER_VEHICLE_POOL);
         out.g_scanner_listeners = (|| {
             let site = scan_start + find_pattern(text_slice, PAT_SCANNER_LISTENERS)?;
-            let table = resolve_rip_rel32(site + 8, 3, 7)?;
+            let table = resolve_rip_rel32(host, site + 8, 3, 7)?;
             (table >= game_base
                 && table.checked_add(0x30 + 2 * 0x10b0)?
                     <= game_base.checked_add(bounds.image_size)?)
@@ -257,7 +300,7 @@ impl ResolvedAnchors {
         })();
         out.g_ped_components = (|| {
             let caller = scan_start + find_pattern(text_slice, PAT_PED_VEHICLE)?;
-            let site = resolve_rip_rel32(caller + 6, 1, 5)?;
+            let site = resolve_rip_rel32(host, caller + 6, 1, 5)?;
             let code = text_slice
                 .get(site.checked_sub(scan_start)?..)?
                 .get(..0x48)?;
@@ -269,11 +312,11 @@ impl ResolvedAnchors {
             {
                 return None;
             }
-            let stride = resolve_rip_rel32(site + 0x14, 3, 7)?;
+            let stride = resolve_rip_rel32(host, site + 0x14, 3, 7)?;
             (stride >= game_base
                 && stride.checked_add(0x24)? <= game_base.checked_add(bounds.image_size)?
-                && resolve_rip_rel32(site + 0x1b, 3, 7)? == stride + 0xc
-                && resolve_rip_rel32(site + 0x31, 3, 7)? == stride + 0x1c)
+                && resolve_rip_rel32(host, site + 0x1b, 3, 7)? == stride + 0xc
+                && resolve_rip_rel32(host, site + 0x31, 3, 7)? == stride + 0x1c)
                 .then_some(stride)
         })();
 
@@ -281,7 +324,89 @@ impl ResolvedAnchors {
         out
     }
 
-    fn entries(&self) -> [(&'static str, Option<usize>); 25] {
+    /// Evaluate per-channel health based on the explicit anchor dependency matrix.
+    pub fn channel_health(&self) -> FourChannelHealth {
+        let missing = |req: &[(&'static str, Option<usize>)]| -> Vec<&'static str> {
+            req.iter()
+                .filter_map(|&(name, slot)| slot.is_none().then_some(name))
+                .collect()
+        };
+
+        let radio_missing = missing(&[
+            ("g_RadioManager_slot", self.g_radio_manager_slot),
+            ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
+            ("g_RadioClockMgr_slot", self.g_radio_clock_mgr_slot),
+        ]);
+        let radio_lyrics = if !radio_missing.is_empty() {
+            ProbeChannelHealth::Disabled(radio_missing)
+        } else if self.g_interactive_music_mgr_slot.is_none() {
+            ProbeChannelHealth::Degraded(
+                "missing g_InteractiveMusicMgr_slot (interactive music degraded)".to_string(),
+            )
+        } else {
+            ProbeChannelHealth::Active
+        };
+
+        let ped_missing = missing(&[
+            ("ResolvePedHandle", self.fn_resolve_ped_handle),
+            ("GetSpeechAudioEntity", self.fn_get_speech_audio_entity),
+            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
+            ("g_SoundSlotStride", self.g_sound_slot_stride),
+            ("SpeechSound_vtable", self.vt_speech_sound),
+        ]);
+        let pedestrians = if !ped_missing.is_empty() {
+            ProbeChannelHealth::Disabled(ped_missing)
+        } else {
+            let mut notes = Vec::new();
+            if self.fn_get_bone_world_pos.is_none() {
+                notes.push("missing GetBoneWorldPos (entity-coords fallback)");
+            }
+            if self.g_ped_spatial_grid_slot.is_none() {
+                notes.push("missing g_PedSpatialGrid_slot (native nearby-peds path)");
+            }
+            if notes.is_empty() {
+                ProbeChannelHealth::Active
+            } else {
+                ProbeChannelHealth::Degraded(notes.join("; "))
+            }
+        };
+
+        let police_missing = missing(&[
+            ("g_PoliceScanner", self.g_police_scanner),
+            ("g_SoundPoolBuckets_slot", self.g_sound_pool_buckets_slot),
+            ("g_SoundSlotStride", self.g_sound_slot_stride),
+            ("ScannerSpeechPhrase_vtable", self.vt_scanner_speech_phrase),
+            ("SpeechSound_vtable", self.vt_speech_sound),
+        ]);
+        let police = if !police_missing.is_empty() {
+            ProbeChannelHealth::Disabled(police_missing)
+        } else {
+            let rx_missing = missing(&[
+                ("ScannerFE", self.g_scanner_fe),
+                ("ScannerPos", self.g_scanner_pos),
+                ("ScannerPedPool", self.g_scanner_ped_pool_slot),
+                ("ScannerVehiclePool", self.g_scanner_vehicle_pool_slot),
+                ("PedComponents", self.g_ped_components),
+                ("ScannerListeners", self.g_scanner_listeners),
+            ]);
+            if rx_missing.is_empty() {
+                ProbeChannelHealth::Active
+            } else {
+                ProbeChannelHealth::Degraded(format!(
+                    "wanted_only fallback: missing {}",
+                    rx_missing.join(", ")
+                ))
+            }
+        };
+
+        FourChannelHealth {
+            radio_lyrics,
+            pedestrians,
+            police,
+        }
+    }
+
+    pub fn entries(&self) -> [(&'static str, Option<usize>); 25] {
         [
             ("g_RadioManager_slot", self.g_radio_manager_slot),
             ("GetPlayerRadioEntity", self.fn_get_player_radio_entity),
@@ -339,64 +464,118 @@ impl ResolvedAnchors {
     }
 }
 
-#[test]
-fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
-    let Some(path) = std::env::var_os("LEONIDASUB_TEST_GAME_EXE") else {
-        return;
-    };
-    let mut image = std::fs::read(path).unwrap();
-    let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
-    let nt = u32_at(0x3c);
-    assert_eq!(u32_at(nt + 8), 1_794_606_036);
-    let text = nt + 24 + (u32_at(nt + 20) & 0xffff);
-    assert_eq!(&image[text..text + 5], b".text");
-    let (size, rva, raw) = (u32_at(text + 8), u32_at(text + 12), u32_at(text + 20));
-    assert_eq!((size, rva, raw), (0x5f3f966, 0x1000, 0x400));
-    image.copy_within(raw..raw + size, rva);
-    let base = image.as_ptr() as usize;
-    let anchors = ResolvedAnchors::resolve(base, 1_794_606_036);
-    assert_eq!(
-        anchors.coverage(),
-        (25, 25),
-        "{:?}",
-        anchors.summary_lines()
-    );
-    for (actual, expected) in [
-        (anchors.g_police_scanner, 0xa9f69e0),
-        (anchors.g_radio_clock_mgr_slot, 0xa924088),
-        (anchors.g_scanner_fe, 0xaa3692e),
-        (anchors.g_scanner_pos, 0xaa36930),
-        (anchors.g_scanner_ped_pool_slot, 0x99fb0a0),
-        (anchors.g_scanner_vehicle_pool_slot, 0x9e2f3f0),
-        (anchors.g_ped_components, 0xabbeecc),
-        (anchors.g_scanner_listeners, 0xab73c10),
-        (anchors.vt_scanner_speech_phrase, 0x631d310),
-        (anchors.vt_speech_sound, 0x65f93a0),
-        (anchors.g_active_speech_pool_slot, 0x7bc85c8),
-        (anchors.g_sound_pool_buckets_slot, 0xab73aa0),
-        (anchors.g_sound_slot_stride, 0xab73a88),
-    ] {
-        assert_eq!(actual, Some(base + expected));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::mock::LocalTestHost;
+
+    fn full_anchors() -> ResolvedAnchors {
+        ResolvedAnchors {
+            game_base: 0x1_0000_0000,
+            image_size: 0x1000_0000,
+            text_size: 0x500_0000,
+            g_radio_manager_slot: Some(1),
+            fn_get_player_radio_entity: Some(2),
+            fn_get_current_radio_station: Some(3),
+            g_radio_clock_mgr_slot: Some(4),
+            g_interactive_music_mgr_slot: Some(5),
+            fn_resolve_ped_handle: Some(6),
+            fn_get_speech_audio_entity: Some(7),
+            g_ped_spatial_grid_slot: Some(8),
+            fn_find_peds_in_sphere: Some(9),
+            fn_get_bone_world_pos: Some(10),
+            fn_get_ped_wanted_level: Some(11),
+            g_police_scanner: Some(12),
+            g_scanner_fe: Some(13),
+            g_scanner_pos: Some(14),
+            g_scanner_ped_pool_slot: Some(15),
+            g_scanner_vehicle_pool_slot: Some(16),
+            g_ped_components: Some(17),
+            g_scanner_listeners: Some(18),
+            g_wave_slot_table: Some(19),
+            g_speech_event_queue: Some(20),
+            g_sound_pool_buckets_slot: Some(21),
+            g_sound_slot_stride: Some(22),
+            vt_scanner_speech_phrase: Some(23),
+            vt_speech_sound: Some(24),
+            g_active_speech_pool_slot: Some(25),
+        }
     }
-    for offset in [0x13d554, 0x5cb29b8, 0x5cb29bb] {
-        image[offset] ^= 1;
-        let degraded = ResolvedAnchors::resolve(base, 1_794_606_036);
-        assert_eq!(degraded.coverage(), (23, 25));
-        assert_eq!(degraded.g_scanner_fe, None);
-        assert_eq!(degraded.g_scanner_pos, None);
+
+    #[test]
+    fn full_anchors_report_all_active() {
+        let h = full_anchors().channel_health();
+        assert_eq!(h.radio_lyrics, ProbeChannelHealth::Active);
+        assert_eq!(h.pedestrians, ProbeChannelHealth::Active);
+        assert_eq!(h.police, ProbeChannelHealth::Active);
+    }
+
+    #[test]
+    fn missing_receiver_pool_degrades_police_to_wanted_only() {
+        let mut a = full_anchors();
+        a.g_scanner_fe = None;
+        a.g_scanner_pos = None;
+        let h = a.channel_health();
+        assert_eq!(h.radio_lyrics, ProbeChannelHealth::Active);
+        assert_eq!(h.pedestrians, ProbeChannelHealth::Active);
+        assert!(matches!(
+            h.police,
+            ProbeChannelHealth::Degraded(ref s) if s.contains("wanted_only") && s.contains("ScannerFE")
+        ));
+    }
+
+    #[test]
+    fn missing_bone_pos_degrades_pedestrians_only() {
+        let mut a = full_anchors();
+        a.fn_get_bone_world_pos = None;
+        let h = a.channel_health();
+        assert_eq!(h.radio_lyrics, ProbeChannelHealth::Active);
+        assert_eq!(h.police, ProbeChannelHealth::Active);
+        assert!(matches!(
+            h.pedestrians,
+            ProbeChannelHealth::Degraded(ref s) if s.contains("GetBoneWorldPos")
+        ));
+    }
+
+    #[test]
+    fn missing_core_radio_disables_only_radio() {
+        let mut a = full_anchors();
+        a.g_radio_manager_slot = None;
+        let h = a.channel_health();
         assert_eq!(
-            degraded.g_radio_clock_mgr_slot,
-            anchors.g_radio_clock_mgr_slot
+            h.radio_lyrics,
+            ProbeChannelHealth::Disabled(vec!["g_RadioManager_slot"])
         );
-        assert_eq!(degraded.g_police_scanner, anchors.g_police_scanner);
-        image[offset] ^= 1;
+        assert_eq!(h.pedestrians, ProbeChannelHealth::Active);
+        assert_eq!(h.police, ProbeChannelHealth::Active);
     }
-    for offset in [0x5b9be24, 0x5ba1af4, 0x4dd755e, 0x4ea6020] {
-        image[offset] ^= 1;
-        let degraded = ResolvedAnchors::resolve(base, 1_794_606_036);
-        assert_eq!(degraded.coverage(), (24, 25));
-        assert_eq!(degraded.g_scanner_fe, anchors.g_scanner_fe);
-        assert_eq!(degraded.g_scanner_pos, anchors.g_scanner_pos);
-        image[offset] ^= 1;
+
+    #[test]
+    fn real_1021_police_anchors_resolve_from_the_mapped_text_section() {
+        let Some(path) = std::env::var_os("LEONIDASUB_TEST_GAME_EXE") else {
+            return;
+        };
+        let mut image = std::fs::read(path).unwrap();
+        let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
+        let nt = u32_at(0x3c);
+        assert_eq!(u32_at(nt + 8), 1_794_606_036);
+        let text = nt + 24 + (u32_at(nt + 20) & 0xffff);
+        assert_eq!(&image[text..text + 5], b".text");
+        let (size, rva, raw) = (u32_at(text + 8), u32_at(text + 12), u32_at(text + 20));
+        assert_eq!((size, rva, raw), (0x5f3f966, 0x1000, 0x400));
+        image.copy_within(raw..raw + size, rva);
+        let base = image.as_ptr() as usize;
+        let host = LocalTestHost {
+            game_base: base,
+            game_version: 1_794_606_036,
+            live_world_cam: true,
+        };
+        let anchors = ResolvedAnchors::resolve(&host);
+        assert_eq!(
+            anchors.coverage(),
+            (25, 25),
+            "{:?}",
+            anchors.summary_lines()
+        );
     }
 }

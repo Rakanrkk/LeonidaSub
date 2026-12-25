@@ -1,17 +1,16 @@
-mod pixels;
-
 use super::*;
+use crate::host::mock::LocalTestHost;
 use leonida_core::snapshot::SubtitleCue;
 use leonida_db::PoliceTrack;
 use std::ffi::c_void;
 
 const WAVE: u32 = 0xA978_FF02;
 
-extern "C" fn resolve_ped(ped: *const Entity) -> *mut c_void {
+extern "win64" fn resolve_ped(ped: *const Entity) -> *mut c_void {
     ped.cast_mut().cast()
 }
 
-unsafe extern "C" fn wanted_level(ped: *mut c_void) -> i32 {
+unsafe extern "win64" fn wanted_level(ped: *mut c_void) -> i32 {
     (*ped.cast::<Entity>()).a as i32
 }
 
@@ -87,6 +86,7 @@ impl Scanner {
 
     fn tick(&mut self, stars: u64, db: Option<&SubtitleDatabase>, dt: f32) -> &PoliceHudState {
         self.engine.poll_police_scanner(
+            &LocalTestHost::default(),
             Ped { a: stars, b: 1 },
             db,
             &self.cfg,

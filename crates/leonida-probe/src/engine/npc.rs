@@ -5,9 +5,10 @@ use super::{
     LeonidaConfig, LiveProbeEngine, OverheadCaption, Ped, SubtitleDatabase,
     VERIFIED_SKEL_HEAD_BONE_IDX,
 };
+use crate::host::RuntimeHost;
+use crate::types::ScrVector3;
 use leonida_core::{config::NpcOverheadConfig, ChannelDisplayMode, SubtitleCue};
 use leonida_db::{NpcIndex, PoliceTrack};
-use leonida_vicehook::types::ScrVector3;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,9 +30,6 @@ const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 struct AlignedVec4([f32; 4]);
-
-type GetBoneWorldPosFn =
-    unsafe extern "C" fn(skel: *mut core::ffi::c_void, out_pos: *mut AlignedVec4, bone_idx: u32);
 
 #[derive(Clone, Copy)]
 struct LosEntry {
@@ -282,13 +280,13 @@ fn valid_wave(wave: u32) -> bool {
     wave != 0 && wave != u32::MAX
 }
 
-fn running(speech: usize) -> bool {
-    read_copy::<u32>(speech + 0x58).is_some_and(|flags| flags & 6 == 2)
+fn running(host: &dyn RuntimeHost, speech: usize) -> bool {
+    read_copy::<u32>(host, speech + 0x58).is_some_and(|flags| flags & 6 == 2)
 }
 
-fn is_playing(active: usize) -> bool {
-    read_copy::<u8>(active + 0x2AC).is_some_and(|bits| bits & 2 != 0)
-        && read_copy::<u32>(active + 0x214) == Some(5)
+fn is_playing(host: &dyn RuntimeHost, active: usize) -> bool {
+    read_copy::<u8>(host, active + 0x2AC).is_some_and(|bits| bits & 2 != 0)
+        && read_copy::<u32>(host, active + 0x214) == Some(5)
 }
 
 fn distance_sq(a: ScrVector3, b: ScrVector3) -> f32 {
@@ -300,40 +298,43 @@ fn distance(a: ScrVector3, b: ScrVector3) -> f32 {
 }
 
 impl LiveProbeEngine {
-    fn resolve_ped(&self, ped: Ped) -> Option<usize> {
-        let resolve: extern "C" fn(*const Entity) -> *mut core::ffi::c_void =
-            unsafe { core::mem::transmute(self.anchors.fn_resolve_ped_handle?) };
-        let cped = resolve(&ped) as usize;
-        is_readable(cped, 0xa0).then_some(cped)
+    fn resolve_ped(&self, host: &dyn RuntimeHost, ped: Ped) -> Option<usize> {
+        let fn_addr = self.anchors.fn_resolve_ped_handle?;
+        let cped = unsafe { host.call_win64(fn_addr, &[(&ped as *const Entity) as u64]) }? as usize;
+        is_readable(host, cped, 0xa0).then_some(cped)
     }
 
-    fn speech_source(&self, cped: usize, ped: Option<Ped>) -> Option<Source> {
-        let audio_id = read_copy::<u32>(cped.checked_add(0x9c)?)?;
-        let get_speech: unsafe extern "C" fn(u32) -> *mut core::ffi::c_void =
-            unsafe { core::mem::transmute(self.anchors.fn_get_speech_audio_entity?) };
-        let speech = unsafe { get_speech(audio_id) } as usize;
-        (is_readable(speech, 0x60) && running(speech)).then_some(Source {
+    fn speech_source(
+        &self,
+        host: &dyn RuntimeHost,
+        cped: usize,
+        ped: Option<Ped>,
+    ) -> Option<Source> {
+        let audio_id = read_copy::<u32>(host, cped.checked_add(0x9c)?)?;
+        let fn_addr = self.anchors.fn_get_speech_audio_entity?;
+        let speech = unsafe { host.call_win64(fn_addr, &[audio_id as u64]) }? as usize;
+        (is_readable(host, speech, 0x60) && running(host, speech)).then_some(Source {
             audio_id,
             speech,
             ped,
         })
     }
 
-    fn read_speech(&self, active: usize) -> Option<Speech> {
-        if !is_readable(active, 0x2b0) || !is_playing(active) {
+    fn read_speech(&self, host: &dyn RuntimeHost, active: usize) -> Option<Speech> {
+        if !is_readable(host, active, 0x2b0) || !is_playing(host, active) {
             return None;
         }
-        let player = read_ptr(active + 0x1c8)?;
-        if !is_readable(player, 0xa44) {
+        let player = read_ptr(host, active + 0x1c8)?;
+        if !is_readable(host, player, 0xa44) {
             return None;
         }
-        let primary_handle = read_copy::<u64>(player + 0x1c8)?;
-        let fields = read_copy::<[u32; 5]>(player + 0xa30)?;
+        let primary_handle = read_copy::<u64>(host, player + 0x1c8)?;
+        let fields = read_copy::<[u32; 5]>(host, player + 0xa30)?;
         let [voice0, voice1, wave, context, take] = fields;
         let mut saw_sound = false;
         let mut selected = None;
         let mut rank = None;
-        for (slot, candidate) in self.speech_sounds(player) {
+        for (slot, candidate) in self.speech_sounds(host, player) {
             saw_sound = true;
             if valid_wave(wave)
                 && valid_wave(candidate.wave)
@@ -374,13 +375,13 @@ impl LiveProbeEngine {
             0
         };
         if (wave == 0 && (!valid_wave(context) || take == 0))
-            || !is_playing(active)
-            || read_ptr(active + 0x1c8)? != player
-            || read_copy::<u64>(player + 0x1c8)? != primary_handle
-            || read_copy::<[u32; 5]>(player + 0xa30)? != fields
+            || !is_playing(host, active)
+            || read_ptr(host, active + 0x1c8)? != player
+            || read_copy::<u64>(host, player + 0x1c8)? != primary_handle
+            || read_copy::<[u32; 5]>(host, player + 0xa30)? != fields
             || selected
                 .as_ref()
-                .is_some_and(|(slot, _)| read_copy::<u64>(*slot) != Some(handle))
+                .is_some_and(|(slot, _)| read_copy::<u64>(host, *slot) != Some(handle))
             || (!saw_sound
                 && self
                     .police_playback
@@ -410,16 +411,16 @@ impl LiveProbeEngine {
         })
     }
 
-    fn read_active_speech_info(&self, speech: usize) -> Option<Speech> {
-        let count = read_copy::<u16>(speech + 0x18)? as usize;
-        let array = read_ptr(speech + 0x10)?;
-        if !is_readable(array, count * 8) {
+    fn read_active_speech_info(&self, host: &dyn RuntimeHost, speech: usize) -> Option<Speech> {
+        let count = read_copy::<u16>(host, speech + 0x18)? as usize;
+        let array = read_ptr(host, speech + 0x10)?;
+        if !is_readable(host, array, count * 8) {
             return None;
         }
         let mut best = None;
         for i in 0..count {
             let Some(candidate) =
-                read_ptr(array + i * 8).and_then(|active| self.read_speech(active))
+                read_ptr(host, array + i * 8).and_then(|active| self.read_speech(host, active))
             else {
                 continue;
             };
@@ -433,20 +434,21 @@ impl LiveProbeEngine {
         best
     }
 
-    fn nearby_peds(&self, player: Ped) -> Vec<Ped> {
+    fn nearby_peds(&self, host: &dyn RuntimeHost, player: Ped) -> Vec<Ped> {
         let mut result = [0_u64; 6];
-        unsafe { natives::get_ped_nearby_peds(player, result.as_mut_ptr(), -1) };
-        decode_nearby_peds(result[0] as usize, player)
+        unsafe { natives::get_ped_nearby_peds(host, player, result.as_mut_ptr(), -1) };
+        decode_nearby_peds(host, result[0] as usize, player)
     }
 
     fn discover_nearby(
         &mut self,
+        host: &dyn RuntimeHost,
         player: Ped,
         player_pos: ScrVector3,
         cfg: &NpcOverheadConfig,
         now: Instant,
     ) {
-        let peds = self.nearby_peds(player);
+        let peds = self.nearby_peds(host, player);
         self.perf_last_ped_hits = peds.len();
         if peds.is_empty() {
             return;
@@ -457,14 +459,14 @@ impl LiveProbeEngine {
         for offset in 0..peds.len() {
             let idx = (start + offset) % peds.len();
             let ped = peds[idx];
-            let Some(cped) = self.resolve_ped(ped) else {
+            let Some(cped) = self.resolve_ped(host, ped) else {
                 continue;
             };
-            let Some(source) = self.speech_source(cped, Some(ped)) else {
+            let Some(source) = self.speech_source(host, cped, Some(ped)) else {
                 continue;
             };
             if cfg.require_line_of_sight {
-                if let Some(ped_pos) = natives::get_entity_coords(ped, true) {
+                if let Some(ped_pos) = natives::get_entity_coords(host, ped, true) {
                     if distance_sq(player_pos, ped_pos) > max_dist_sq {
                         continue;
                     }
@@ -475,7 +477,7 @@ impl LiveProbeEngine {
                     }
                 } else if los_checks_used < MAX_LOS_CHECKS_PER_TICK {
                     los_checks_used += 1;
-                    let clear = natives::has_entity_clear_los_to_entity(player, ped, 1);
+                    let clear = natives::has_entity_clear_los_to_entity(host, player, ped, 1);
                     self.npc.record_los(cped, clear, now);
                     self.npc.los_cursor = (idx + 1) % peds.len();
                     if !clear {
@@ -490,11 +492,11 @@ impl LiveProbeEngine {
     }
 }
 
-fn decode_nearby_peds(array: usize, player: Ped) -> Vec<Ped> {
+fn decode_nearby_peds(host: &dyn RuntimeHost, array: usize, player: Ped) -> Vec<Ped> {
     if !(MIN_USER_ADDR..MAX_USER_ADDR).contains(&array) || (array & 7) != 0 {
         return Vec::new();
     }
-    let count = read_copy::<u64>(array.saturating_add(0x10))
+    let count = read_copy::<u64>(host, array.saturating_add(0x10))
         .and_then(|count| usize::try_from(count).ok())
         .unwrap_or(0);
     if count == 0 || count > MAX_NEARBY_ARRAY_HEADER_COUNT {
@@ -505,11 +507,11 @@ fn decode_nearby_peds(array: usize, player: Ped) -> Vec<Ped> {
     let Some(bytes) = count.checked_mul(size_of::<Ped>()) else {
         return Vec::new();
     };
-    if !is_readable(array, bytes) {
+    if !is_readable(host, array, bytes) {
         return Vec::new();
     }
     (0..count)
-        .filter_map(|i| read_copy::<Ped>(array + i * size_of::<Ped>()))
+        .filter_map(|i| read_copy::<Ped>(host, array + i * size_of::<Ped>()))
         .filter(|&ped| ped != player && ped.is_valid())
         .collect()
 }
@@ -529,21 +531,26 @@ fn fold_entity_id(cped: usize) -> u32 {
 }
 
 impl LiveProbeEngine {
-    fn head_position(&self, cped: usize, ped: Option<Ped>) -> Option<ScrVector3> {
+    pub(super) fn head_position(
+        &self,
+        host: &dyn RuntimeHost,
+        cped: usize,
+        ped: Option<Ped>,
+    ) -> Option<ScrVector3> {
         let bone = self
             .head_bone_idx
             .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
         if let Some(ped) = ped {
-            if self.resolve_ped(ped) != Some(cped) {
+            if self.resolve_ped(host, ped) != Some(cped) {
                 return None;
             }
         }
-        if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(cped, bone as u32) } {
+        if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(host, cped, bone as u32) } {
             return Some(ScrVector3::new(x, y, z));
         }
         let ped = ped?;
-        natives::get_world_position_of_entity_bone(ped, bone).or_else(|| {
-            natives::get_entity_coords(ped, true).map(|mut p| {
+        natives::get_world_position_of_entity_bone(host, ped, bone).or_else(|| {
+            natives::get_entity_coords(host, ped, true).map(|mut p| {
                 p.z += DEFAULT_HEAD_Z_FALLBACK;
                 p
             })
@@ -552,19 +559,20 @@ impl LiveProbeEngine {
 
     fn project_speaker(
         &self,
+        host: &dyn RuntimeHost,
         cped: usize,
         ped: Option<Ped>,
         cue: &SubtitleCue,
         cam: ScrVector3,
         cfg: &NpcOverheadConfig,
     ) -> Option<OverheadCaption> {
-        let mut head = self.head_position(cped, ped)?;
+        let mut head = self.head_position(host, cped, ped)?;
         head.z += cfg.head_z_offset_m;
         let dist = distance(head, cam);
         if !dist.is_finite() || dist > cfg.max_distance_m {
             return None;
         }
-        let (sx, sy) = natives::get_screen_coord_from_world_coord(head.x, head.y, head.z)?;
+        let (sx, sy) = natives::get_screen_coord_from_world_coord(host, head.x, head.y, head.z)?;
         if !in_viewport(sx, sy) {
             return None;
         }
@@ -589,8 +597,10 @@ impl LiveProbeEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn poll_ped_speech(
         &mut self,
+        host: &dyn RuntimeHost,
         player: Ped,
         db: Option<&SubtitleDatabase>,
         cfg: &LeonidaConfig,
@@ -600,7 +610,7 @@ impl LiveProbeEngine {
     ) -> String {
         let diagnostic = cfg.general.probe_mode || force_dump;
         if slow_due && diagnostic {
-            self.inspect_speech_queue(db, force_dump);
+            self.inspect_speech_queue(host, db, force_dump);
         }
         let settings = &cfg.npc;
         let Some(db) = db.filter(|db| {
@@ -623,8 +633,8 @@ impl LiveProbeEngine {
         {
             return String::new();
         }
-        let Some(pos) = natives::get_entity_coords(player, true)
-            .filter(|_| natives::is_live_world_cam_rendering())
+        let Some(pos) = natives::get_entity_coords(host, player, true)
+            .filter(|_| natives::is_live_world_cam_rendering(host))
         else {
             self.npc.clear();
             self.perf_last_ped_hits = 0;
@@ -644,11 +654,11 @@ impl LiveProbeEngine {
             for speaker in self.npc.speakers.values_mut() {
                 speaker.seen = false;
             }
-            self.discover_nearby(player, pos, settings, now);
+            self.discover_nearby(host, player, pos, settings, now);
             if force_dump {
-                self.inspect_ped_speech(player, "player", &db.npc);
-                if let Some(ped) = self.nearby_peds(player).into_iter().next() {
-                    self.inspect_ped_speech(ped, "nearby", &db.npc);
+                self.inspect_ped_speech(host, player, "player", &db.npc);
+                if let Some(ped) = self.nearby_peds(host, player).into_iter().next() {
+                    self.inspect_ped_speech(host, ped, "nearby", &db.npc);
                 }
             }
         }
@@ -665,27 +675,28 @@ impl LiveProbeEngine {
                     return true;
                 }
                 if let Some(ped) = speaker.source.ped {
-                    if self.resolve_ped(ped) != Some(cped) {
+                    if self.resolve_ped(host, ped) != Some(cped) {
                         return false;
                     }
                 }
-                if read_copy::<u32>(cped + 0x9c) != Some(speaker.source.audio_id)
-                    || self.speech_source(cped, speaker.source.ped) != Some(speaker.source)
+                if read_copy::<u32>(host, cped + 0x9c) != Some(speaker.source.audio_id)
+                    || self.speech_source(host, cped, speaker.source.ped) != Some(speaker.source)
                 {
                     return false;
                 }
             }
-            let Some(speech) = self.read_active_speech_info(speaker.source.speech) else {
+            let Some(speech) = self.read_active_speech_info(host, speaker.source.speech) else {
                 return false;
             };
             speaker.update(speech, db, &mut lookup_cache, now, |hit| {
                 self.log_match(speech, &db.npc, hit, diagnostic)
             });
             if let Some(cue) = speaker.cue(&db.npc, now) {
-                let cam = *camera
-                    .get_or_insert_with(|| natives::get_final_rendered_cam_coord().unwrap_or(pos));
+                let cam = *camera.get_or_insert_with(|| {
+                    natives::get_final_rendered_cam_coord(host).unwrap_or(pos)
+                });
                 if let Some(caption) =
-                    self.project_speaker(cped, speaker.source.ped, cue, cam, settings)
+                    self.project_speaker(host, cped, speaker.source.ped, cue, cam, settings)
                 {
                     snapshot.overhead_captions.push(caption);
                 }
@@ -726,7 +737,7 @@ impl LiveProbeEngine {
         let clock = speech
             .elapsed_ms
             .map_or_else(|| "local".into(), |ms| format!("{ms}ms"));
-        let fields=format!("v=0x{v:08X} ctx=0x{context:08X} var={take} wave=0x{wave:08X} ch=0x{container:08X} t={clock}");
+        let fields = format!("v=0x{v:08X} ctx=0x{context:08X} var={take} wave=0x{wave:08X} ch=0x{container:08X} t={clock}");
         match hit {
             Some(Track::Npc(kind, i)) => {
                 let track = &db.tracks[*i];
@@ -747,11 +758,16 @@ impl LiveProbeEngine {
         }
     }
 
-    fn inspect_speech_queue(&mut self, db: Option<&SubtitleDatabase>, force_dump: bool) {
+    fn inspect_speech_queue(
+        &mut self,
+        host: &dyn RuntimeHost,
+        db: Option<&SubtitleDatabase>,
+        force_dump: bool,
+    ) {
         let Some(q) = self.anchors.g_speech_event_queue else {
             return;
         };
-        let Some([capacity, count]) = read_copy::<[u32; 2]>(q) else {
+        let Some([capacity, count]) = read_copy::<[u32; 2]>(host, q) else {
             return;
         };
         if count == 0 || count > capacity || (count == self.npc.last_speech_q_count && !force_dump)
@@ -762,7 +778,7 @@ impl LiveProbeEngine {
         let i = (count - 1) as usize;
         let entry = q + 0x10 + i * 0x1e0;
         let mut data = [0; 0x1e0];
-        if read_bytes(entry, &mut data) {
+        if read_bytes(host, entry, &mut data) {
             self.logger
                 .line(&format!("[SPEECH_Q] cap={capacity} count={count} idx={i}"));
             self.logger
@@ -773,24 +789,30 @@ impl LiveProbeEngine {
         }
     }
 
-    fn inspect_ped_speech(&mut self, ped: Ped, tag: &str, index: &NpcIndex) {
-        let Some(cped) = self.resolve_ped(ped) else {
+    fn inspect_ped_speech(
+        &mut self,
+        host: &dyn RuntimeHost,
+        ped: Ped,
+        tag: &str,
+        index: &NpcIndex,
+    ) {
+        let Some(cped) = self.resolve_ped(host, ped) else {
             return;
         };
-        let Some(source) = self.speech_source(cped, Some(ped)) else {
+        let Some(source) = self.speech_source(host, cped, Some(ped)) else {
             return;
         };
-        if !is_readable(source.speech, 0x1b0) {
+        if !is_readable(host, source.speech, 0x1b0) {
             return;
         }
-        let hash = read_copy::<u32>(source.speech + 0x94).unwrap_or(0);
-        let last = natives::get_last_played_speech_for_ped(ped);
+        let hash = read_copy::<u32>(host, source.speech + 0x94).unwrap_or(0);
+        let last = natives::get_last_played_speech_for_ped(host, ped);
         self.logger.line(&format!(
             "[SPEECH] {tag} +0x94=0x{hash:08X} fin=0x{last:08X}"
         ));
-        if let Some(ctrl) = read_ptr(source.speech + 0x1a0) {
+        if let Some(ctrl) = read_ptr(host, source.speech + 0x1a0) {
             let mut data = [0; 0x100];
-            if read_bytes(ctrl, &mut data) {
+            if read_bytes(host, ctrl, &mut data) {
                 self.logger
                     .hex_dump(&format!("speech+0x1A0({tag})"), ctrl, &data);
                 self.scan_u32s_against_npc(index, "speech+1A0", &data);
@@ -815,23 +837,28 @@ impl LiveProbeEngine {
     }
 
     /// Directly query a `CPed*`'s bone world position via verified vtable[+0xA8] + `GetBoneWorldPos (0x4FB4F10)`.
-    unsafe fn get_cped_bone_world_pos(&self, cped: usize, bone_idx: u32) -> Option<[f32; 3]> {
+    unsafe fn get_cped_bone_world_pos(
+        &self,
+        host: &dyn RuntimeHost,
+        cped: usize,
+        bone_idx: u32,
+    ) -> Option<[f32; 3]> {
         let fn_bone_addr = self.anchors.fn_get_bone_world_pos?;
-        if cped < 0x1_0000_0000 || !is_readable(cped, 0x10) {
+        if cped < 0x1_0000_0000 || !is_readable(host, cped, 0x10) {
             return None;
         }
-        let vtable = read_ptr(cped)?;
+        let vtable = read_ptr(host, cped)?;
         if vtable < self.anchors.game_base
             || vtable
                 >= self
                     .anchors
                     .game_base
                     .saturating_add(self.anchors.image_size)
-            || !is_readable(vtable + 0xA8, 8)
+            || !is_readable(host, vtable + 0xA8, 8)
         {
             return None;
         }
-        let get_skel_addr = read_ptr(vtable + 0xA8)?;
+        let get_skel_addr = read_ptr(host, vtable + 0xA8)?;
         if get_skel_addr < self.anchors.game_base
             || get_skel_addr
                 >= self
@@ -841,19 +868,23 @@ impl LiveProbeEngine {
         {
             return None;
         }
-        let get_skel: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void =
-            core::mem::transmute(get_skel_addr);
-        let skel = get_skel(cped as *mut core::ffi::c_void) as usize;
-        if skel < 0x1_0000_0000 || !is_readable(skel + 0x1D4, 4) {
+        let skel = host.call_win64(get_skel_addr, &[cped as u64])? as usize;
+        if skel < 0x1_0000_0000 || !is_readable(host, skel + 0x1D4, 4) {
             return None;
         }
-        let bone_count = read_copy::<u32>(skel + 0x1D4).unwrap_or(0);
+        let bone_count = read_copy::<u32>(host, skel + 0x1D4).unwrap_or(0);
         if bone_idx >= bone_count {
             return None;
         }
-        let get_bone_pos: GetBoneWorldPosFn = core::mem::transmute(fn_bone_addr);
         let mut out = AlignedVec4::default();
-        get_bone_pos(skel as *mut core::ffi::c_void, &mut out, bone_idx);
+        host.call_win64(
+            fn_bone_addr,
+            &[
+                skel as u64,
+                (&mut out as *mut AlignedVec4) as u64,
+                bone_idx as u64,
+            ],
+        )?;
         let [x, y, z, _] = out.0;
         if x.is_finite() && y.is_finite() && z.is_finite() && (x != 0.0 || y != 0.0 || z != 0.0) {
             Some([x, y, z])

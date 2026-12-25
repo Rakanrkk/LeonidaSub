@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::mock::LocalTestHost;
 use leonida_core::snapshot::SubtitleCue;
 use leonida_db::{MusicTrack, RadioTrack};
 
@@ -102,8 +103,13 @@ impl Radio {
 
     fn poll(&mut self, dump: bool) -> HudSnapshot {
         let mut snap = HudSnapshot::default();
-        self.engine
-            .poll_radio(Some(&self.db), &self.cfg, &mut snap, dump);
+        self.engine.poll_radio(
+            &LocalTestHost::default(),
+            Some(&self.db),
+            &self.cfg,
+            &mut snap,
+            dump,
+        );
         snap
     }
 }
@@ -175,7 +181,8 @@ fn radio_handles_database_and_station_metadata_arriving_after_playback() {
     let mut r = Radio::new();
     r.memory.put(WAVE + 4, TALK.to_le_bytes());
     let mut snap = HudSnapshot::default();
-    r.engine.poll_radio(None, &r.cfg, &mut snap, false);
+    r.engine
+        .poll_radio(&LocalTestHost::default(), None, &r.cfg, &mut snap, false);
     assert!(!snap.radio_caption.visible);
     let first = r.poll(false);
     assert!(first.radio_caption.visible && first.radio_caption.station_name.is_empty());

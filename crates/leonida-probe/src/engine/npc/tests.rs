@@ -1,5 +1,6 @@
 use super::*;
 use crate::anchors::ResolvedAnchors;
+use crate::host::mock::LocalTestHost;
 use std::path::PathBuf;
 
 #[test]
@@ -17,7 +18,7 @@ fn npc_active_slot_after_four_waiting_slots_can_supply_voice() {
     speech[0x10..0x18].copy_from_slice(&(entries.as_ptr() as usize).to_le_bytes());
     speech[0x18..0x1c].copy_from_slice(&[5, 0, 5, 0]);
     speech[0x58] = 2;
-    let info = engine.read_active_speech_info(speech.as_ptr() as usize);
+    let info = engine.read_active_speech_info(&LocalTestHost::default(), speech.as_ptr() as usize);
     assert!(info.is_some());
 }
 
@@ -70,16 +71,25 @@ fn nearby_ped_result_reads_game_array_and_excludes_player() {
         array[start..start + bytes.len()].copy_from_slice(bytes);
     }
     assert_eq!(
-        decode_nearby_peds(array.as_ptr() as usize, player),
+        decode_nearby_peds(&LocalTestHost::default(), array.as_ptr() as usize, player),
         vec![nearby]
     );
 
-    assert!(decode_nearby_peds(1, player).is_empty());
-    assert!(decode_nearby_peds(0xFFFF_8000_0000_0000, player).is_empty());
-    assert!(decode_nearby_peds((array.as_ptr() as usize) + 1, player).is_empty());
+    assert!(decode_nearby_peds(&LocalTestHost::default(), 1, player).is_empty());
+    assert!(
+        decode_nearby_peds(&LocalTestHost::default(), 0xFFFF_8000_0000_0000, player).is_empty()
+    );
+    assert!(decode_nearby_peds(
+        &LocalTestHost::default(),
+        (array.as_ptr() as usize) + 1,
+        player
+    )
+    .is_empty());
 
     array[0x10..0x18].copy_from_slice(&(u64::MAX).to_le_bytes());
-    assert!(decode_nearby_peds(array.as_ptr() as usize, player).is_empty());
+    assert!(
+        decode_nearby_peds(&LocalTestHost::default(), array.as_ptr() as usize, player).is_empty()
+    );
 }
 
 #[test]
@@ -308,8 +318,9 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
         cfg.police.display = mode;
         cfg.police.caption_trigger = trigger;
         cfg.npc.display = ChannelDisplayMode::TargetOnly;
-        assert!(engine.read_speech(p).is_some());
+        assert!(engine.read_speech(&LocalTestHost::default(), p).is_some());
         engine.poll_police_scanner(
+            &LocalTestHost::default(),
             Ped::NONE,
             Some(&db),
             &cfg,
@@ -317,9 +328,9 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
             0.08,
             false,
         );
-        assert!(engine.read_speech(p).is_none());
+        assert!(engine.read_speech(&LocalTestHost::default(), p).is_none());
         put(&mut player, 0x1c8, 89u64.to_le_bytes());
-        assert!(engine.read_speech(p).is_some());
+        assert!(engine.read_speech(&LocalTestHost::default(), p).is_some());
         put(&mut player, 0x1c8, 88u64.to_le_bytes());
     }
     std::hint::black_box(&mut entries);
@@ -340,7 +351,15 @@ fn no_active_channel_or_no_database_drops_all_speakers() {
         engine.npc.last_player_pos = Some(ScrVector3::new(1.0, 1.0, 1.0));
         cfg.npc.display = mode;
         cfg.npc.max_simultaneous = max_speakers;
-        engine.poll_ped_speech(Ped::NONE, db, &cfg, &mut snapshot, true, false);
+        engine.poll_ped_speech(
+            &LocalTestHost::default(),
+            Ped::NONE,
+            db,
+            &cfg,
+            &mut snapshot,
+            true,
+            false,
+        );
         assert!(engine.npc.speakers.is_empty() && engine.npc.last_player_pos.is_none());
         assert!(snapshot.overhead_captions.is_empty());
     }
@@ -409,7 +428,7 @@ fn only_matching_live_sound_slots_supply_the_clock() {
     put(&mut active, 0x214, 5u32.to_le_bytes());
     active[0x2ac] = 2;
     let p = active.as_ptr() as usize;
-    let clip = engine.read_speech(p).unwrap();
+    let clip = engine.read_speech(&LocalTestHost::default(), p).unwrap();
     assert_eq!(clip.keys.container, 0x1436);
     assert_eq!(clip.elapsed_ms, Some(710));
     let idx = index();
@@ -421,13 +440,19 @@ fn only_matching_live_sound_slots_supply_the_clock() {
     });
     assert_eq!(line(&sp, &idx, now), Some("first-A"));
     request[0] = 0x8765_4321;
-    assert!(engine.read_speech(p).is_none());
+    assert!(engine.read_speech(&LocalTestHost::default(), p).is_none());
     request[0] = 0xe1234567;
     put(&mut bucket, 0x6208, 89u32.to_le_bytes());
-    assert_eq!(engine.read_speech(p).unwrap().elapsed_ms, None);
+    assert_eq!(
+        engine
+            .read_speech(&LocalTestHost::default(), p)
+            .unwrap()
+            .elapsed_ms,
+        None
+    );
     put(&mut player, 0x1c8, 89u64.to_le_bytes());
     put(&mut sound, 0x114, 0u32.to_le_bytes());
-    let replay = engine.read_speech(p).unwrap();
+    let replay = engine.read_speech(&LocalTestHost::default(), p).unwrap();
     assert_ne!(replay.id, clip.id);
     sp.update(replay, &idx, &mut cache, now, |hit| assert!(hit.is_some()));
     assert_eq!(line(&sp, &idx, now), None);
@@ -439,13 +464,13 @@ fn only_matching_live_sound_slots_supply_the_clock() {
     put(&mut sound, 0x130 + 0x114, 850u32.to_le_bytes());
     for stalled in [0u32, 3600, u32::MAX] {
         put(&mut sound, 0x114, stalled.to_le_bytes());
-        let current = engine.read_speech(p).unwrap();
+        let current = engine.read_speech(&LocalTestHost::default(), p).unwrap();
         assert_eq!(current.id.handle, secondary);
         assert_eq!(current.elapsed_ms, Some(850));
         assert_eq!(current.keys.duration_ms, Some(3600));
     }
     active[0x214] = 6;
-    assert!(engine.read_speech(p).is_none());
+    assert!(engine.read_speech(&LocalTestHost::default(), p).is_none());
     std::hint::black_box(request);
 }
 

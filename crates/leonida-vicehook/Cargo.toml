@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
+leonida-probe = { path = "../leonida-probe" }
 once_cell.workspace = true
 thiserror.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }

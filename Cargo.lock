@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-asi"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-core"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-db"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-pack"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-pengvin"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "cosmic-text",
  "leonida-core",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-probe"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "leonida-core",
  "leonida-db",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-render"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-setup"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "leonida-core",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-vicehook"
-version = "0.2.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "leonida-core",

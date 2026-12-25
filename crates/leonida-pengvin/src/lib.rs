@@ -4,6 +4,7 @@ pub mod abi;
 pub mod host;
 pub mod hud;
 pub mod raster;
+pub mod updater;
 
 use abi::{
     ActionDesc, ActionId, ConfigId, HostApi, HostHandle, KeyChord, LogLevel, ModCallbacks, Overlay,
@@ -13,7 +14,7 @@ use abi::{
 };
 use host::PengvinHost;
 use hud::PengvinHud;
-use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::config::{AutoUpdateMode, ChannelDisplayMode, LeonidaConfig};
 use leonida_core::controls::Chord;
 use leonida_core::diag::{format_diagnostic_report, ChannelHealth, DiagnosticReportInput};
 use leonida_core::i18n::{Locale, Message};
@@ -28,8 +29,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use updater::{
+    resolve_mods_dir, spawn_cleanup_old_files, spawn_update, UpdateOutcome, UpdaterTask,
+};
 
 const MODE_LABELS: [&str; 4] = ["Off", "Source Only", "Target Only", "Bilingual"];
+const AUTO_UPDATE_LABELS: [&str; 3] = ["Auto", "Notify Only", "Off"];
 
 #[derive(Default)]
 struct SharedRenderState {
@@ -45,6 +50,7 @@ struct PendingActionFlags {
     cycle_language: AtomicBool,
     toggle_preview: AtomicBool,
     export_diag: AtomicBool,
+    check_update: AtomicBool,
 }
 
 impl Default for PendingActionFlags {
@@ -56,6 +62,7 @@ impl Default for PendingActionFlags {
             cycle_language: AtomicBool::new(false),
             toggle_preview: AtomicBool::new(false),
             export_diag: AtomicBool::new(false),
+            check_update: AtomicBool::new(false),
         }
     }
 }
@@ -67,6 +74,7 @@ struct ActionIds {
     language: ActionId,
     preview: ActionId,
     export_diag: ActionId,
+    check_update: ActionId,
 }
 
 struct ConfigIds {
@@ -77,14 +85,18 @@ struct ConfigIds {
     radio_mode: ConfigId,
     npc_mode: ConfigId,
     police_mode: ConfigId,
+    auto_update: ConfigId,
 }
 
 struct PluginState {
     host: PengvinHost,
+    plugin_dir: PathBuf,
+    mods_dir: PathBuf,
     config_path: PathBuf,
     db_root: PathBuf,
     config: LeonidaConfig,
     settings: Settings,
+    panel_notice: Option<(Message, bool)>,
     preview_active: bool,
     installed_languages: Vec<String>,
     anchors: Option<ResolvedAnchors>,
@@ -94,6 +106,9 @@ struct PluginState {
     db: Arc<Mutex<Option<Arc<SubtitleDatabase>>>>,
     stop_flag: Arc<AtomicBool>,
     loader_thread: Option<JoinHandle<()>>,
+    cleanup_thread: Option<JoinHandle<()>>,
+    updater_task: Option<UpdaterTask>,
+    auto_update_started: bool,
     render_state: Arc<Mutex<SharedRenderState>>,
     hud: Mutex<PengvinHud>,
     pending: PendingActionFlags,
@@ -111,6 +126,13 @@ impl PluginState {
         } else {
             PathBuf::from(".")
         };
+        let plugin_dir = if !handle.mod_dir().is_empty() {
+            PathBuf::from(handle.mod_dir())
+        } else {
+            base_dir.clone()
+        };
+        let mods_dir = resolve_mods_dir(&plugin_dir);
+        let cleanup_thread = spawn_cleanup_old_files(plugin_dir.clone(), mods_dir.clone());
         let config_path = base_dir.join("LeonidaSub.toml");
         let config = load_config(&config_path);
         let db_root = config
@@ -136,10 +158,13 @@ impl PluginState {
 
         Self {
             host: PengvinHost::new(handle),
+            plugin_dir,
+            mods_dir,
             config_path,
             db_root,
             config,
             settings: Settings::default(),
+            panel_notice: None,
             preview_active: false,
             installed_languages,
             anchors: None,
@@ -149,6 +174,9 @@ impl PluginState {
             db,
             stop_flag,
             loader_thread: Some(loader_thread),
+            cleanup_thread: Some(cleanup_thread),
+            updater_task: None,
+            auto_update_started: false,
             render_state,
             hud: Mutex::new(PengvinHud::new()),
             pending: PendingActionFlags::default(),
@@ -212,6 +240,12 @@ impl PluginState {
                 "leonidasub.export_diag",
                 "Export Diagnostics",
                 "Write a sanitized diagnostic report to the mod data folder",
+                KeyChord::UNBOUND,
+            ),
+            check_update: register_action(
+                "leonidasub.check_update",
+                "Check for Updates",
+                "Check for or apply LeonidaSub updates",
                 KeyChord::UNBOUND,
             ),
         });
@@ -291,6 +325,21 @@ impl PluginState {
             }
         };
 
+        let auto_update_views: [Utf8; 3] = AUTO_UPDATE_LABELS.map(Utf8::new);
+        let auto_update = unsafe {
+            (raw.config.register_choice)(
+                raw.config.ctx,
+                Utf8::new("auto_update"),
+                Utf8::new("Auto Update"),
+                Utf8::new("Automatic update behavior on session start"),
+                auto_update_views.as_ptr(),
+                auto_update_views.len(),
+                auto_update_to_index(self.config.general.auto_update),
+                Some(on_config_choice),
+                user_ptr,
+            )
+        };
+
         self.config_ids = Some(ConfigIds {
             enabled,
             ui_language,
@@ -303,6 +352,7 @@ impl PluginState {
                 "Police Dispatch",
                 self.config.police.display,
             ),
+            auto_update,
         });
     }
 
@@ -410,6 +460,15 @@ impl PluginState {
         if self.pending.export_diag.swap(false, Ordering::AcqRel) {
             self.export_diagnostics();
         }
+        if self.pending.check_update.swap(false, Ordering::AcqRel) {
+            self.trigger_update(true);
+        }
+
+        if !self.auto_update_started && self.config.general.auto_update != AutoUpdateMode::Off {
+            self.auto_update_started = true;
+            self.trigger_update(false);
+        }
+        self.poll_updater();
 
         if changed {
             self.persist_config();
@@ -446,7 +505,12 @@ impl PluginState {
 
         let panel_view = if self.settings.open {
             let channels = BTreeMap::new();
-            Some(self.settings.view(&self.config, "en", &channels))
+            let mut view = self.settings.view(&self.config, "en", &channels);
+            if let Some((msg, is_err)) = self.panel_notice {
+                let loc = Locale::resolve(&self.config.general.ui_language, "en");
+                view.notice = Some((loc.text(msg), is_err));
+            }
+            Some(view)
         } else {
             None
         };
@@ -477,6 +541,7 @@ impl PluginState {
         if !down {
             return true;
         }
+        self.panel_notice = None;
         let ev = self.settings.input(
             Chord {
                 vk: u32::from(vk),
@@ -516,6 +581,7 @@ impl PluginState {
             None
         };
         if let Some(vk) = mapped_vk {
+            self.panel_notice = None;
             let ev = self.settings.input(
                 Chord { vk, mods: 0 },
                 &mut self.config,
@@ -526,11 +592,82 @@ impl PluginState {
         PAD_NAV_MASK
     }
 
+    fn trigger_update(&mut self, manual: bool) {
+        if self.updater_task.is_some() {
+            if manual {
+                self.panel_notice = Some((Message::UpdateChecking, false));
+                let loc = Locale::resolve(&self.config.general.ui_language, "en");
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateChecking), 2500);
+            }
+            return;
+        }
+        if manual {
+            self.panel_notice = Some((Message::UpdateChecking, false));
+        }
+        self.updater_task = Some(spawn_update(
+            self.plugin_dir.clone(),
+            self.mods_dir.clone(),
+            self.config.general.auto_update,
+            manual,
+            Arc::clone(&self.stop_flag),
+        ));
+    }
+
+    fn poll_updater(&mut self) {
+        let Some(task) = self.updater_task.as_ref() else {
+            return;
+        };
+        let Some(outcome) = task.try_recv() else {
+            return;
+        };
+        let manual = task.is_manual();
+        if let Some(finished) = self.updater_task.take() {
+            finished.join();
+        }
+        let loc = Locale::resolve(&self.config.general.ui_language, "en");
+        match outcome {
+            UpdateOutcome::Updated { .. } => {
+                self.panel_notice = Some((Message::UpdateApplied, false));
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateApplied), 4000);
+            }
+            UpdateOutcome::UpdateAvailable { .. } => {
+                self.panel_notice = Some((Message::UpdateAvailable, false));
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateAvailable), 4000);
+            }
+            UpdateOutcome::UpToDate if manual => {
+                self.panel_notice = Some((Message::UpdateUpToDate, false));
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateUpToDate), 3000);
+            }
+            UpdateOutcome::Unavailable if manual => {
+                self.panel_notice = Some((Message::UpdateUnavailable, true));
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateUnavailable), 3500);
+            }
+            UpdateOutcome::Failed(_) if manual => {
+                self.panel_notice = Some((Message::UpdateFailed, true));
+                self.host
+                    .handle()
+                    .toast(loc.text(Message::UpdateFailed), 3500);
+            }
+            UpdateOutcome::UpToDate | UpdateOutcome::Unavailable | UpdateOutcome::Failed(_) => {}
+        }
+    }
+
     fn apply_panel_event(&mut self, ev: PanelEvent) {
         match ev {
             PanelEvent::Changed => self.persist_config(),
             PanelEvent::Preview => self.preview_active = !self.preview_active,
             PanelEvent::ExportDiag => self.export_diagnostics(),
+            PanelEvent::CheckUpdate => self.trigger_update(true),
             PanelEvent::None | PanelEvent::Reload | PanelEvent::Dump => {}
         }
         if !self.settings.open {
@@ -542,6 +679,12 @@ impl PluginState {
 
     fn shutdown(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
+        if let Some(task) = self.updater_task.take() {
+            task.join();
+        }
+        if let Some(handle) = self.cleanup_thread.take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.loader_thread.take() {
             let _ = handle.join();
         }
@@ -600,6 +743,22 @@ fn index_to_mode(index: u32) -> ChannelDisplayMode {
     }
 }
 
+fn auto_update_to_index(mode: AutoUpdateMode) -> u32 {
+    match mode {
+        AutoUpdateMode::Auto => 0,
+        AutoUpdateMode::NotifyOnly => 1,
+        AutoUpdateMode::Off => 2,
+    }
+}
+
+fn index_to_auto_update(index: u32) -> AutoUpdateMode {
+    match index {
+        0 => AutoUpdateMode::Auto,
+        1 => AutoUpdateMode::NotifyOnly,
+        _ => AutoUpdateMode::Off,
+    }
+}
+
 unsafe extern "C" fn on_action_triggered(user: usize, id: ActionId) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if user == 0 {
@@ -619,6 +778,8 @@ unsafe extern "C" fn on_action_triggered(user: usize, id: ActionId) {
                 state.pending.toggle_preview.store(true, Ordering::Release);
             } else if id == ids.export_diag {
                 state.pending.export_diag.store(true, Ordering::Release);
+            } else if id == ids.check_update {
+                state.pending.check_update.store(true, Ordering::Release);
             }
         }
     }));
@@ -666,6 +827,8 @@ unsafe extern "C" fn on_config_choice(user: usize, id: ConfigId, index: u32) {
             state.config.npc.display = index_to_mode(index);
         } else if id == ids.police_mode {
             state.config.police.display = index_to_mode(index);
+        } else if id == ids.auto_update {
+            state.config.general.auto_update = index_to_auto_update(index);
         }
         state.persist_config();
     }));
@@ -1151,8 +1314,8 @@ mod tests {
         let ok = unsafe { pengvin_mod_entry(&host_api, &mut cbs) };
         assert!(ok);
         assert_ne!(cbs.user, 0);
-        assert!(ACTIONS_REGISTERED.load(Ordering::Relaxed) >= 6);
-        assert!(CONFIGS_REGISTERED.load(Ordering::Relaxed) >= 7);
+        assert!(ACTIONS_REGISTERED.load(Ordering::Relaxed) >= 7);
+        assert!(CONFIGS_REGISTERED.load(Ordering::Relaxed) >= 8);
 
         let ov_state = MockOverlayState::default();
         let overlay = make_mock_overlay(&ov_state);

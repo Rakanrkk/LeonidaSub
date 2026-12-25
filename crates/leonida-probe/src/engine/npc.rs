@@ -75,13 +75,24 @@ impl LookupCache {
             )
             .map(|(kind, idx, _)| Track::Npc(kind, idx))
             .or_else(|| {
-                let mut officer = db.police.resolve_officer(
-                    &db.npc,
-                    keys.container,
-                    [keys.voice0, keys.voice1],
-                    keys.wave,
-                    keys.duration_ms,
-                )?;
+                let mut officer = db
+                    .police
+                    .resolve_officer(
+                        &db.npc,
+                        keys.container,
+                        [keys.voice0, keys.voice1],
+                        keys.wave,
+                        keys.duration_ms,
+                    )
+                    .or_else(|| {
+                        db.police.resolve_ped_fallback(
+                            &db.npc,
+                            keys.container,
+                            [keys.voice0, keys.voice1],
+                            keys.wave,
+                            keys.duration_ms,
+                        )
+                    })?;
                 officer.ui_annotation = None;
                 Some(Track::Officer(Arc::new(officer)))
             });

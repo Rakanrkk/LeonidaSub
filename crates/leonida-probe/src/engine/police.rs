@@ -249,11 +249,34 @@ impl LiveProbeEngine {
                 host.call_win64(address, &[(&player as *const Entity) as u64])
             })
             .map_or(0, |v| v as usize);
+        let mut direct_zero = false;
         if let Some(address) = self.anchors.fn_get_ped_wanted_level.filter(|_| ped != 0) {
             if let Some(raw) = unsafe { host.call_win64(address, &[ped as u64]) } {
                 let level = raw as i32;
-                if (0..=6).contains(&level) {
+                if (1..=6).contains(&level) {
                     return (level as u8, ped);
+                }
+                if level == 0 {
+                    direct_zero = true;
+                }
+            }
+        }
+        if ped != 0 {
+            if let (Some(obj_fn), Some(field_off)) = (
+                self.anchors.fn_get_ped_wanted_object,
+                self.anchors.wanted_level_offset,
+            ) {
+                if let Some(wanted_obj) = unsafe { host.call_win64(obj_fn, &[ped as u64]) }
+                    .map(|v| v as usize)
+                    .filter(|&ptr| ptr >= 0x1_0000)
+                {
+                    if let Some(addr) = wanted_obj.checked_add(field_off) {
+                        if let Some(level) = read_copy::<u32>(host, addr) {
+                            if (1..=6).contains(&level) {
+                                return (level as u8, ped);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -262,8 +285,20 @@ impl LiveProbeEngine {
             if let Some(level) =
                 natives::try_get_player_wanted_level(host, player).filter(|n| (0..=6).contains(n))
             {
-                return (level as u8, ped);
+                if level > 0 {
+                    return (level as u8, ped);
+                }
+                if natives::get_wanted_score(host, 0) > 0 {
+                    return (1, ped);
+                }
+                return (0, ped);
             }
+            if natives::get_wanted_score(host, 0) > 0 {
+                return (1, ped);
+            }
+        }
+        if direct_zero {
+            return (0, ped);
         }
         (self.last_wanted_level as u8, ped)
     }

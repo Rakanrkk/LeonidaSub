@@ -121,6 +121,10 @@ pub struct ResolvedAnchors {
     pub fn_get_bone_world_pos: Option<usize>,
     /// Lock-free `GetPedWantedLevel(CPed*) -> i32` (RVA `0x53C100`, bypasses `g_AudioScriptLock`).
     pub fn_get_ped_wanted_level: Option<usize>,
+    /// Derived helper `GetPedWantedObject(CPed*) -> *mut c_void` (RVA `0x53C150`), not counted in the 25 anchors.
+    pub fn_get_ped_wanted_object: Option<usize>,
+    /// Derived active wanted-level field offset inside the wanted object (`0x5F2C`), not counted in the 25 anchors.
+    pub wanted_level_offset: Option<usize>,
 
     /// Static global instance `audPoliceScanner` (`.data` RVA `0xA9F69E0`).
     pub g_police_scanner: Option<usize>,
@@ -234,7 +238,19 @@ impl ResolvedAnchors {
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_GET_PED_WANTED_LEVEL) {
-            out.fn_get_ped_wanted_level = Some(scan_start + off);
+            let addr = scan_start + off;
+            out.fn_get_ped_wanted_level = Some(addr);
+            if let Some((obj_fn, field_off)) = derive_wanted_object_fallback(
+                host,
+                addr,
+                text_slice,
+                off,
+                game_base,
+                bounds.image_size,
+            ) {
+                out.fn_get_ped_wanted_object = Some(obj_fn);
+                out.wanted_level_offset = Some(field_off);
+            }
         }
 
         if let Some(off) = find_pattern(text_slice, PAT_RADIO_CLOCK_MGR) {
@@ -486,6 +502,27 @@ impl ResolvedAnchors {
     }
 }
 
+fn derive_wanted_object_fallback(
+    host: &dyn RuntimeHost,
+    fn_addr: usize,
+    text_slice: &[u8],
+    off: usize,
+    game_base: usize,
+    image_size: usize,
+) -> Option<(usize, usize)> {
+    let bytes = text_slice.get(off..off + 0x2D)?;
+    if bytes[0x06] != 0xE8 || bytes[0x27..0x29] != [0x8B, 0xB7] {
+        return None;
+    }
+    let obj_fn = resolve_rip_rel32(host, fn_addr + 0x06, 1, 5)?;
+    let image_end = game_base.checked_add(image_size)?;
+    if obj_fn < game_base || obj_fn >= image_end {
+        return None;
+    }
+    let field_off = u32::from_le_bytes(bytes[0x29..0x2D].try_into().ok()?) as usize;
+    (field_off != 0 && field_off <= 0x20000).then_some((obj_fn, field_off))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +544,8 @@ mod tests {
             fn_find_peds_in_sphere: Some(9),
             fn_get_bone_world_pos: Some(10),
             fn_get_ped_wanted_level: Some(11),
+            fn_get_ped_wanted_object: None,
+            wanted_level_offset: None,
             g_police_scanner: Some(12),
             g_scanner_fe: Some(13),
             g_scanner_pos: Some(14),
@@ -614,6 +653,39 @@ mod tests {
             (25, 25),
             "{:?}",
             anchors.summary_lines()
+        );
+    }
+
+    #[test]
+    fn wanted_object_fallback_derives_callee_and_offset_from_real_bytes() {
+        let mut buf = vec![0u8; 0x80];
+        let real_fn: [u8; 0x2D] = [
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xE8, 0x45, 0x00, 0x00, 0x00, 0x31, 0xF6, 0x48,
+            0x85, 0xC0, 0x74, 0x1B, 0x8B, 0x88, 0xF0, 0x56, 0x00, 0x00, 0xB2, 0x01, 0x48, 0x89,
+            0xC7, 0xE8, 0x7E, 0xF7, 0xDB, 0x04, 0x48, 0x85, 0xC0, 0x75, 0x0F, 0x8B, 0xB7, 0x2C,
+            0x5F, 0x00, 0x00,
+        ];
+        buf[..real_fn.len()].copy_from_slice(&real_fn);
+        let base = buf.as_ptr() as usize;
+        let host = LocalTestHost::default();
+        assert_eq!(
+            derive_wanted_object_fallback(&host, base, &buf, 0, base, buf.len()),
+            Some((base + 0x50, 0x5F2C))
+        );
+
+        let mut truncated = vec![0u8; 0x80];
+        truncated[..0x17].copy_from_slice(&real_fn[..0x17]);
+        let trunc_base = truncated.as_ptr() as usize;
+        assert_eq!(
+            derive_wanted_object_fallback(
+                &host,
+                trunc_base,
+                &truncated,
+                0,
+                trunc_base,
+                truncated.len()
+            ),
+            None
         );
     }
 }

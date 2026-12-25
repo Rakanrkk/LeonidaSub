@@ -524,3 +524,36 @@ fn real_scanner_wave_lookup_and_hud() {
     assert!(!s.tick(0, Some(&db), 0.08).caption_visible);
     assert!(s.tick(0, Some(&db), 0.55).caption_visible);
 }
+
+#[test]
+fn evasion_reads_active_stars_from_wanted_object_when_direct_level_is_zero() {
+    #[repr(C)]
+    struct FakeWantedObj {
+        pad: [u8; 0x5F2C],
+        stars: u32,
+    }
+    unsafe extern "win64" fn always_zero(_ped: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "win64" fn wanted_obj_from_ped(ped: *mut c_void) -> usize {
+        (*ped.cast::<Entity>()).a as usize
+    }
+
+    let wanted_obj = Box::new(FakeWantedObj {
+        pad: [0u8; 0x5F2C],
+        stars: 2,
+    });
+    let mut s = Scanner::new();
+    s.engine.anchors.fn_get_ped_wanted_level = Some(always_zero as *const () as usize);
+    s.engine.anchors.fn_get_ped_wanted_object = Some(wanted_obj_from_ped as *const () as usize);
+    s.engine.anchors.wanted_level_offset = Some(0x5F2C);
+
+    let db = database();
+    let live = s.tick(
+        std::ptr::from_ref(wanted_obj.as_ref()) as usize as u64,
+        Some(&db),
+        0.08,
+    );
+    assert!(live.visible && live.caption_visible);
+    assert_eq!(live.caption_translated, "调度");
+}

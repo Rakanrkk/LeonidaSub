@@ -419,6 +419,40 @@ impl PoliceIndex {
         Some(track)
     }
 
+    /// Safe fallback for nearby civilian lines stored in the unified police subtitle DB
+    /// without `police_radio` metadata. Requires unique bank/duration disambiguation and
+    /// excludes dispatch speakers.
+    pub fn resolve_ped_fallback(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        let expected = duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX)?;
+        if npc.by_stream_id.contains_key(&(wave & 0x1fff_ffff))
+            || npc.by_name_joaat.contains_key(&wave)
+        {
+            return None;
+        }
+        let bank = npc.speech_bank(container, voices).ok()?;
+        let track = self.resolve_recording(wave, Some(expected), bank)?;
+        if npc.by_audio_id.contains_key(&track.id) || track.is_dispatch() {
+            return None;
+        }
+        if !track.cues.iter().any(|c| {
+            c.end_sec > c.start_sec
+                && (!c.source.trim().is_empty() || !c.translated.trim().is_empty())
+        }) {
+            return None;
+        }
+        if bank.is_none() && track_ms(&track).abs_diff(expected) > SAMPLE_ROUNDING_MS {
+            return None;
+        }
+        Some(track)
+    }
+
     pub fn resolve_one_shot(
         &self,
         npc: &NpcIndex,
@@ -900,6 +934,54 @@ mod tests {
         assert_eq!(hit.id, "audio_2_00001234");
         assert_eq!(hit.cues[0].translated, "라인 B");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ped_fallback_recovers_non_dispatch_short_lines_and_blocks_dispatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "leonida_police_ped_fallback_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sub_path = dir.join("unified.subtitles.zh-Hans.sqlite");
+        {
+            let conn = Connection::open(&sub_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
+                 CREATE TABLE subtitle_cue(audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
+                 CREATE INDEX cue_time ON subtitle_cue(audio_id, a);
+                 INSERT INTO subtitle_sources VALUES
+                   ('audio_306966000_13b709e8'),
+                   ('audio_30a924000_13b709e8'),
+                   ('audio_306966000_00000020');
+                 INSERT INTO subtitle_cue VALUES
+                   ('audio_306966000_13b709e8', 0.0, 0.85, 'Oh my god.', '天哪。', ''),
+                   ('audio_30a924000_13b709e8', 0.0, 1.90, 'Other line.', '另一句。', ''),
+                   ('audio_306966000_00000020', 0.0, 1.20, 'Dispatch.', '调度中心。', '调度中心');",
+            )
+            .unwrap();
+        }
+        let npc = NpcIndex::default();
+        let police = PoliceIndex::load(&dir, "zh-Hans").unwrap();
+        assert!(police
+            .resolve_officer(&npc, 0, [0, 0], 0xF3B7_09E8, Some(850))
+            .is_none());
+        let hit = police
+            .resolve_ped_fallback(&npc, 0, [0, 0], 0xF3B7_09E8, Some(850))
+            .expect("exact-duration civilian short line should resolve");
+        assert_eq!(hit.id, "audio_306966000_13b709e8");
+        assert_eq!(hit.cues[0].translated, "天哪。");
+        assert!(police
+            .resolve_ped_fallback(&npc, 0, [0, 0], 0xF3B7_09E8, Some(900))
+            .is_none());
+        assert!(police
+            .resolve_ped_fallback(&npc, 0, [0, 0], 0x0000_0020, Some(1200))
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -97,7 +97,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     } else {
         let t = install::install(&target, &plan, |_| {})?;
         if !req_langs.is_empty() {
-            let _ = leonida_pack::langs::fetch_language_packs(&plan.db, &req_langs, &[], false);
+            leonida_pack::langs::fetch_language_packs(&plan.db, &req_langs, &[], false)?;
         }
         Some(t)
     };

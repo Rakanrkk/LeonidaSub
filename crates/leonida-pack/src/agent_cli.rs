@@ -375,11 +375,11 @@ pub fn build_diagnostic_text(target: Option<&Installation>) -> String {
     if let Some(inst) = target {
         input
             .known_paths
-            .push(("<MODS_DIR>".to_string(), inst.mods.display().to_string()));
+            .push((inst.mods.display().to_string(), "<MODS_DIR>".to_string()));
         if let Some(game) = &inst.game {
             input
                 .known_paths
-                .push(("<GAME_DIR>".to_string(), game.display().to_string()));
+                .push((game.display().to_string(), "<GAME_DIR>".to_string()));
         }
         let cfg_path = inst.mods.join("LeonidaSub.toml");
         if let Ok(cfg) = LeonidaConfig::load_or_default(&cfg_path) {
@@ -427,4 +427,42 @@ pub fn cmd_diag(explicit: Option<&Path>, out_path: Option<&Path>) -> Result<()> 
     fs::write(&dest, report).with_context(|| format!("writing {}", dest.display()))?;
     println!("Wrote diagnostic report to {}", dest.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::{Installation, RuntimeKind};
+    use tempfile::tempdir;
+
+    #[test]
+    fn diag_sanitizes_mods_and_game_paths() {
+        let dir = tempdir().unwrap();
+        let game = dir.path().join("GTA6_SecretGame");
+        let mods = game.join("mods_secret");
+        fs::create_dir_all(&mods).unwrap();
+        let probe_log = mods.join("LeonidaSub.probe.log");
+        fs::write(
+            &probe_log,
+            format!(
+                "loaded plugin from {}\ngame root {}\n",
+                mods.join("LeonidaSub.asi").display(),
+                game.join("game_scarlett_master.exe").display()
+            ),
+        )
+        .unwrap();
+
+        let inst = Installation {
+            game: Some(game.clone()),
+            mods: mods.clone(),
+            kind: RuntimeKind::ViceHook,
+            launcher: Some("ViceHook".to_string()),
+            hints: Vec::new(),
+        };
+        let report = build_diagnostic_text(Some(&inst));
+        assert!(report.contains("<MODS_DIR>"), "{report}");
+        assert!(report.contains("<GAME_DIR>"), "{report}");
+        assert!(!report.contains("mods_secret"), "{report}");
+        assert!(!report.contains("GTA6_SecretGame"), "{report}");
+    }
 }

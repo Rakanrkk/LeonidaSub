@@ -24,6 +24,30 @@ Options:
 EOF
 }
 
+require_cmd() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "Required tool not found: $1" >&2
+        exit 1
+    fi
+}
+
+verify_sha256() {
+    file="$1"
+    sums="$2"
+    asset="$3"
+    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
+    [ -n "$expected" ] || { echo "Checksum entry missing for $asset" >&2; exit 1; }
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$file" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    else
+        echo "Neither sha256sum nor shasum found; cannot verify download." >&2
+        exit 1
+    fi
+    [ "$actual" = "$expected" ] || { echo "SHA-256 mismatch for $asset" >&2; exit 1; }
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --yes|-y) YES=1 ;;
@@ -84,19 +108,26 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -z "$PACK_BIN" ]; then
+    require_cmd curl
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/leonidasub-install.XXXXXX")"
+    BASE_URL="https://github.com/${REPO}/releases/latest/download"
+    SUMS_FILE="$TMP_DIR/SHA256SUMS.txt"
     case "$OS:$ARCH" in
         Linux:x86_64)
+            require_cmd tar
             ASSET="LeonidaSub-linux-x64.tar.gz"
-            URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
-            curl -fsSL "$URL" -o "$TMP_DIR/$ASSET"
+            curl -fsSL "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
+            curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
+            verify_sha256 "$TMP_DIR/$ASSET" "$SUMS_FILE" "$ASSET"
             tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
             PACK_BIN="$TMP_DIR/leonidasub-pack"
             ;;
         Darwin:arm64|Darwin:aarch64)
+            require_cmd unzip
             ASSET="LeonidaSub-macos-arm64.zip"
-            URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
-            curl -fsSL "$URL" -o "$TMP_DIR/$ASSET"
+            curl -fsSL "${BASE_URL}/${ASSET}" -o "$TMP_DIR/$ASSET"
+            curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "$SUMS_FILE"
+            verify_sha256 "$TMP_DIR/$ASSET" "$SUMS_FILE" "$ASSET"
             unzip -q "$TMP_DIR/$ASSET" -d "$TMP_DIR"
             PACK_BIN="$TMP_DIR/leonidasub-pack"
             ;;
@@ -125,4 +156,4 @@ if [ "$JSON" -eq 1 ]; then
     set -- "$@" --json
 fi
 
-exec "$PACK_BIN" "$@"
+"$PACK_BIN" "$@"

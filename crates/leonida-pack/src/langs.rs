@@ -17,6 +17,31 @@ pub const UPSTREAM_INDEX_URL: &str =
     "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/latest/download/index.json";
 
 const FALLBACK_INDEX_JSON: &str = include_str!("../translations-index.v1.3.0.json");
+const MAX_CD_SIZE: u64 = 16 * 1024 * 1024;
+const MAX_PACK_ENTRIES: usize = 256;
+const MAX_ENTRY_UNCOMP_SIZE: u64 = 768 * 1024 * 1024;
+const MAX_TOTAL_UNCOMP_SIZE: u64 = 1536 * 1024 * 1024;
+const MAX_BUNDLE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create_in(parent: &Path) -> Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = parent.join(format!(".leonida-extract-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TranslationsIndex {
@@ -125,11 +150,23 @@ fn find_local_zip(filename: &str, search_dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 fn safe_rel_path(name: &str) -> Result<PathBuf> {
+    ensure!(!name.contains('\0'), "NUL byte in zip archive path");
+    ensure!(
+        !name.starts_with('/') && !name.starts_with('\\'),
+        "absolute path inside zip archive: {name}"
+    );
     let normalized = name.replace('\\', "/");
     let mut out = PathBuf::new();
+    let mut first = true;
     for comp in Path::new(&normalized).components() {
         match comp {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                if first && part.to_string_lossy().contains(':') {
+                    bail!("drive prefix inside zip archive: {name}");
+                }
+                first = false;
+                out.push(part);
+            }
             Component::CurDir => {}
             _ => bail!("unsafe path inside zip archive: {name}"),
         }
@@ -150,6 +187,10 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
 
     let (cd_off, cd_size) = locate_central_directory(&tail)?;
     ensure!(
+        cd_size <= MAX_CD_SIZE,
+        "ZIP central directory exceeds size limit ({cd_size} bytes)"
+    );
+    ensure!(
         cd_off
             .checked_add(cd_size)
             .is_some_and(|end| end <= file_len),
@@ -159,21 +200,41 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
     let mut cd = vec![0u8; cd_size as usize];
     file.read_exact(&mut cd)?;
     let entries = parse_central_directory(&cd)?;
+    ensure!(
+        entries.len() <= MAX_PACK_ENTRIES,
+        "ZIP archive contains too many entries ({})",
+        entries.len()
+    );
 
-    let mut extracted = Vec::new();
+    let stage = TempDirGuard::create_in(languages_dir)?;
+    let mut staged: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut total_uncomp: u64 = 0;
+
     for entry in &entries {
-        if entry.name.ends_with('/') {
+        if entry.name.ends_with('/') || entry.name.ends_with('\\') {
             continue;
         }
         let rel = safe_rel_path(&entry.name)?;
-        // Strip leading "languages/" if present so both layouts land cleanly in languages/<locale>/...
         let rel = rel.strip_prefix("languages").unwrap_or(&rel).to_path_buf();
-        let dst = languages_dir.join(&rel);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        ensure!(
+            !rel.as_os_str().is_empty(),
+            "empty relative path after stripping prefix: {}",
+            entry.name
+        );
+        ensure!(
+            entry.uncomp_size <= MAX_ENTRY_UNCOMP_SIZE,
+            "ZIP entry {} exceeds max uncompressed size ({})",
+            entry.name,
+            entry.uncomp_size
+        );
+        total_uncomp = total_uncomp
+            .checked_add(entry.uncomp_size)
+            .context("ZIP total uncompressed size overflow")?;
+        ensure!(
+            total_uncomp <= MAX_TOTAL_UNCOMP_SIZE,
+            "ZIP archive exceeds max total uncompressed size ({total_uncomp})"
+        );
 
-        // Read local file header to find data start
         file.seek(SeekFrom::Start(entry.lfh_offset))?;
         let mut lfh = [0u8; 30];
         file.read_exact(&mut lfh)?;
@@ -184,16 +245,43 @@ pub fn extract_pack_zip(zip_path: &Path, languages_dir: &Path) -> Result<Vec<Str
             .lfh_offset
             .checked_add(30 + fn_len + ex_len)
             .context("ZIP data offset overflow")?;
+        ensure!(
+            data_off
+                .checked_add(entry.comp_size)
+                .is_some_and(|end| end <= file_len),
+            "ZIP entry {} data out of bounds",
+            entry.name
+        );
+        ensure!(
+            entry.comp_size <= MAX_ENTRY_UNCOMP_SIZE,
+            "ZIP entry {} compressed size exceeds limit",
+            entry.name
+        );
         file.seek(SeekFrom::Start(data_off))?;
         let mut comp = vec![0u8; entry.comp_size as usize];
         file.read_exact(&mut comp)?;
 
-        let (guard, mut out_file) = TempFileGuard::create(&dst)?;
+        let stage_dst = stage.0.join(&rel);
+        if let Some(parent) = stage_dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out_file = File::create(&stage_dst)?;
         write_decoded_entry(comp.as_slice(), entry, false, &mut out_file)
             .with_context(|| format!("extracting {}", entry.name))?;
         drop(out_file);
-        fs::rename(&guard.0, &dst)?;
-        extracted.push(rel.to_string_lossy().replace('\\', "/"));
+
+        let final_dst = languages_dir.join(&rel);
+        let display = rel.to_string_lossy().replace('\\', "/");
+        staged.push((stage_dst, final_dst, display));
+    }
+
+    let mut extracted = Vec::with_capacity(staged.len());
+    for (stage_dst, final_dst, display) in staged {
+        if let Some(parent) = final_dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&stage_dst, &final_dst)?;
+        extracted.push(display);
     }
     Ok(extracted)
 }
@@ -288,7 +376,13 @@ fn download_bundle(
     fs::create_dir_all(dst_db_dir)?;
     let dst = dst_db_dir.join(&bundle.filename);
     let (guard, mut file) = TempFileGuard::create(&dst)?;
-    let resp = ureq::get(&bundle.url)
+    let agent = ureq::AgentBuilder::new()
+        .https_only(true)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    let resp = agent
+        .get(&bundle.url)
         .set(
             "User-Agent",
             concat!("LeonidaSub/", env!("CARGO_PKG_VERSION")),
@@ -296,9 +390,14 @@ fn download_bundle(
         .call()
         .map_err(request_error)
         .with_context(|| format!("downloading {}", bundle.filename))?;
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_reader().take(MAX_BUNDLE_DOWNLOAD_BYTES + 1);
     let mut buf = Vec::new();
     reader.read_to_end(&mut buf)?;
+    ensure!(
+        (buf.len() as u64) <= MAX_BUNDLE_DOWNLOAD_BYTES,
+        "downloaded bundle {} exceeds maximum allowed size ({MAX_BUNDLE_DOWNLOAD_BYTES} bytes)",
+        bundle.filename
+    );
     let digest = sha256_hex(&buf);
     ensure!(
         digest.eq_ignore_ascii_case(&bundle.sha256),
@@ -411,6 +510,9 @@ mod tests {
     fn safe_rel_path_rejects_zip_slip() {
         assert!(safe_rel_path("../evil.sqlite").is_err());
         assert!(safe_rel_path("/etc/passwd").is_err());
+        assert!(safe_rel_path("\\windows\\system32").is_err());
+        assert!(safe_rel_path("C:/evil.sqlite").is_err());
+        assert!(safe_rel_path("ko/bad\0.sqlite").is_err());
         assert_eq!(
             safe_rel_path("ko/radio.sqlite").unwrap(),
             PathBuf::from("ko/radio.sqlite")

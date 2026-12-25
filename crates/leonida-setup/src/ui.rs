@@ -75,6 +75,10 @@ fn zh() -> bool {
     ui_locale().is_chinese()
 }
 
+fn msg(m: Message) -> &'static str {
+    ui_locale().text(m)
+}
+
 fn tr<'a>(cn: &'a str, en: &'a str) -> &'a str {
     if zh() {
         cn
@@ -175,7 +179,7 @@ mod win_ui {
         thread,
     };
     use windows::{
-        core::{w, HRESULT, HSTRING, PCWSTR},
+        core::{HRESULT, HSTRING, PCWSTR},
         Win32::{
             Foundation::{ERROR_CANCELLED, HWND, LPARAM, S_FALSE, S_OK, WPARAM},
             Globalization::SetThreadUILanguage,
@@ -205,6 +209,7 @@ mod win_ui {
     ) -> Result<Option<usize>> {
         let title = HSTRING::from(title);
         let text = HSTRING::from(text);
+        let win_title = HSTRING::from(msg(Message::SetupWindowTitle));
         let labels = choices
             .iter()
             .map(|s| HSTRING::from(*s))
@@ -219,11 +224,7 @@ mod win_ui {
             .collect::<Vec<_>>();
         let mut cfg = TASKDIALOGCONFIG {
             cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-            pszWindowTitle: if zh() {
-                w!("LeonidaSub 安装程序")
-            } else {
-                w!("LeonidaSub Setup")
-            },
+            pszWindowTitle: PCWSTR(win_title.as_ptr()),
             pszMainInstruction: PCWSTR(title.as_ptr()),
             pszContent: PCWSTR(text.as_ptr()),
             dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_CAN_BE_MINIMIZED,
@@ -350,11 +351,7 @@ mod win_ui {
             MessageBoxW(
                 None,
                 &HSTRING::from(localized),
-                if zh() {
-                    w!("LeonidaSub 操作失败")
-                } else {
-                    w!("LeonidaSub Setup failed")
-                },
+                &HSTRING::from(msg(Message::SetupFailedTitle)),
                 MB_ICONERROR,
             );
         }
@@ -370,10 +367,10 @@ mod win_ui {
                         .iter()
                         .map(|c| c.mods.display().to_string())
                         .collect::<Vec<_>>();
-                    options.push(tr("选择其他目录", "Choose another folder").to_owned());
+                    options.push(msg(Message::SetupChooseAnotherFolder).to_owned());
                     let labels = options.iter().map(String::as_str).collect::<Vec<_>>();
                     match dialog(
-                        tr("选择正在使用的 ViceHook", "Choose your active ViceHook"),
+                        msg(Message::SetupChooseViceHook),
                         tr(
                             "发现多个插件目录，请选择启动游戏所用的那一个。",
                             "Choose the folder used to start your game.",
@@ -395,7 +392,7 @@ mod win_ui {
             };
             if !detail.is_empty()
                 && dialog(
-                    tr("需要 ViceHook", "ViceHook is required"),
+                    msg(Message::SetupViceHookRequired),
                     &format!(
                         "{detail}\n\n{}\nhttps://github.com/0x000NULL/vicehook#install",
                         tr(
@@ -405,7 +402,7 @@ mod win_ui {
                     ),
                     &[
                         tr("选择游戏或插件目录", "Choose a game or mods folder"),
-                        tr("退出", "Exit"),
+                        msg(Message::SetupExit),
                     ],
                     None,
                 )? != Some(0)
@@ -424,8 +421,8 @@ mod win_ui {
 
     fn action(plan: &Plan) -> &'static str {
         match plan.action() {
-            "reuse" => tr("使用已有四路字幕库", "Reuse all four installed subtitle channels."),
-            "extract" => tr("离线安装四路字幕", "Install all four subtitle channels offline."),
+            "reuse" => msg(Message::SetupActionReuse),
+            "extract" => msg(Message::SetupActionExtract),
             _ => tr(
                 "优先使用安装程序旁的 LocalizationPlus 2026.12.7 原版 ZIP，仅下载缺失部分，最多 165 MiB。请预留 3 GiB。",
                 "Place the original LocalizationPlus 2026.12.7 ZIPs beside Setup to reuse them. Up to 165 MiB to download. Allow 3 GiB on disk.",
@@ -449,21 +446,18 @@ mod win_ui {
                 result
             });
             dialog(
-                tr("正在安装 LeonidaSub", "Installing LeonidaSub"),
+                msg(Message::SetupInstallTitle),
                 action(plan),
-                &[tr("请稍候", "Please wait")],
+                &[msg(Message::SetupPleaseWait)],
                 Some(&progress),
             )?;
             worker.join().ok().context("安装线程异常退出")??;
             Ok(())
         })?;
         dialog(
-            tr("安装完成", "Installation complete"),
-            tr(
-                "进入单人游戏后按 End 预览字幕布局，再按一次返回游戏。",
-                "In single player, press End to preview your layout. Press it again to return to the game.",
-            ),
-            &[tr("完成", "Done")],
+            msg(Message::SetupComplete),
+            msg(Message::SetupCompleteHint),
+            &[msg(Message::InstallerDone)],
             None,
         )?;
         Ok(())
@@ -507,11 +501,11 @@ mod win_ui {
             tr("卸载已核实的程序文件", "Remove verified program files")
         };
         let title = if repair {
-            tr("离线修复", "Repair offline")
+            msg(Message::InstallerRepair)
         } else {
-            tr("卸载 LeonidaSub", "Uninstall LeonidaSub")
+            msg(Message::InstallerUninstall)
         };
-        if dialog(title, &body, &[tr("返回", "Back"), button], None)? != Some(1) {
+        if dialog(title, &body, &[msg(Message::Back), button], None)? != Some(1) {
             return Ok(false);
         }
         let result = install::maintain(target, op, false, repair && !custom.is_empty())?;
@@ -533,12 +527,12 @@ mod win_ui {
         }
         dialog(
             if repair {
-                tr("修复完成", "Repair complete")
+                msg(Message::SetupRepairComplete)
             } else {
-                tr("已移除可核实的程序文件", "Verified files removed")
+                msg(Message::SetupUninstallComplete)
             },
             &detail,
-            &[tr("完成", "Done")],
+            &[msg(Message::InstallerDone)],
             None,
         )?;
         Ok(true)
@@ -566,16 +560,16 @@ mod win_ui {
                         "Repair and uninstall keep your settings and subtitles."
                     )
                 );
-                let diag_label = locale.text(Message::ExportDiag);
+                let diag_label = locale.text(Message::InstallerExportDiag);
                 match dialog(
                     &format!("LeonidaSub {}", crate::VERSION),
                     &description,
                     &[
-                        tr("安装或升级", "Install or update"),
-                        tr("离线修复", "Repair offline"),
-                        tr("卸载", "Uninstall"),
+                        msg(Message::InstallerInstall),
+                        msg(Message::InstallerRepair),
+                        msg(Message::InstallerUninstall),
                         diag_label,
-                        tr("更换插件目录", "Change mods folder"),
+                        msg(Message::SetupChangeModsFolder),
                     ],
                     None,
                 )? {
@@ -598,7 +592,7 @@ mod win_ui {
                         dialog(
                             diag_label,
                             &format!("{}", out.display()),
-                            &[tr("完成", "Done")],
+                            &[msg(Message::InstallerDone)],
                             None,
                         )?;
                         continue;
@@ -626,13 +620,17 @@ mod win_ui {
             };
             let mut details = String::new();
             if let Some(game) = &target.game {
-                details.push_str(&format!("{}　{}\n", tr("游戏", "Game"), game.display()));
+                details.push_str(&format!(
+                    "{}　{}\n",
+                    msg(Message::SetupLabelGame),
+                    game.display()
+                ));
             }
             details.push_str(&format!(
                 "{}　{}\n{}　{}\n\n{}",
-                tr("插件", "Mods"),
+                msg(Message::SetupLabelMods),
                 target.mods.display(),
-                tr("字幕", "Library"),
+                msg(Message::SetupLabelLibrary),
                 plan.db.display(),
                 action(&plan)
             ));
@@ -646,14 +644,18 @@ mod win_ui {
                     tr("\n保留现有配置。", "\nKeep existing settings.")
                 });
             }
-            let heading = format!("{} LeonidaSub {}", tr("安装", "Install"), crate::VERSION);
+            let heading = format!(
+                "{} LeonidaSub {}",
+                msg(Message::SetupInstall),
+                crate::VERSION
+            );
             match dialog(
                 &heading,
                 &details,
                 &[
-                    tr("一键安装", "Install"),
-                    tr("更换插件目录", "Change mods folder"),
-                    tr("选择已有字幕库", "Choose a library"),
+                    msg(Message::SetupInstall),
+                    msg(Message::SetupChangeModsFolder),
+                    msg(Message::SetupChooseLibrary),
                 ],
                 None,
             )? {
@@ -766,14 +768,11 @@ mod unix_ui {
             target.mods.display(),
             plan.db.display()
         );
-        let proceed = match gui_confirm("LeonidaSub Setup", &summary) {
+        let proceed = match gui_confirm(msg(Message::SetupWindowTitle), &summary) {
             Some(ans) => ans,
             None => {
                 println!("{summary}");
-                print!(
-                    "{} [Y/n] ",
-                    tr("是否开始安装？", "Proceed with installation?")
-                );
+                print!("{} [Y/n] ", msg(Message::SetupProceedPrompt));
                 io::stdout().flush()?;
                 let mut input = String::new();
                 io::stdin().read_line(&mut input)?;
@@ -792,10 +791,7 @@ mod unix_ui {
             }
         })?;
         fetch_matching_community_pack(&plan.db);
-        println!(
-            "{}",
-            tr("LeonidaSub 安装完成。", "LeonidaSub installation complete.")
-        );
+        println!("{}", msg(Message::SetupComplete));
         Ok(())
     }
 }

@@ -1,8 +1,22 @@
 //! Pure-Rust multilingual text shaping and straight-RGBA8 outline/shadow rasterizer.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use cosmic_text::{
     Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
 };
+
+const MAX_FALLBACK_FONT_BYTES: u64 = 45 * 1024 * 1024;
+const WINDOWS_CORE_FONTS: &[(&str, &str)] = &[
+    ("msyh.ttc", "Microsoft YaHei"),
+    ("msjh.ttc", "Microsoft JhengHei"),
+    ("YuGothM.ttc", "Yu Gothic"),
+    ("malgun.ttf", "Malgun Gothic"),
+    ("leelawui.ttf", "Leelawadee UI"),
+    ("segoeui.ttf", "Segoe UI"),
+    ("tahoma.ttf", "Tahoma"),
+];
 
 #[derive(Debug, Clone)]
 pub struct StyledLine {
@@ -74,8 +88,10 @@ impl Default for TextRasterizer {
 
 impl TextRasterizer {
     pub fn new() -> Self {
+        let mut font_system = FontSystem::new();
+        load_fallback_fonts(&mut font_system);
         Self {
-            font_system: FontSystem::new(),
+            font_system,
             swash_cache: SwashCache::new(),
         }
     }
@@ -276,6 +292,83 @@ impl TextRasterizer {
     }
 }
 
+fn load_fallback_fonts(font_system: &mut FontSystem) {
+    if let Some(custom) = std::env::var_os("LEONIDASUB_FONT_PATH") {
+        if !custom.is_empty() {
+            load_font_path(font_system, Path::new(&custom));
+        }
+    }
+
+    let mut steam_dirs: Vec<PathBuf> = Vec::with_capacity(3);
+    if let Some(home) = std::env::var_os("HOME") {
+        let home_path = Path::new(&home);
+        steam_dirs.push(home_path.join(".steam/root/fonts"));
+        steam_dirs.push(home_path.join(".local/share/Steam/fonts"));
+    }
+    steam_dirs.push(PathBuf::from("/usr/share/steam/fonts"));
+    for dir in steam_dirs {
+        load_font_dir_if_present(font_system, &dir);
+    }
+
+    let win_fonts = Path::new("/mnt/c/Windows/Fonts");
+    if win_fonts.is_dir() {
+        for &(filename, family) in WINDOWS_CORE_FONTS {
+            if !db_has_family(font_system, family) {
+                load_font_file_if_reasonable(font_system, &win_fonts.join(filename));
+            }
+        }
+    }
+}
+
+fn load_font_path(font_system: &mut FontSystem, path: &Path) {
+    if path.is_file() {
+        load_font_file_if_reasonable(font_system, path);
+    } else if path.is_dir() {
+        load_font_dir_if_present(font_system, path);
+    }
+}
+
+fn load_font_dir_if_present(font_system: &mut FontSystem, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_font_file(&path) {
+            load_font_file_if_reasonable(font_system, &path);
+        }
+    }
+}
+
+fn load_font_file_if_reasonable(font_system: &mut FontSystem, path: &Path) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() >= MAX_FALLBACK_FONT_BYTES {
+        return;
+    }
+    let _ = font_system.db_mut().load_font_file(path);
+}
+
+fn is_font_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("ttf")
+                || ext.eq_ignore_ascii_case("otf")
+                || ext.eq_ignore_ascii_case("ttc")
+                || ext.eq_ignore_ascii_case("otc")
+        })
+}
+
+fn db_has_family(font_system: &FontSystem, family: &str) -> bool {
+    font_system.db().faces().any(|face| {
+        face.families
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(family))
+    })
+}
+
 #[inline]
 fn blend_straight_over(dst: &mut [u8], src: [u8; 4]) {
     let sa = src[3] as u32;
@@ -303,6 +396,30 @@ fn blend_straight_over(dst: &mut [u8], src: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_font_loader_ignores_missing_and_invalid_paths() {
+        let mut font_system = FontSystem::new();
+        let before = font_system.db().faces().count();
+
+        load_font_path(
+            &mut font_system,
+            Path::new("nonexistent-leonidasub-font-dir/missing.ttf"),
+        );
+        load_font_file_if_reasonable(
+            &mut font_system,
+            Path::new("nonexistent-leonidasub-font-dir/missing.ttc"),
+        );
+        load_font_dir_if_present(
+            &mut font_system,
+            Path::new("nonexistent-leonidasub-font-dir"),
+        );
+
+        assert_eq!(font_system.db().faces().count(), before);
+        assert!(is_font_file(Path::new("font.TTF")));
+        assert!(is_font_file(Path::new("font.ttc")));
+        assert!(!is_font_file(Path::new("readme.txt")));
+    }
 
     #[test]
     fn rasterizes_multilingual_cjk_cyrillic_korean_thai_with_outline() {

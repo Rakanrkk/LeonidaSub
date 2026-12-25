@@ -34,6 +34,8 @@
 
 > **v1.0.0 正式版发布（2026-12-25）** — 现支持 Windows、Linux / Steam Deck（原生 `PengVIn` `.so` 与 Proton）和 macOS Apple Silicon，包含 15 种界面与警情卡语言、四路英文原文字幕兜底、后台静默热更新及 `LB + RB + ↓` 手柄快捷面板。详见 [v1.0.0 发行页](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) 与 [更新记录](CHANGELOG.md#v100-2026-12-25)。
 
+加入 LeonidaSub 官方 QQ 交流群：[1141623969](https://qm.qq.com/q/NOtXjDYGAM)
+
 GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
 
 **LeonidaSub** 直接在游戏进程内读取当前播放的音频状态与说话人位置，把这四路实时字幕连同一块简洁的左上角警情卡片补齐到画面上。支持 **Windows x64**、**Linux / Steam Deck**（原生 `PengVIn` 插件与 Wine / Proton）和 **macOS Apple Silicon**（仅用于离线单人模式，适配 `1.0.2.1` 构建，PE 时间戳 `1794606036`）。

@@ -26,6 +26,7 @@ fn apply_no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(windows)]
 pub fn export_diagnostic(target: &Installation) -> Result<PathBuf> {
     let report = leonida_pack::agent_cli::build_diagnostic_text(Some(target));
     let dest = target.mods.join("LeonidaSub.diag.txt");

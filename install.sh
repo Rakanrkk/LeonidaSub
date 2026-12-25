@@ -93,10 +93,9 @@ if [ -n "$PREFIX" ]; then
 fi
 
 PACK_BIN=""
-if [ -n "$SCRIPT_DIR" ] && [ -x "$SCRIPT_DIR/leonidasub-pack" ]; then
+if [ -n "$SCRIPT_DIR" ] && [ -x "$SCRIPT_DIR/leonidasub-pack" ] \
+    && { [ -f "$SCRIPT_DIR/LeonidaSub.asi" ] || [ -f "$SCRIPT_DIR/pengvin/leonidasub/libleonidasub_pengvin.so" ]; }; then
     PACK_BIN="$SCRIPT_DIR/leonidasub-pack"
-elif command -v leonidasub-pack >/dev/null 2>&1; then
-    PACK_BIN="$(command -v leonidasub-pack)"
 fi
 
 TMP_DIR=""
@@ -110,7 +109,7 @@ trap cleanup EXIT
 if [ -z "$PACK_BIN" ]; then
     require_cmd curl
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/leonidasub-install.XXXXXX")"
-    BASE_URL="https://github.com/${REPO}/releases/latest/download"
+    BASE_URL="${LEONIDASUB_RELEASE_BASE_URL:-https://github.com/${REPO}/releases/latest/download}"
     SUMS_FILE="$TMP_DIR/SHA256SUMS.txt"
     case "$OS:$ARCH" in
         Linux:x86_64)

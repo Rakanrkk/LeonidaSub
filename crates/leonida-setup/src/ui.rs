@@ -1,9 +1,5 @@
-use crate::{
-    discovery::{self, Installation},
-    install::{self, Maintenance},
-    library::{self, Plan},
-};
-use anyhow::{Context, Result};
+use crate::discovery;
+use anyhow::Result;
 use leonida_core::i18n::{Locale, Message};
 use std::path::PathBuf;
 
@@ -169,6 +165,12 @@ fn fetch_matching_community_pack(db_dir: &std::path::Path) {
 #[cfg(windows)]
 mod win_ui {
     use super::*;
+    use crate::{
+        discovery::Installation,
+        install::{self, Maintenance},
+        library::{self, Plan},
+    };
+    use anyhow::Context;
     use std::{
         ffi::OsString,
         os::windows::ffi::OsStringExt,
@@ -689,6 +691,7 @@ mod win_ui {
 #[cfg(not(windows))]
 mod unix_ui {
     use super::*;
+    use crate::library;
     use std::io::{self, Write};
     use std::process::Command;
 
@@ -785,12 +788,16 @@ mod unix_ui {
         if !proceed {
             return Ok(());
         }
-        install::install(&target, &plan, |line| {
-            if let Some((msg, _)) = status(line, zh()) {
-                println!("{msg}");
-            }
-        })?;
-        fetch_matching_community_pack(&plan.db);
+        let mut args = vec![
+            "install".to_string(),
+            target.mods.to_string_lossy().into_owned(),
+            "--yes".to_string(),
+        ];
+        if !matches!(locale, Locale::En | Locale::ZhHans) {
+            args.push("--lang".to_string());
+            args.push(locale.bcp47().to_string());
+        }
+        leonida_pack::run(&args)?;
         println!("{}", msg(Message::SetupComplete));
         Ok(())
     }

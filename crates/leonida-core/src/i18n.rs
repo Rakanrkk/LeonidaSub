@@ -353,6 +353,60 @@ messages! {
     StatusDownloading: ["Downloading...", "正在下载...", "正在下載...", "ダウンロード中...", "다운로드 중...", "Загрузка...", "Téléchargement...", "Download...", "Download...", "Pobieranie...", "Baixando...", "Descargando...", "Descargando...", "กำลังดาวน์โหลด...", "İndiriliyor..."];
     GameRunningCloseFirst: ["Game is running. Please exit first.", "游戏运行中，请先退出", "遊戲執行中，請先結束", "ゲームを終了してください", "게임을 먼저 종료하세요", "Игра запущена. Выйдите.", "Jeu en cours. Quittez.", "Spiel läuft. Bitte beenden.", "Gioco attivo. Esci prima.", "Gra działa. Wyjdź najpierw.", "Jogo aberto. Feche antes.", "Juego activo. Sal primero.", "Juego activo. Sal primero.", "เกมกำลังทำงาน กรุณาปิดก่อน", "Oyun açık. Önce çıkın."];
     InstallerDone: ["Done", "完成", "完成", "完了", "완료", "Готово", "Terminé", "Fertig", "Fatto", "Gotowe", "Concluído", "Hecho", "Listo", "เสร็จสิ้น", "Tamamlandı"];
+
+    PoliceSightLostCompact: ["Visual lost", "失去目视", "失去目視", "視認喪失", "시야 상실", "Контакт потерян", "Visuel perdu", "Sicht verloren", "Contatto perso", "Kontakt utrac.", "Visual perdido", "Visual perdido", "Visual perdido", "คลาดสายตา", "Temas kaybı"];
+    PoliceSightReported: ["Sighting reported", "目击通报", "目擊通報", "目撃通報", "목격 보고", "Сообщение о контакте", "Signalement", "Sichtung gemeldet", "Avvistamento", "Zgłoszono kontakt", "Avistamento", "Avistamiento", "Avistamiento", "รายงานการพบตัว", "Görülme ihbarı"];
+    PoliceSightSuspected: ["Possible sighting", "疑似目击", "疑似目擊", "目撃の可能性", "목격 추정", "Возможный контакт", "Visuel probable", "Mögliche Sichtung", "Possibile contatto", "Możliwy kontakt", "Possível avist.", "Posible avist.", "Posible avist.", "คาดว่าพบตัว", "Olası temas"];
+    PoliceSuspectedLink: ["Possible link", "疑似关联", "疑似關聯", "関連の可能性", "연관 추정", "Возможная связь", "Lien probable", "Mögl. Zusammenhang", "Possibile legame", "Możliwy związek", "Possível ligação", "Posible vínculo", "Posible vínculo", "คาดว่าเกี่ยวข้อง", "Olası bağlantı"];
+
+    TrackerLost: ["Tracker lost", "追踪信号中断", "追蹤訊號中斷", "追跡信号喪失", "추적 신호 끊김", "Сигнал потерян", "Signal perdu", "Signal verloren", "Segnale perso", "Utracono sygnał", "Sinal perdido", "Señal perdida", "Señal perdida", "สัญญาณติดตามขาด", "Takip sinyali yok"];
+    TrackerRestored: ["Tracker restored", "追踪信号恢复", "追蹤訊號恢復", "追跡信号回復", "추적 신호 복구", "Сигнал восстановлен", "Signal rétabli", "Signal wieder da", "Segnale ripristinato", "Sygnał odzyskany", "Sinal restaurado", "Señal recuperada", "Señal recuperada", "สัญญาณติดตามกลับมา", "Takip sinyali geldi"];
+    TrackerActive: ["Tracker active", "追踪信号正常", "追蹤訊號正常", "追跡信号正常", "추적 신호 정상", "Сигнал активен", "Signal actif", "Signal aktiv", "Segnale attivo", "Sygnał aktywny", "Sinal ativo", "Señal activa", "Señal activa", "สัญญาณติดตามปกติ", "Takip sinyali aktif"];
+
+    DirEast: ["Eastbound", "向东", "向東", "東へ", "동쪽", "На восток", "Vers l'est", "Richtung Osten", "Verso est", "Na wschód", "Para leste", "Al este", "Al este", "มุ่งตะวันออก", "Doğuya"];
+    DirSouth: ["Southbound", "向南", "向南", "南へ", "남쪽", "На юг", "Vers le sud", "Richtung Süden", "Verso sud", "Na południe", "Para sul", "Al sur", "Al sur", "มุ่งใต้", "Güneye"];
+    DirWest: ["Westbound", "向西", "向西", "西へ", "서쪽", "На запад", "Vers l'ouest", "Richtung Westen", "Verso ovest", "Na zachód", "Para oeste", "Al oeste", "Al oeste", "มุ่งตะวันตก", "Batıya"];
+    DirNorth: ["Northbound", "向北", "向北", "北へ", "북쪽", "На север", "Vers le nord", "Richtung Norden", "Verso nord", "Na północ", "Para norte", "Al norte", "Al norte", "มุ่งเหนือ", "Kuzeye"];
+    DirNear: ["Near", "附近", "附近", "付近", "인근", "Рядом", "Près de", "Nahe", "Vicino", "W pobliżu", "Perto", "Cerca", "Cerca", "ใกล้", "Yakınında"];
+    DirPast: ["Passing", "途经", "途經", "通過", "경유", "Мимо", "Passant", "Vorbei an", "Passando", "Mijając", "Passando", "Pasando", "Pasando", "ผ่าน", "Geçiyor"];
+
+    LocPossibleIncident: ["Possible incident", "疑似案发地", "疑似案發地", "発生現場か", "사건 현장 추정", "Возмож. место", "Lieu probable", "Mögl. Tatort", "Poss. luogo", "Możl. miejsce", "Possível local", "Posible lugar", "Posible lugar", "คาดว่าจุดเกิดเหตุ", "Olası olay yeri"];
+    LocLastSeen: ["Last seen", "最后目击", "最後目擊", "最終目撃", "마지막 목격", "Посл. контакт", "Dernier visuel", "Zuletzt gesehen", "Ultimo avvist.", "Ostatnio widz.", "Visto por último", "Último avist.", "Último avist.", "พบครั้งล่าสุด", "Son görülme"];
+    LocDeparted: ["Departed", "离开", "離開", "離脱", "이탈", "Покинул", "Parti de", "Verlassen", "Partito da", "Opuścił", "Saiu de", "Salió de", "Salió de", "ออกจาก", "Ayrıldı"];
+    LocDestination: ["Heading to", "前往", "前往", "向かう", "이동 중", "Направляется", "Vers", "Richtung", "Diretto a", "Zmierza do", "Indo para", "Rumbo a", "Rumbo a", "มุ่งหน้า", "Yöneliyor"];
+    LocCamera: ["Camera sighting", "监控目击", "監控目擊", "カメラ捕捉", "카메라 포착", "Камера", "Caméra", "Kamera", "Telecamera", "Kamera", "Câmera", "Cámara", "Cámara", "กล้องวงจรปิด", "Kamera"];
+    LocVehicleSeen: ["Vehicle sighted", "车辆目击", "車輛目擊", "車両目撃", "차량 목격", "Авто замечено", "Véhicule vu", "Fahrzeug gesichtet", "Veicolo avvist.", "Pojazd widziany", "Veículo visto", "Vehículo visto", "Vehículo visto", "พบรถ", "Araç görüldü"];
+    LocAbandonedVehicle: ["Abandoned vehicle", "弃车点", "棄車點", "車両放棄", "차량 유기", "Брошенное авто", "Véhicule aband.", "Verlass. Fahrzeug", "Veicolo aband.", "Porzucony pojazd", "Veículo aband.", "Vehículo aband.", "Vehículo aband.", "จุดทิ้งรถ", "Terk edilmiş araç"];
+    LocIncident: ["Incident site", "案发地", "案發地", "現場", "사건 현장", "Место происшествия", "Lieu incident", "Tatort", "Luogo incidente", "Miejsce zdarzenia", "Local do crime", "Lugar del hecho", "Lugar del hecho", "จุดเกิดเหตุ", "Olay yeri"];
+    LocCasualty: ["Casualty site", "事发地", "事發地", "事案現場", "사고 현장", "Место инцидента", "Lieu sinistre", "Einsatzort", "Luogo sinistro", "Miejsce wypadku", "Local incidente", "Lugar incidente", "Lugar incidente", "จุดเกิดเหตุ", "Kaza yeri"];
+    LocPoliceOrigin: ["Unit origin", "警力出发点", "警力出發點", "出動元", "출동 지점", "Точка выезда", "Départ unité", "Ausrückort", "Partenza unità", "Punkt wyjazdu", "Origem unidade", "Origen unidad", "Origen unidad", "จุดปล่อยกำลัง", "Birim çıkışı"];
+    LocPoliceDest: ["Dispatch site", "出警地点", "出警地點", "出動先", "출동 위치", "Точка вызова", "Destination unité", "Einsatzstelle", "Destinazione", "Cel wyjazdu", "Destino unidade", "Destino unidad", "Destino unidad", "จุดปฏิบัติการ", "Görev yeri"];
+    LocPossible: ["Possibly at", "可能在", "可能在", "付近か", "추정 위치", "Возможно у", "Peut-être à", "Möglicherweise", "Forse a", "Możliwe przy", "Talvez em", "Posiblemente en", "Posiblemente en", "อาจอยู่ที่", "Muhtemelen"];
+    LocHistorical: ["Previously", "此前", "此前", "以前", "이전", "Ранее", "Auparavant", "Zuvor", "In precedenza", "Wcześniej", "Antes", "Antes", "Antes", "ก่อนหน้านี้", "Önceden"];
+
+    StageOrdered: ["Ordered", "已下令响应", "已下令回應", "出動命令", "출동 명령", "Приказано", "Ordonné", "Angeordnet", "Ordinato", "Rozkazano", "Ordenado", "Ordenado", "Ordenado", "สั่งการแล้ว", "Emredildi"];
+    StageDispatched: ["Dispatched", "已派遣", "已派遣", "派遣済", "배치됨", "Направлено", "Déployé", "Entsandt", "Inviato", "Wysłano", "Enviado", "Enviado", "Enviado", "ส่งกำลังแล้ว", "Sevk edildi"];
+    StageRequested: ["Requested", "已请求", "已請求", "要請済", "요청됨", "Запрошено", "Demandé", "Angefordert", "Richiesto", "Wezwano", "Solicitado", "Solicitado", "Solicitado", "ร้องขอแล้ว", "Talep edildi"];
+    StageExpected: ["Expected", "预计增援", "預計增援", "増援予定", "지원 예정", "Ожидается", "Attendu", "Erwartet", "Previsto", "Oczekiwane", "Previsto", "Previsto", "Previsto", "คาดว่าจะมา", "Bekleniyor"];
+    StageDeploying: ["Deploying", "部署中", "部署中", "展開中", "전개 중", "Развёртывание", "Déploiement", "Im Aufbau", "Schieramento", "Rozmieszczanie", "Implantando", "Desplegando", "Desplegando", "กำลังวางกำลัง", "Konuşlanıyor"];
+    StageRefueling: ["Refueling", "加油中", "加油中", "給油中", "급유 중", "Дозаправка", "Ravitaillement", "Tankt auf", "Rifornimento", "Tankowanie", "Reabastecendo", "Repostando", "Recargando", "กำลังเติมน้ำมัน", "Yakıt ikmali"];
+    StageReported: ["Reported", "已通报", "已通報", "報告済", "보고됨", "Доложено", "Signalé", "Gemeldet", "Segnalato", "Zgłoszono", "Reportado", "Reportado", "Reportado", "รายงานแล้ว", "Bildirildi"];
+    StageEnRoute: ["En route", "赶赴中", "趕赴中", "急行中", "이동 중", "В пути", "En route", "Unterwegs", "In arrivo", "W drodze", "A caminho", "En camino", "En camino", "กำลังเดินทาง", "Yolda"];
+    StageArrived: ["Arrived", "已抵达", "已抵達", "到着", "도착", "Прибыло", "Arrivé", "Eingetroffen", "Arrivato", "Przybyło", "Chegou", "Llegó", "Llegó", "ถึงแล้ว", "Ulaştı"];
+    StageArriving: ["Arriving", "即将抵达", "即將抵達", "間もなく到着", "곧 도착", "Прибывает", "Arrive bientôt", "Trifft ein", "In arrivo", "Nadjeżdża", "Chegando", "Llegando", "Llegando", "ใกล้ถึงแล้ว", "Geliyor"];
+    StageReturning: ["Returning", "返回中", "返回中", "帰投中", "복귀 중", "Возвращается", "Retour", "Kehrt zurück", "In rientro", "Wraca", "Retornando", "Regresando", "Regresando", "กำลังกลับ", "Dönüyor"];
+    StageAuthorized: ["Authorized", "已批准", "已批准", "承認済", "승인됨", "Одобрено", "Autorisé", "Genehmigt", "Autorizzato", "Zatwierdzono", "Autorizado", "Autorizado", "Autorizado", "อนุมัติแล้ว", "Onaylandı"];
+    StageDeployed: ["Deployed", "已部署", "已部署", "展開完了", "배치 완료", "Развёрнуто", "Déployé", "Einsatzbereit", "Schierato", "Rozmieszczono", "Implantado", "Desplegado", "Desplegado", "วางกำลังแล้ว", "Konuşlandı"];
+
+    EventOfficerDown: ["Officer down", "警员倒地", "警員倒地", "警官負傷", "경찰관 쓰러짐", "Офицер ранен", "Agent à terre", "Beamter am Boden", "Agente a terra", "Funkcjonariusz ranny", "Policial caído", "Agente caído", "Oficial caído", "เจ้าหน้าที่ล้มลง", "Memur yaralandı"];
+    EventMultipleOfficersDown: ["Multiple officers down", "多名警员倒地", "多名警員倒地", "複数警官負傷", "다수 경찰관 쓰러짐", "Несколько офицеров ранены", "Plusieurs agents à terre", "Mehrere Beamte am Boden", "Più agenti a terra", "Wielu rannych", "Vários policiais caídos", "Varios agentes caídos", "Varios oficiales caídos", "เจ้าหน้าที่ล้มหลายนาย", "Birden fazla memur yaralı"];
+    EventOfficerInjured: ["Officer injured", "警员受伤", "警員受傷", "警官負傷", "경찰관 부상", "Офицер пострадал", "Agent blessé", "Beamter verletzt", "Agente ferito", "Funkcjonariusz poszk.", "Policial ferido", "Agente herido", "Oficial herido", "เจ้าหน้าที่บาดเจ็บ", "Memur yaralı"];
+    EventOfficerKilled: ["Officer killed", "警员阵亡", "警員陣亡", "警官殉職", "경찰관 순직", "Офицер погиб", "Agent tué", "Beamter getötet", "Agente ucciso", "Funkcjonariusz zginął", "Policial morto", "Agente muerto", "Oficial muerto", "เจ้าหน้าที่เสียชีวิต", "Memur şehit"];
+    EventWitnessReport: ["Witness report", "报警人报告", "報警人報告", "通報あり", "목격자 신고", "Сообщение очевидца", "Témoin", "Zeugenmeldung", "Testimone", "Zgłoszenie świadka", "Relato testemunha", "Testigo", "Testigo", "พยานรายงาน", "Tanık ihbarı"];
+
+    SuspectAnother: ["Another suspect", "另一名嫌疑人", "另一名嫌疑人", "別の容疑者", "다른 용의자", "Другой подозреваемый", "Autre suspect", "Weiterer Verdächt.", "Altro sospetto", "Inny podejrzany", "Outro suspeito", "Otro sospechoso", "Otro sospechoso", "ผู้ต้องสงสัยอีกราย", "Diğer şüpheli"];
+    SuspectUnidentified: ["Unidentified", "身份未明", "身份未明", "身元不明", "신원 미상", "Личность не установлена", "Non identifié", "Unbekannt", "Non identificato", "Nieznany", "Não identificado", "No identificado", "No identificado", "ไม่ทราบตัวตน", "Kimliği belirsiz"];
+    QualifierPossible: ["Possible", "疑似", "疑似", "推定", "추정", "Возможно", "Probable", "Möglicherweise", "Possibile", "Możliwe", "Possível", "Posible", "Posible", "คาดว่า", "Olası"];
 }
 
 #[cfg(test)]

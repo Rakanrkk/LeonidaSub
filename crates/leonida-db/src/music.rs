@@ -32,35 +32,18 @@ pub struct MusicIndex {
 
 impl MusicIndex {
     pub fn load(music_dir: &Path, lang: &str) -> Result<Self> {
+        let plan =
+            crate::single_legacy_plan(music_dir.join(format!("subtitles.{lang}.sqlite")), false);
+        Self::load_with_plan(music_dir, &plan)
+    }
+
+    pub(crate) fn load_with_plan(music_dir: &Path, plan: &crate::ChannelLoadPlan) -> Result<Self> {
         let tracks_path = music_dir.join("tracks.sqlite");
         if !tracks_path.is_file() {
             return Ok(Self::default());
         }
 
-        let sub_path = music_dir.join(format!("subtitles.{lang}.sqlite"));
-        let mut cues_by_audio: FxHashMap<String, Vec<SubtitleCue>> = FxHashMap::default();
-        let mut cue_count = 0usize;
-
-        if sub_path.is_file() {
-            let sub_conn =
-                Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let mut stmt = sub_conn.prepare_cached(
-                "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let audio_id: String = row.get(0)?;
-                let cue = SubtitleCue {
-                    start_sec: row.get::<_, f64>(1)? as f32,
-                    end_sec: row.get::<_, f64>(2)? as f32,
-                    source: row.get(3)?,
-                    translated: row.get(4)?,
-                    speaker: row.get(5)?,
-                };
-                cues_by_audio.entry(audio_id).or_default().push(cue);
-                cue_count += 1;
-            }
-        }
+        let (mut cues_by_audio, cue_count) = crate::load_cues_from_plan(plan, |s| s)?;
 
         let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut stmt = conn.prepare_cached(

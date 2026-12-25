@@ -133,7 +133,14 @@ fn synthetic_multilang_and_all_key_lookups() {
     }
 
     let langs = discover_languages(&root);
-    assert_eq!(langs, vec!["zh-Hans".to_string(), "zh-Hant".to_string()]);
+    assert_eq!(
+        langs,
+        vec![
+            "en".to_string(),
+            "zh-Hans".to_string(),
+            "zh-Hant".to_string()
+        ]
+    );
 
     let db = SubtitleDatabase::open(&root, "zh-Hans").unwrap();
     assert_eq!(db.stats.active_language, "zh-Hans");
@@ -335,7 +342,10 @@ fn partial_translations_ignore_unusable_files_and_fall_back_per_channel() {
          INSERT INTO subtitle_cue VALUES ('audio_22222222_00000333',0,2,'test','警频',NULL);",
         )
         .unwrap();
-    assert_eq!(discover_languages(&root), ["de", "zh-Hans", "zh-Hant"]);
+    assert_eq!(
+        discover_languages(&root),
+        ["de", "en", "zh-Hans", "zh-Hant"]
+    );
     {
         let db = SubtitleDatabase::open(&root, "zh-Hant").unwrap();
         assert_eq!(db.stats.active_language, "zh-Hant");
@@ -354,7 +364,7 @@ fn partial_translations_ignore_unusable_files_and_fall_back_per_channel() {
                 .unwrap()
                 .stats
                 .active_language,
-            "zh-Hans"
+            "en"
         );
     }
     fs::remove_dir_all(root).unwrap();

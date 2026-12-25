@@ -1,5 +1,25 @@
 # Changelog · 更新记录
 
+## v1.0.0 (2026-12-25)
+
+**全平台正式版：15 国语言界面与战术情报卡、上游 `SPEC.md v1` 语言包与四路英文 SDH 回退、原生 Linux `PengVIn` `.so` 插件、四后端自适应渲染与三端一键/AI Agent 无交互安装。**
+- **15 国语言界面与警频战术情报卡**：新增 `en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr` 共享词库，覆盖 5 页设置面板、警频战术卡动态状态词、安装器向导与 CLI 提示。非中文语种下街区地名与虚构车名保留英文原名，杜绝混入中文。
+- **上游 `SPEC.md v1` 多语言包与四路英文无障碍字幕（SDH）**：支持双目录布局（`<db_root>/languages/<locale>/{music,radio,npc,police_unified}.sqlite` 与传统路径）；非中文语种遇到缺译频道时自动启用 `subtitle_source_only` 输出纯净英文原文，双语模式下单行去重；残缺包自动补齐基准库缺失行；坏包非致命跳过。
+- **四后端自适应与 `vicehook` 内存纹理后端**：新增 `auto` 与 `vicehook` 渲染后端。Wine/Proton/Gamescope、macOS `Florida Driving Sim` 与 `WinMac` 自动选用基于紧凑包围盒内存纹理的 `vicehook` 后端（仅在文字或样式变化时调用 `setTexturePixels`，移动与淡入淡出帧零像素拷贝）；原生 Windows 优先 `dcomp`，失败时按 `dcomp` → `single_swapchain` → `layered` → `vicehook` 自动降级。
+- **原生 Linux `PengVIn 0.3.2` `.so` 插件**：抽离跨平台 `leonida-probe` 核心，新增 `leonida-pengvin`（`libleonidasub_pengvin.so`），使用 `cosmic-text` 多语种排版与 `Overlay` GPU 画布合成，并接入 `ConfigApi` 与 `ActionsApi`。
+- **手柄导航、暂停菜单入口与一键脱敏诊断**：面板打开期间支持手柄方向键/LB/RB/A/B 导航及可选输入隔离（`inputOwnerPush` / `holdGamePad`）；支持在暂停菜单挂载 `LeonidaSub` 快捷入口（`pauseRowAdd`）；设置面板高级页、安装器与 `leonidasub-pack diag` 均可导出脱敏的 `LeonidaSub.diag.txt`。
+- **三端一键安装、标准启动器包与 AI Agent 无交互 CLI**：覆盖 Windows、Linux/Steam Deck（含原生 `PengVIn` 与全部 Wine/Proton/Flatpak/Lutris/Heroic/Bottles/umu 前缀）与 macOS Apple Silicon；随版产出 `LeonidaSub-Setup-windows-x64.exe`、`LeonidaSub-linux-x64.tar.gz`、`LeonidaSub-macos-arm64.zip`、`LeonidaSub-vicehook-mod.zip`、`LeonidaSub-vise.vmod` 与 `install.sh`；新增 `llms.txt` 及 `leonidasub-pack` 的 `discover`、`install --yes --json`、`doctor --json`、`langs`、`fetch --lang`、`verify-pack` 与 `diag` 子命令。
+
+**Cross-platform `v1.0.0` release: 15-language UI and tactical dispatch card, upstream `SPEC.md v1` language packs with 4-channel English SDH fallback, native Linux `PengVIn` `.so` plugin, 4-backend adaptive rendering, and one-shot / AI Agent headless installation.**
+- **15-language UI and police tactical card**: Shared catalog for `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, and `tr` covering the 5-page settings panel, dispatch card labels, installer dialogs, and CLI output. Non-Chinese locales keep English street and vehicle names with no stray Chinese text.
+- **Upstream `SPEC.md v1` language packs and 4-channel English SDH**: Loads both `<db_root>/languages/<locale>/{music,radio,npc,police_unified}.sqlite` and legacy paths. Untranslated channels on non-Chinese locales enable `subtitle_source_only` for clean English captions (deduplicated to a single line in bilingual mode), partial packs merge missing baseline rows, and corrupt packs skip safely with warnings.
+- **Adaptive 4-backend rendering and `vicehook` texture backend**: Adds `auto` and `vicehook`. Wine/Proton/Gamescope, macOS `Florida Driving Sim`, and `WinMac` automatically select the compact bounding-box `vicehook` texture backend (calling `setTexturePixels` only on content/style changes, with zero pixel uploads during movement or fades). Native Windows prefers `dcomp` and falls back through `single_swapchain` → `layered` → `vicehook`.
+- **Native Linux `PengVIn 0.3.2` `.so` plugin**: Extracts the cross-platform `leonida-probe` core and adds `leonida-pengvin` (`libleonidasub_pengvin.so`) with `cosmic-text` shaping, GPU `Overlay` canvas composition, and `ConfigApi` / `ActionsApi` integration.
+- **Gamepad navigation, pause-menu entry, and sanitized diagnostics**: Supports gamepad navigation while the settings panel is open with optional `inputOwnerPush` / `holdGamePad` isolation, optional `pauseRowAdd` pause-menu entry, and sanitized `LeonidaSub.diag.txt` export from the settings panel, installer, and `leonidasub-pack diag`.
+- **Three-platform installers, standard mod packages, and AI Agent CLI**: Detects launchers across Windows, Linux/Steam Deck (native `PengVIn` plus Wine/Proton/Flatpak/Lutris/Heroic/Bottles/umu prefixes), and macOS Apple Silicon. Ships `LeonidaSub-Setup-windows-x64.exe`, `LeonidaSub-linux-x64.tar.gz`, `LeonidaSub-macos-arm64.zip`, `LeonidaSub-vicehook-mod.zip`, `LeonidaSub-vise.vmod`, and `install.sh`, alongside `llms.txt` and `leonidasub-pack` subcommands `discover`, `install --yes --json`, `doctor --json`, `langs`, `fetch --lang`, `verify-pack`, and `diag`.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v0.2.9 (2026-12-24)
 
 **警频自动可听性判断、单发警员回复与附近执勤警员字幕补齐，以及 5 页全量游戏内设置面板（#13）。**

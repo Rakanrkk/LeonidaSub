@@ -2,7 +2,7 @@
 
 [English](design.md) · 简体中文
 
-LeonidaSub 是 Windows x64 上的 ViceHook 插件。它读取游戏的音频播放状态，在本地 GameSub 数据库中查找对应字幕。ASI 不录制系统声音，也不连接服务器。只有玩家主动下载或更新时，独立的安装工具才会访问 GitHub。
+LeonidaSub 同时提供面向 Windows x64 / Wine / macOS 的 `.asi` 插件（兼容 `ViceHook` 与纯 `VISE`）以及原生 Linux `PengVIn 0.3.2` `.so` 插件（`libleonidasub_pengvin.so`）。两者共用跨平台 `leonida-probe` 核心，读取游戏音频播放状态并在本地 SQLite 数据库中查找字幕。运行时插件不录制系统声音，也不连接服务器。只有玩家主动下载、拉取语言包或更新时，独立的 `leonidasub-pack` 工具与安装器才会访问 GitHub。
 
 ## 从声音到画面
 
@@ -34,7 +34,7 @@ flowchart LR
 
 [战术板](../crates/leonida-render/src/police.rs) 先测量各行，再确定位置。靠左显示时，顶部留出屏幕高度的 15.5%，靠右时留出 26%。面板和事件条的下沿不超过屏幕高度的 69%，使用 `above_minimap` 时不超过 65.5%。[歌词面板](../crates/leonida-render/src/lyrics.rs) 出现时，右侧战术板会移到左侧对应的位置。这些固定比例按标准 HUD 设计，使用自定义 HUD 时可能需要换一个锚点。
 
-[DirectComposition](../crates/leonida-render/src/dcomp.rs) 为歌词和头顶字幕分别建立图层。可见内容、视口或配置变化时，插件会重绘主叠加层。失去目视后的脉冲提示也会触发重绘。文字引擎使用系统中可用的字体或配置指定的字体文件。SDR 和 HDR 各有渲染路径，纸白亮度设置作用于 HDR。
+原生 Windows 下，[DirectComposition](../crates/leonida-render/src/dcomp.rs) 为歌词和头顶字幕分别建立图层。`auto` 后端在原生 Windows 优先选用 `dcomp`（失败时按 `single_swapchain` → `layered` → `vicehook` 降级），在 Wine/Proton/Gamescope、macOS `Florida Driving Sim` 与 `WinMac` 上自动选用紧凑包围盒 `vicehook` 内存纹理后端，仅在内容或样式变化时调用 `setTexturePixels`，移动与淡入淡出帧零像素拷贝。原生 Linux `PengVIn` 使用 `cosmic-text` 排版并通过 GPU `Overlay` 画布合成。SDR 和 HDR 各有渲染路径，纸白亮度设置作用于 HDR。
 
 ## 生命周期与兼容性
 

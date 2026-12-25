@@ -10,8 +10,8 @@
 
 ![字幕页选择繁体中文，路人对话和警务频道使用简体中文](assets/settings-zh-Hans-subtitles.png)
 
-- **界面语言**默认跟随 Windows。中文系统显示简体中文，其他系统显示英文。也可手动选择简体中文或 English。缺译的菜单文字显示英文。
-- **字幕语言**在已安装的译文之间切换。中间一列显示各频道实际使用的字幕库。图中歌词和车载电台使用繁体，路人对话和警务频道回退到简体。
+- **界面语言**默认跟随系统语言，支持 15 门语言：`en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr`。缺译的菜单文字显示英文。
+- **字幕语言**在已安装的译文之间切换。中间一列显示各频道实际使用的字幕库。非中文语种缺少某频道译文时自动回退显示纯净英文原文。
 - 每个频道可选原文、译文、双语或关闭。关闭**警务频道**也会隐藏战术板和事件横幅。
 
 ## 样式
@@ -32,7 +32,7 @@
 
 ## 高级
 
-在[高级页](assets/settings-zh-Hans-advanced.png)即时切换渲染后端，可选 DirectComposition（`dcomp`）、单交换链（`single_swapchain`）和分层窗口（`layered`）。也可设置切出游戏时隐藏字幕、路人可见性检查、最远距离、淡出起点和同屏说话人数。缩短最远距离时，淡出起点也会限制在这个范围内。
+在[高级页](assets/settings-zh-Hans-advanced.png)即时切换渲染后端，可选自动（`auto`）、DirectComposition（`dcomp`）、单交换链（`single_swapchain`）、分层窗口（`layered`）和 ViceHook 内存纹理（`vicehook`）。也可设置切出游戏时隐藏字幕、暂停菜单快捷入口（`pause_menu_entry`）、一键导出脱敏诊断报告（`LeonidaSub.diag.txt`）、路人可见性检查、最远距离、淡出起点和同屏说话人数。缩短最远距离时，淡出起点也会限制在这个范围内。
 
 开启**诊断日志**后，`LeonidaSub.probe.log` 会记录更多警务通报、附近语音、车载电台和性能数据。排查警频时，按 **Pause**，查看 [`[M3_RX]`](police.md#怎样读-m3_rx) 中的 `reason`。
 
@@ -52,6 +52,6 @@
 
 `[police]` 中的 `caption_trigger` 优先于旧键 `show_ambient_captions`。只有旧键时，`true` 对应 `always`，`false` 对应 `wanted_only`。两个键都没有时默认 `auto`。
 
-参照[配置示例](../LeonidaSub.example.toml)，在 `[general]` 中用 `ui_language` 设置界面语言，可选 `auto`、`en` 和 `zh-Hans`。字幕语言由 `language` 单独控制，默认 `zh-Hans`。如果旧配置已经占用 `\`，请在 `[hotkeys]` 中给 `panel_vk` 指定一个空闲的 Windows 虚拟键码。
+参照[配置示例](../LeonidaSub.example.toml)，在 `[general]` 中用 `ui_language` 设置界面语言，可选 `auto` 或任意 15 门支持的 BCP-47 标签（`en`、`zh-Hans`、`zh-Hant`、`ja`、`ko`、`ru`、`fr`、`de`、`it`、`pl`、`pt-BR`、`es`、`es-419`、`th`、`tr`）。字幕语言由 `language` 单独控制，默认 `zh-Hans`。面板打开时支持手柄导航：`DPAD_UP/DOWN` 选行、`DPAD_LEFT/RIGHT` 调整、`LB/RB` 换页、`A` 确认、`B` 关闭。如果旧配置已经占用 `\`，请在 `[hotkeys]` 中给 `panel_vk` 指定一个空闲的 Windows 虚拟键码。
 
 插件约每秒检查一次配置文件，保存时保留注释和其他设置。若文件有误或写入时发生外部改动，请查看 `LeonidaSub.probe.log`，修正后重试。更换字体后需重载插件。原地替换字幕库后，可以绑定并使用**重新加载配置和字幕库**，也可以重载插件。

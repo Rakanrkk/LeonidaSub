@@ -122,23 +122,20 @@ fn normalize_update_mods_dir(mods_dir: &Path) -> PathBuf {
 }
 
 fn detect_target_platform(mods_dir: &Path) -> TargetPlatform {
+    if is_pengvin_target(mods_dir) {
+        return TargetPlatform::LinuxX64;
+    }
     #[cfg(target_os = "macos")]
     {
-        let _ = mods_dir;
         TargetPlatform::MacosArm64
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = mods_dir;
         TargetPlatform::LinuxX64
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        if is_pengvin_target(mods_dir) {
-            TargetPlatform::LinuxX64
-        } else {
-            TargetPlatform::WindowsX64
-        }
+        TargetPlatform::WindowsX64
     }
 }
 

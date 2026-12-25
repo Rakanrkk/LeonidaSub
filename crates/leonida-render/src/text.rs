@@ -531,11 +531,15 @@ pub(crate) fn with_scale(
     let mut old = Matrix3x2::identity();
     unsafe {
         ctx.GetTransform(&mut old);
-        ctx.SetTransform(&Matrix3x2 {
-            M11: scale,
-            M22: scale,
-            ..Matrix3x2::identity()
-        });
+        let scaled = Matrix3x2 {
+            M11: scale * old.M11,
+            M12: scale * old.M12,
+            M21: scale * old.M21,
+            M22: scale * old.M22,
+            M31: old.M31,
+            M32: old.M32,
+        };
+        ctx.SetTransform(&scaled);
     }
     let result = draw();
     unsafe { ctx.SetTransform(&old) };

@@ -10,18 +10,20 @@ use crate::overhead::{
 use crate::police::PoliceView;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
-use leonida_core::config::{LeonidaConfig, OverlayAnchor, RenderBackend};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor, RenderBackend};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::time::Instant;
 use windows::core::{s, w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -146,6 +148,166 @@ pub trait VicehookTextureOps: Send {
     fn set_texture_pixels(&mut self, texture: i32, bgra: &[u32], width: i32, height: i32) -> bool;
     fn release_texture(&mut self, texture: i32);
     fn draw_image(&mut self, texture: i32, x: f32, y: f32, w: f32, h: f32, opacity: f32);
+}
+
+#[derive(Debug, Clone)]
+struct OffscreenTexture {
+    width: u32,
+    height: u32,
+    pixels: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OffscreenDrawCommand {
+    texture_id: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    opacity: f32,
+}
+
+#[derive(Default)]
+pub struct OffscreenTextureOps {
+    next_id: i32,
+    textures: HashMap<i32, OffscreenTexture>,
+    draws: Vec<OffscreenDrawCommand>,
+}
+
+impl OffscreenTextureOps {
+    pub fn clear_draws(&mut self) {
+        self.draws.clear();
+    }
+
+    pub fn composite_rgba(&self, width: u32, height: u32, bg_rgba: [u8; 4]) -> Vec<u8> {
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        let mut out = bg_rgba.repeat(w * h);
+        let wf = w as f32;
+        let hf = h as f32;
+        for cmd in &self.draws {
+            let Some(tex) = self.textures.get(&cmd.texture_id) else {
+                continue;
+            };
+            let op = cmd.opacity.clamp(0.0, 1.0);
+            if op <= 0.0 || tex.width == 0 || tex.height == 0 {
+                continue;
+            }
+            let dst_x0 = (cmd.x * wf).round() as i32;
+            let dst_y0 = (cmd.y * hf).round() as i32;
+            let dst_w = (cmd.w * wf).round().max(1.0) as i32;
+            let dst_h = (cmd.h * hf).round().max(1.0) as i32;
+            let x_start = dst_x0.max(0);
+            let y_start = dst_y0.max(0);
+            let x_end = (dst_x0 + dst_w).min(w as i32);
+            let y_end = (dst_y0 + dst_h).min(h as i32);
+            if x_start >= x_end || y_start >= y_end {
+                continue;
+            }
+            let same_size = dst_w as u32 == tex.width && dst_h as u32 == tex.height;
+            for dy in y_start..y_end {
+                let sy = if same_size {
+                    (dy - dst_y0) as u32
+                } else {
+                    (((dy - dst_y0) as f32 / dst_h as f32) * tex.height as f32)
+                        .floor()
+                        .clamp(0.0, (tex.height - 1) as f32) as u32
+                };
+                let src_row = (sy * tex.width) as usize;
+                let dst_row = (dy as usize) * w;
+                for dx in x_start..x_end {
+                    let sx = if same_size {
+                        (dx - dst_x0) as u32
+                    } else {
+                        (((dx - dst_x0) as f32 / dst_w as f32) * tex.width as f32)
+                            .floor()
+                            .clamp(0.0, (tex.width - 1) as f32) as u32
+                    };
+                    let p = tex.pixels[src_row + sx as usize];
+                    if p == 0 {
+                        continue;
+                    }
+                    let a = ((p >> 24) & 0xFF) as f32 * (1.0 / 255.0) * op;
+                    let inv_a = (1.0 - a).max(0.0);
+                    let sr = ((p >> 16) & 0xFF) as f32 * op;
+                    let sg = ((p >> 8) & 0xFF) as f32 * op;
+                    let sb = (p & 0xFF) as f32 * op;
+                    let idx = (dst_row + dx as usize) * 4;
+                    out[idx] = (sr + out[idx] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 1] =
+                        (sg + out[idx + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 2] =
+                        (sb + out[idx + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 3] = (a * 255.0 + out[idx + 3] as f32 * inv_a)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+}
+
+impl VicehookTextureOps for OffscreenTextureOps {
+    fn create_texture_from_pixels(&mut self, bgra: &[u32], width: i32, height: i32) -> Option<i32> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let w = width as u32;
+        let h = height as u32;
+        let expected = (w as usize).checked_mul(h as usize)?;
+        if bgra.len() < expected {
+            return None;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.textures.insert(
+            id,
+            OffscreenTexture {
+                width: w,
+                height: h,
+                pixels: bgra[..expected].to_vec(),
+            },
+        );
+        Some(id)
+    }
+
+    fn set_texture_pixels(&mut self, texture: i32, bgra: &[u32], width: i32, height: i32) -> bool {
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let w = width as u32;
+        let h = height as u32;
+        let Some(expected) = (w as usize).checked_mul(h as usize) else {
+            return false;
+        };
+        if bgra.len() < expected {
+            return false;
+        }
+        let Some(entry) = self.textures.get_mut(&texture) else {
+            return false;
+        };
+        entry.width = w;
+        entry.height = h;
+        entry.pixels.resize(expected, 0);
+        entry.pixels.copy_from_slice(&bgra[..expected]);
+        true
+    }
+
+    fn release_texture(&mut self, texture: i32) {
+        self.textures.remove(&texture);
+    }
+
+    fn draw_image(&mut self, texture: i32, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
+        self.draws.push(OffscreenDrawCommand {
+            texture_id: texture,
+            x,
+            y,
+            w,
+            h,
+            opacity,
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -324,35 +486,51 @@ fn draw_lyrics_panel(
             prepared.push((main_layout, mh, sub_layout));
         }
         let placed = window.place(&measured, lyrics_h, hud_scale);
-        for (p, (main_layout, mh, sub_layout)) in placed.iter().zip(prepared.iter()) {
-            let line_alpha = (p.target_opacity * alpha).clamp(0.0, 1.0);
-            if line_alpha <= 0.01 {
-                continue;
-            }
-            let y = lyrics_y + p.top;
-            text.draw_outlined_layout(
-                ctx,
-                main_layout,
-                panel_x,
-                y,
-                display.hex(if p.is_active { 0xFAFAFA } else { 0xD2D4DC }, line_alpha),
-                outline_color(display, 0.85 * line_alpha),
-                (if p.is_active { 1.4 } else { 1.0 }) * hud_scale,
-                0.0,
-            )?;
-            if let Some((ref sl, _)) = sub_layout {
+        let clip_rect = D2D_RECT_F {
+            left: panel_x - pad_x,
+            top: lyrics_y,
+            right: panel_x + panel_w + pad_x,
+            bottom: lyrics_y + lyrics_h,
+        };
+        unsafe {
+            ctx.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        let draw_res = (|| -> Result<()> {
+            for (p, (main_layout, mh, sub_layout)) in placed.iter().zip(prepared.iter()) {
+                let line_alpha = (p.target_opacity * alpha).clamp(0.0, 1.0);
+                if line_alpha <= 0.01 {
+                    continue;
+                }
+                let y = lyrics_y + p.top;
                 text.draw_outlined_layout(
                     ctx,
-                    sl,
+                    main_layout,
                     panel_x,
-                    y + mh + 4.0 * hud_scale,
-                    display.hex(0xC8CBD4, 0.88 * line_alpha),
-                    outline_color(display, 0.78 * line_alpha),
-                    0.95 * hud_scale,
+                    y,
+                    display.hex(if p.is_active { 0xFAFAFA } else { 0xD2D4DC }, line_alpha),
+                    outline_color(display, 0.85 * line_alpha),
+                    (if p.is_active { 1.4 } else { 1.0 }) * hud_scale,
                     0.0,
                 )?;
+                if let Some((ref sl, _)) = sub_layout {
+                    text.draw_outlined_layout(
+                        ctx,
+                        sl,
+                        panel_x,
+                        y + mh + 4.0 * hud_scale,
+                        display.hex(0xC8CBD4, 0.88 * line_alpha),
+                        outline_color(display, 0.78 * line_alpha),
+                        0.95 * hud_scale,
+                        0.0,
+                    )?;
+                }
             }
+            Ok(())
+        })();
+        unsafe {
+            ctx.PopAxisAlignedClip();
         }
+        draw_res?;
     }
     Ok(())
 }
@@ -370,6 +548,7 @@ pub struct VicehookRenderer<O: VicehookTextureOps> {
     display: DisplayColorInfo,
     slots: HashMap<SlotKey, TextureSlot>,
     overhead_animator: OverheadAnimator,
+    start_time: Instant,
     width: u32,
     height: u32,
 }
@@ -382,7 +561,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         let d2d: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
                 .context("D2D1CreateFactory failed")?;
-        let text = TextEngine::new(
+        let mut text = TextEngine::new(
             cfg.render
                 .native_font_path
                 .as_deref()
@@ -390,6 +569,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             cfg.render.native_font_family.as_deref(),
             cfg.render.ui_font_family.as_deref(),
         )?;
+        text.outline = cfg.render.outline;
         Ok(Self {
             ops,
             wic,
@@ -398,6 +578,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             display: DisplayColorInfo::sdr(),
             slots: HashMap::new(),
             overhead_animator: OverheadAnimator::default(),
+            start_time: Instant::now(),
             width: width.max(1),
             height: height.max(1),
         })
@@ -551,17 +732,36 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         cfg: &LeonidaConfig,
         dt_sec: f32,
     ) -> Result<()> {
+        let elapsed_sec = self.start_time.elapsed().as_secs_f32();
+        self.render_frame_with_elapsed(snap, cfg, dt_sec, elapsed_sec)
+    }
+
+    pub fn render_frame_with_elapsed(
+        &mut self,
+        snap: &HudSnapshot,
+        cfg: &LeonidaConfig,
+        dt_sec: f32,
+        elapsed_sec: f32,
+    ) -> Result<()> {
+        self.text.outline = cfg.render.outline;
         let mut active = HashSet::new();
+        if self.width < 16 || self.height < 16 {
+            self.overhead_animator.step(&[], &cfg.npc, dt_sec);
+            self.release_inactive(&active);
+            return Ok(());
+        }
         let sw = self.width as f32;
         let sh = self.height as f32;
         let hud_scale = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale;
         let opacity = cfg.render.opacity.clamp(0.0, 1.0);
 
-        if snap.visible && cfg.npc.display != leonida_core::config::ChannelDisplayMode::Off {
+        if snap.visible && cfg.npc.display != ChannelDisplayMode::Off {
             self.overhead_animator
                 .step(&snap.overhead_captions, &cfg.npc, dt_sec);
             let resolved = self.overhead_animator.resolved_captions();
-            let max_box_w = (320.0 * hud_scale).clamp(160.0, sw * 0.42);
+            let max_box_w_upper = (sw * 0.42).max(1.0);
+            let max_box_w =
+                (320.0 * hud_scale).clamp(160.0_f32.min(max_box_w_upper), max_box_w_upper);
             let mut inputs = Vec::new();
             let mut layouts = Vec::new();
             for cap in resolved.into_iter().take(cfg.npc.max_simultaneous) {
@@ -616,7 +816,17 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 hash_str(&mut hasher, &cap.source);
                 hash_str(&mut hasher, &cap.translated);
                 (cfg.npc.display as u8).hash(&mut hasher);
-                (layout.font_px.round() as u32).hash(&mut hasher);
+                layout.font_px.to_bits().hash(&mut hasher);
+                cfg.render.ui_scale.to_bits().hash(&mut hasher);
+                cfg.npc.scale_multiplier.to_bits().hash(&mut hasher);
+                cfg.npc.follow_native_subtitle_size.hash(&mut hasher);
+                snap.native_subtitle_size
+                    .scale_factor()
+                    .to_bits()
+                    .hash(&mut hasher);
+                cfg.render.outline.hash(&mut hasher);
+                self.width.hash(&mut hasher);
+                self.height.hash(&mut hasher);
                 let hash = hasher.finish();
                 let outline_r = (layout.font_px * 0.065).clamp(1.2, 2.4);
                 let shadow_y = (layout.font_px * 0.08).clamp(1.2, 2.8);
@@ -668,11 +878,17 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let key = SlotKey::SettingsPanel;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             view.page.hash(&mut hasher);
+            view.tabs.hash(&mut hasher);
             view.selected.hash(&mut hasher);
             view.capturing.hash(&mut hasher);
             view.notice.hash(&mut hasher);
+            hash_str(&mut hasher, &view.close_key);
+            view.hints.hash(&mut hasher);
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
             for row in &view.rows {
                 hash_str(&mut hasher, row.label);
+                hash_str(&mut hasher, &row.language);
                 hash_str(&mut hasher, &row.value);
                 row.switch.hash(&mut hasher);
             }
@@ -720,27 +936,44 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
 
         if snap.visible && panel_visible(&snap.lyrics, &cfg.music, opacity) {
             let key = SlotKey::LyricsPanel;
+            let window = LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines.max(1));
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             hash_str(&mut hasher, &snap.lyrics.station_name);
             hash_str(&mut hasher, &snap.lyrics.track_title);
             hash_str(&mut hasher, &snap.lyrics.artist);
             snap.lyrics.active_index.hash(&mut hasher);
+            window.anchor.hash(&mut hasher);
+            window.active.hash(&mut hasher);
             (cfg.music.display as u8).hash(&mut hasher);
             cfg.music.show_header_card.hash(&mut hasher);
             cfg.music.max_visible_lines.hash(&mut hasher);
             cfg.music.width_px.to_bits().hash(&mut hasher);
             cfg.music.right_margin_px.to_bits().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
+            cfg.render.outline.hash(&mut hasher);
             snap.lyrics.alpha.to_bits().hash(&mut hasher);
             opacity.to_bits().hash(&mut hasher);
-            for line in &snap.lyrics.lines {
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
+            for line in window.lines {
                 line.index.hash(&mut hasher);
                 hash_str(&mut hasher, &line.source);
                 hash_str(&mut hasher, &line.translated);
-                ((line.progress * 20.0) as u32).hash(&mut hasher);
             }
             let hash = hasher.finish();
-            let pad = 16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0);
+            let top = (sh * 0.26).ceil();
+            let bottom = (sh * 0.69).floor();
+            let room = (bottom - top).max(1.0);
+            let header_pad = if header_visible(&snap.lyrics, &cfg.music) {
+                104.0
+            } else {
+                24.0
+            };
+            let footer_pad = 24.0;
+            let desired = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale.clamp(0.5, 2.5);
+            let lyrics_hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
+            let pad = (36.0 * lyrics_hud_scale.max(1.0))
+                .max(16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0));
             let (rx, ry, rw, rh) = clamp_subrect(
                 sw,
                 sh,
@@ -781,6 +1014,13 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let key = SlotKey::PoliceCard;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             police_view.hash(&mut hasher);
+            cfg.render.ui_scale.to_bits().hash(&mut hasher);
+            cfg.render.outline.hash(&mut hasher);
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
+            if police_view.pulsing() {
+                ((elapsed_sec * 15.0).floor() as i64).hash(&mut hasher);
+            }
             let hash = hasher.finish();
             let anchor = police_view.anchor();
             let right = matches!(
@@ -816,7 +1056,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     sw,
                     sh,
                     cfg.render.ui_scale,
-                    0.0,
+                    elapsed_sec,
                 );
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::identity());
@@ -835,28 +1075,42 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             }
         }
 
-        if snap.visible && (snap.radio_caption.visible || has_caption) {
+        let radio_lines = select_overhead_lines(
+            &snap.radio_caption.source,
+            &snap.radio_caption.translated,
+            cfg.radio.display,
+        );
+        let radio_alpha = (snap.radio_caption.alpha * opacity).clamp(0.0, 1.0);
+        if snap.visible
+            && snap.radio_caption.visible
+            && cfg.radio.display != ChannelDisplayMode::Off
+            && radio_alpha > 0.01
+            && !radio_lines.0.is_empty()
+        {
             let key = SlotKey::RadioCaption;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            snap.radio_caption.visible.hash(&mut hasher);
+            opacity.to_bits().hash(&mut hasher);
+            snap.radio_caption.alpha.to_bits().hash(&mut hasher);
+            hash_str(&mut hasher, &snap.radio_caption.station_name);
+            snap.radio_caption.speaker.hash(&mut hasher);
             hash_str(&mut hasher, &snap.radio_caption.source);
             hash_str(&mut hasher, &snap.radio_caption.translated);
-            has_caption.hash(&mut hasher);
-            hash_str(&mut hasher, &snap.police.caption_source);
-            hash_str(&mut hasher, &snap.police.caption_translated);
+            (cfg.radio.display as u8).hash(&mut hasher);
+            cfg.radio.bottom_margin_px.to_bits().hash(&mut hasher);
+            cfg.radio.max_width_px.to_bits().hash(&mut hasher);
+            cfg.render.ui_scale.to_bits().hash(&mut hasher);
+            cfg.render.outline.hash(&mut hasher);
+            snap.native_subtitle_size
+                .scale_factor()
+                .to_bits()
+                .hash(&mut hasher);
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
             let hash = hasher.finish();
             let px = sh / 1080.0;
             let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
-            let top = if snap.radio_caption.visible {
-                sh * 0.70 - pad
-            } else {
-                sh - 69.0 * px - pad
-            };
-            let bottom = if has_caption {
-                sh
-            } else {
-                (sh * 942.0 / 1080.0).floor() + pad
-            };
+            let top = sh * 0.70 - pad;
+            let bottom = (sh * 942.0 / 1080.0).floor() + pad;
             let (rx, ry, rw, rh) =
                 clamp_subrect(sw, sh, sw * 0.21 - pad, top, sw * 0.79 + pad, bottom);
             let display = self.display;
@@ -876,11 +1130,71 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     native_size: snap.native_subtitle_size,
                     cfg: &cfg.radio,
                 };
-                let res = broadcasts
-                    .radio(&snap.radio_caption, opacity)
-                    .and_then(|()| {
-                        broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px)
-                    });
+                let res = broadcasts.radio(&snap.radio_caption, opacity);
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
+                active.insert(key);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
+            }
+        }
+
+        if snap.visible && has_caption {
+            let key = SlotKey::PoliceCaption;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            opacity.to_bits().hash(&mut hasher);
+            snap.police.caption_alpha.to_bits().hash(&mut hasher);
+            hash_str(&mut hasher, &snap.police.caption_source);
+            hash_str(&mut hasher, &snap.police.caption_translated);
+            (cfg.police.display as u8).hash(&mut hasher);
+            cfg.police
+                .caption_bottom_margin_px
+                .to_bits()
+                .hash(&mut hasher);
+            cfg.police.show_caption.hash(&mut hasher);
+            cfg.render.ui_scale.to_bits().hash(&mut hasher);
+            cfg.render.outline.hash(&mut hasher);
+            snap.native_subtitle_size
+                .scale_factor()
+                .to_bits()
+                .hash(&mut hasher);
+            police_view.locale().hash(&mut hasher);
+            self.width.hash(&mut hasher);
+            self.height.hash(&mut hasher);
+            let hash = hasher.finish();
+            let px = sh / 1080.0;
+            let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
+            let top = sh - 69.0 * px - pad;
+            let bottom = sh;
+            let (rx, ry, rw, rh) =
+                clamp_subrect(sw, sh, sw * 0.21 - pad, top, sw * 0.79 + pad, bottom);
+            let display = self.display;
+            let text_ptr: *const TextEngine = &self.text;
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let broadcasts = crate::radio::Broadcasts {
+                    ctx,
+                    text,
+                    display: &display,
+                    width: sw,
+                    height: sh,
+                    ui_scale: cfg.render.ui_scale,
+                    native_size: snap.native_subtitle_size,
+                    cfg: &cfg.radio,
+                };
+                let res = broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px);
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::identity());
                 }
@@ -900,6 +1214,21 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
 
         self.release_inactive(&active);
         Ok(())
+    }
+}
+
+impl VicehookRenderer<OffscreenTextureOps> {
+    pub fn render_and_composite_rgba(
+        &mut self,
+        snap: &HudSnapshot,
+        cfg: &LeonidaConfig,
+        dt_sec: f32,
+        elapsed_sec: f32,
+        bg_rgba: [u8; 4],
+    ) -> Result<Vec<u8>> {
+        self.ops.clear_draws();
+        self.render_frame_with_elapsed(snap, cfg, dt_sec, elapsed_sec)?;
+        Ok(self.ops.composite_rgba(self.width, self.height, bg_rgba))
     }
 }
 
@@ -1060,7 +1389,7 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let cfg = LeonidaConfig::default();
+        let mut cfg = LeonidaConfig::default();
         let mut renderer = VicehookRenderer::new(MockOps::default(), 1920, 1080, &cfg)?;
 
         let mut snap = HudSnapshot {
@@ -1086,7 +1415,7 @@ mod tests {
         renderer.render_frame(&snap, &cfg, 0.016)?;
         let lyrics_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let (lw, lh) = renderer.ops().last_dims;
-        assert!(renderer.ops().creates == 1);
+        assert_eq!(renderer.ops().creates, 1);
         assert!(renderer.ops().last_nonzero_pixels > 0);
         assert!(lw < 1000 && lh < 600, "lyrics slot too large: {lw}x{lh}");
 
@@ -1109,10 +1438,12 @@ mod tests {
         renderer.render_frame(&snap, &cfg, 0.016)?;
         let settings_ms = t1.elapsed().as_secs_f64() * 1000.0;
         let (sw_dim, sh_dim) = renderer.ops().last_dims;
+        assert!(renderer.ops().last_nonzero_pixels > 0);
         assert!(
             sw_dim < 800 && sh_dim < 600,
             "settings slot too large: {sw_dim}x{sh_dim}"
         );
+        snap.settings = None;
 
         snap.police.visible = true;
         snap.police.card_alpha = 1.0;
@@ -1123,7 +1454,22 @@ mod tests {
         renderer.render_frame(&snap, &cfg, 0.016)?;
         let police_ms = t2.elapsed().as_secs_f64() * 1000.0;
         let (pw, ph) = renderer.ops().last_dims;
+        assert!(
+            renderer.ops().last_nonzero_pixels > 0,
+            "TopLeft PoliceCard produced 0 pixels"
+        );
         assert!(pw < 1000 && ph < 700, "police slot too large: {pw}x{ph}");
+
+        // Verify TopRight anchor when lyrics panel is hidden
+        snap.lyrics.visible = false;
+        cfg.police.anchor = OverlayAnchor::TopRight;
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert!(
+            renderer.ops().last_nonzero_pixels > 0,
+            "TopRight PoliceCard produced 0 pixels"
+        );
+        snap.lyrics.visible = true;
+        cfg.police.anchor = OverlayAnchor::TopLeft;
 
         snap.radio_caption = RadioCaptionState {
             visible: true,
@@ -1138,10 +1484,281 @@ mod tests {
         renderer.render_frame(&snap, &cfg, 0.016)?;
         let radio_ms = t3.elapsed().as_secs_f64() * 1000.0;
         let (rw, rh) = renderer.ops().last_dims;
+        assert!(
+            renderer.ops().last_nonzero_pixels > 0,
+            "RadioCaption produced 0 pixels"
+        );
         assert!(rw < 1300 && rh < 500, "radio slot too large: {rw}x{rh}");
 
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "All units respond to Ocean Drive.".into();
+        snap.police.caption_translated = "各单位注意，立即前往海洋大道。".into();
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        let (pcw, pch) = renderer.ops().last_dims;
+        assert!(
+            renderer.ops().last_nonzero_pixels > 0,
+            "PoliceCaption produced 0 pixels"
+        );
+        assert!(
+            pcw < 1300 && pch < 200,
+            "police caption slot too large: {pcw}x{pch}"
+        );
+
         eprintln!(
-            "compact slot timings (ms): lyrics={lyrics_ms:.2} ({lw}x{lh}), settings={settings_ms:.2} ({sw_dim}x{sh_dim}), police={police_ms:.2} ({pw}x{ph}), radio={radio_ms:.2} ({rw}x{rh})"
+            "compact slot timings (ms): lyrics={lyrics_ms:.2} ({lw}x{lh}), settings={settings_ms:.2} ({sw_dim}x{sh_dim}), police={police_ms:.2} ({pw}x{ph}), radio={radio_ms:.2} ({rw}x{rh}), dispatch=({pcw}x{pch})"
+        );
+        Ok(())
+    }
+
+    fn count_nonbg_pixels(
+        rgba: &[u8],
+        width: u32,
+        x_range: std::ops::Range<u32>,
+        y_range: std::ops::Range<u32>,
+        bg: [u8; 4],
+    ) -> usize {
+        let mut count = 0usize;
+        for y in y_range {
+            for x in x_range.clone() {
+                let idx = ((y * width + x) * 4) as usize;
+                if rgba[idx..idx + 4] != bg {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn composite_four_hud_channels_occupy_expected_screen_regions() -> Result<()> {
+        use leonida_core::snapshot::{LyricsLine, PoliceVisualState, RadioCaptionState};
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let mut cfg = LeonidaConfig::default();
+        cfg.general.ui_language = "zh-Hans".into();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1920, 1080, &cfg)?;
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.overhead_captions = vec![OverheadCaption {
+            entity_id: 42,
+            screen_x: 0.50,
+            screen_y: 0.48,
+            distance_m: 6.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Watch out behind you!".into(),
+            translated: "小心你身后！".into(),
+        }];
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.station_name = "Emotion 98.3".into();
+        snap.lyrics.track_title = "Neon Harbor".into();
+        snap.lyrics.artist = "Vice Wave".into();
+        snap.lyrics.active_index = Some(0);
+        snap.lyrics.lines = vec![
+            LyricsLine {
+                index: 0,
+                start_sec: 0.0,
+                end_sec: 4.0,
+                source: "Driving through the midnight rain".into(),
+                translated: "穿行在午夜的雨幕之中".into(),
+                is_active: true,
+                progress: 0.5,
+            },
+            LyricsLine {
+                index: 1,
+                start_sec: 4.0,
+                end_sec: 8.0,
+                source: "City lights reflect the bay".into(),
+                translated: "城市霓虹映照海湾".into(),
+                is_active: false,
+                progress: 0.0,
+            },
+        ];
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.visual_state = PoliceVisualState::VisualConfirmed;
+        snap.police.visual_headline = "Target sighted".into();
+        snap.police.location_text = Some("Ocean Beach".into());
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "Suspect heading south on Washington Ave.".into();
+        snap.police.caption_translated = "嫌疑人正沿华盛顿大道向南逃窜。".into();
+        snap.radio_caption = RadioCaptionState {
+            visible: true,
+            alpha: 1.0,
+            station_name: "Emotion 98.3".into(),
+            speaker: Some("DJ".into()),
+            source: "Good evening Vice City, stay tuned.".into(),
+            translated: "罪恶都市晚上好，请继续收听。".into(),
+            ..Default::default()
+        };
+
+        let bg = [0u8, 0u8, 0u8, 255u8];
+        for i in 0..8 {
+            renderer.render_frame_with_elapsed(&snap, &cfg, 0.1, i as f32 * 0.1)?;
+        }
+        let rgba = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.8, bg)?;
+
+        // TopLeft tactical card sits at y ≈ 0.155 * 1080 = 167px (not shifted down by 151px)
+        let card_top_px = count_nonbg_pixels(&rgba, 1920, 20..480, 165..220, bg);
+        assert!(
+            card_top_px > 200,
+            "TopLeft PoliceCard missing at expected y≈0.155*H (got {card_top_px} px)"
+        );
+
+        let lyrics_px = count_nonbg_pixels(&rgba, 1920, 1250..1920, 280..750, bg);
+        assert!(
+            lyrics_px > 500,
+            "Right LyricsPanel missing (got {lyrics_px} px)"
+        );
+
+        let overhead_px = count_nonbg_pixels(&rgba, 1920, 700..1220, 350..600, bg);
+        assert!(
+            overhead_px > 200,
+            "Center Overhead caption missing (got {overhead_px} px)"
+        );
+
+        let radio_px = count_nonbg_pixels(
+            &rgba,
+            1920,
+            400..1520,
+            (1080 * 70 / 100)..(1080 * 87 / 100),
+            bg,
+        );
+        assert!(
+            radio_px > 200,
+            "Car RadioCaption missing in 70%..87% H (got {radio_px} px)"
+        );
+
+        let dispatch_px = count_nonbg_pixels(&rgba, 1920, 400..1520, (1080 * 93 / 100)..1080, bg);
+        assert!(
+            dispatch_px > 200,
+            "PoliceCaption missing in 93%..100% H (got {dispatch_px} px)"
+        );
+
+        // Verify TopRight PoliceCard when LyricsPanel is hidden
+        snap.lyrics.visible = false;
+        cfg.police.anchor = OverlayAnchor::TopRight;
+        let rgba_right = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.9, bg)?;
+        let card_right_px = count_nonbg_pixels(&rgba_right, 1920, 1400..1900, 275..450, bg);
+        assert!(
+            card_right_px > 200,
+            "TopRight PoliceCard missing at expected y≈0.26*H (got {card_right_px} px)"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn small_and_zero_viewports_render_without_panicking() -> Result<()> {
+        use leonida_core::snapshot::{LyricsLine, PoliceVisualState, RadioCaptionState};
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let cfg = LeonidaConfig::default();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 0, 0, &cfg)?;
+
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.overhead_captions = vec![OverheadCaption {
+            entity_id: 1,
+            screen_x: 0.5,
+            screen_y: 0.5,
+            distance_m: 4.0,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: "Hey!".into(),
+            translated: "嗨！".into(),
+        }];
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.active_index = Some(0);
+        snap.lyrics.lines = vec![LyricsLine {
+            index: 0,
+            start_sec: 0.0,
+            end_sec: 4.0,
+            source: "Neon drive".into(),
+            translated: "霓虹夜驾".into(),
+            is_active: true,
+            progress: 0.0,
+        }];
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.visual_state = PoliceVisualState::VisualConfirmed;
+        snap.police.location_text = Some("Ocean Beach".into());
+        snap.police.caption_visible = true;
+        snap.police.caption_alpha = 1.0;
+        snap.police.caption_source = "All units respond.".into();
+        snap.police.caption_translated = "各单位注意。".into();
+        snap.radio_caption = RadioCaptionState {
+            visible: true,
+            alpha: 1.0,
+            station_name: "Vice FM".into(),
+            speaker: Some("DJ".into()),
+            source: "Stay tuned.".into(),
+            translated: "请继续收听。".into(),
+            ..Default::default()
+        };
+
+        let bg = [0u8, 0u8, 0u8, 255u8];
+        let _ = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.1, bg)?;
+
+        renderer.resize(0, 0);
+        let _ = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.2, bg)?;
+
+        renderer.resize(320, 240);
+        for i in 0..4 {
+            let _ =
+                renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.3 + i as f32 * 0.1, bg)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lyrics_panel_scrolls_when_active_index_is_none_and_position_advances() -> Result<()> {
+        use leonida_core::snapshot::LyricsLine;
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let cfg = LeonidaConfig::default();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1920, 1080, &cfg)?;
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.active_index = None;
+        snap.lyrics.lines = (0..10)
+            .map(|i| LyricsLine {
+                index: i,
+                start_sec: i as f32 * 5.0,
+                end_sec: (i + 1) as f32 * 5.0,
+                source: format!("Stanza line {i} along Vice Beach"),
+                translated: format!("罪恶海滩第 {i} 行歌词"),
+                is_active: false,
+                progress: 0.0,
+            })
+            .collect();
+
+        let bg = [0u8, 0u8, 0u8, 255u8];
+        snap.lyrics.position_sec = 1.0;
+        let early = renderer.render_and_composite_rgba(&snap, &cfg, 0.016, 0.0, bg)?;
+        snap.lyrics.position_sec = 46.0;
+        let late = renderer.render_and_composite_rgba(&snap, &cfg, 0.016, 1.0, bg)?;
+        assert_ne!(
+            early, late,
+            "LyricsPanel cache failed to update when active_index == None and position_sec scrolled"
         );
         Ok(())
     }

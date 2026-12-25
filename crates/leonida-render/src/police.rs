@@ -186,6 +186,7 @@ impl<'a> PoliceView<'a> {
 impl Hash for PoliceView<'_> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         let state = self.state;
+        self.locale.hash(h);
         if self.card_alpha > 0.0 || self.event_alpha > 0.0 {
             (self.anchor as u8).hash(h);
         }

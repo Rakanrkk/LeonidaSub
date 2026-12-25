@@ -85,7 +85,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([release notes & SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup automatically locates your launchers and `mods/` folder (or `plugins/` for pure VISE). Select your preferred subtitle language and click **Install**. It reuses any existing 4-channel database or fetches and verifies one via HTTP Range (~165 MiB base download; reserve ~3 GiB disk space), downloads any selected community language pack, and indexes local `audio.rpf` automatically.
-3. Launch the game, press `End` to toggle the 4-channel layout preview, and press `\` to open the 5-page frosted-glass settings panel.
+3. Launch the game, press `End` to toggle the 4-channel layout preview, and press `\` to open the 5-page frosted-glass settings panel (41 rows total, including 10 under Advanced).
 
 > **Updates, Slow Connections & Removal**: Run the latest installer on the same folder to update while keeping `LeonidaSub.toml` and your subtitle libraries. On unstable connections, place upstream subtitle ZIPs beside the EXE with their original filenames and Setup will only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)). Setup also provides **Offline Repair**, **Export Diagnostics**, and clean **Uninstall**.
 
@@ -98,7 +98,7 @@ curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/insta
 ```
 
 - Automatically discovers native **`PengVIn 0.3.2`** (`~/.config/PengVIn/config.toml` → deploys `leonidasub/mod.toml` + `libleonidasub_pengvin.so` and enables `.pengvin/state.toml`) as well as **Steam Proton, Flatpak, Lutris, Heroic, Bottles, umu, and AmericasLauncher** Wine prefixes (deploys `LeonidaSub.asi` and non-destructively ensures `[overlay] in_frame=1` in `ViceHook.ini`).
-- Shares one subtitle database across multiple prefixes so disk space is never wasted; pass `-- -s -- --yes --lang en` (or `--lang ko`, `--lang ru`, etc.) for non-interactive installs.
+- Shares one subtitle database across multiple prefixes so disk space is never wasted; pass `-- -s -- --yes --lang en` (or `-- -s -- --yes --mods-folder <path> --json`) for non-interactive installs.
 
 ### macOS Apple Silicon (`Florida Driving Sim` & `WinMac`)
 
@@ -114,6 +114,7 @@ Run the same `install.sh` one-liner above, or download [`LeonidaSub-macos-arm64.
   ```text
   leonidasub-pack discover --json
   leonidasub-pack install --yes --lang ko --json
+  leonidasub-pack install "<mods_dir>" --yes --json
   leonidasub-pack doctor --json
   leonidasub-pack langs ./LeonidaSub/db
   leonidasub-pack fetch ./LeonidaSub/db --lang ko,ru
@@ -166,7 +167,7 @@ Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, P
 
 ### 15 Built-In UI & Tactical Police Card Languages
 
-Every settings tab, row, tactical intel card synthesis term (sighting states, 8 mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units/stages, major event banners), installer prompt, and diagnostic notice is localized across **15 languages** (`ui_language = "auto"` follows your OS by default, or pick manually in the first panel row):
+All 41 settings across 5 tabs (including 10 rows under Advanced), tactical intel card synthesis terms (sighting states, 8 mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units/stages, major event banners), installer prompts, and diagnostic notices are localized across **15 languages** (`ui_language = "auto"` follows your OS by default, or pick manually in the first panel row):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 

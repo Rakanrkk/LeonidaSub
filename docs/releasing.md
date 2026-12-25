@@ -23,7 +23,7 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 
 `GITHUB_REF` enables local tag and date checks. Packaging calls [third_party_licenses.py](../scripts/third_party_licenses.py) for the locked dependencies. Review links, notices and ZIP contents. Exclude personal settings, logs, game files, credentials and subtitle databases. Recheck an existing ZIP and adjacent checksum with `python scripts/package_release.py --verify-only --output target/dist`.
 
-Keep the project [MIT notice](../LICENSE), [NOTICE.md](../NOTICE.md#licenses-and-distribution) and `THIRD-PARTY-LICENSES.txt` together. Check the NativeDB attribution, modification notes and CC BY 4.0 text. Keep the translation credits and CC BY-SA 4.0 text for covered contributions. The public release contains only the online installer, ZIP and their matching checksums. Keep the [offline library](installer.md#what-the-public-terms-cover) local.
+Keep the project [MIT notice](../LICENSE), [NOTICE.md](../NOTICE.md#licenses-and-distribution) and `THIRD-PARTY-LICENSES.txt` together. Check the NativeDB attribution, modification notes and CC BY 4.0 text. Keep the translation credits and CC BY-SA 4.0 text for covered contributions. The public release publishes the nine verified assets (`LeonidaSub-Setup-windows-x64.exe`, `LeonidaSub-Setup-windows-x64.exe.sha256`, `LeonidaSub-windows-x64.zip`, `LeonidaSub-vicehook-mod.zip`, `LeonidaSub-vise.vmod`, `LeonidaSub-linux-x64.tar.gz`, `LeonidaSub-macos-arm64.zip`, `install.sh`, and `SHA256SUMS.txt`). Keep the [offline library](installer.md#what-the-public-terms-cover) local.
 
 ## Verify setup and updates
 
@@ -77,7 +77,7 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
   git push origin "refs/tags/$tag"
 ```
 
-Follow the tag run in [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml). CI re-downloads all four draft assets, compares them with the build and rechecks the tag before publishing. Stay on the tagged commit and choose a fresh output directory.
+Follow the tag run in [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml). CI re-downloads all nine draft assets (`LeonidaSub-Setup-windows-x64.exe`, `LeonidaSub-Setup-windows-x64.exe.sha256`, `LeonidaSub-windows-x64.zip`, `LeonidaSub-vicehook-mod.zip`, `LeonidaSub-vise.vmod`, `LeonidaSub-linux-x64.tar.gz`, `LeonidaSub-macos-arm64.zip`, `install.sh`, and `SHA256SUMS.txt`), compares them with the build and rechecks the tag before publishing. Stay on the tagged commit and choose a fresh output directory.
 
 ```bash
 python scripts/verify_release.py "$tag" --output "target/verified/$tag" --record-program

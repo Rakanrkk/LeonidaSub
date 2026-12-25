@@ -23,7 +23,7 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 
 `GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
 
-保留项目的 [MIT 许可](../LICENSE)、[NOTICE.md](../NOTICE.md#简体中文) 和 `THIRD-PARTY-LICENSES.txt`。核对 NativeDB 的来源、改动说明及 CC BY 4.0 全文，保留适用社区译文的署名和 CC BY-SA 4.0 全文。公开发布仅上传在线安装器、ZIP 和各自的校验文件。[离线字幕库](installer.md#what-the-public-terms-cover)留在本地。
+保留项目的 [MIT 许可](../LICENSE)、[NOTICE.md](../NOTICE.md#简体中文) 和 `THIRD-PARTY-LICENSES.txt`。核对 NativeDB 的来源、改动说明及 CC BY 4.0 全文，保留适用社区译文的署名和 CC BY-SA 4.0 全文。公开发布上传全部 9 个经校验的附件（`LeonidaSub-Setup-windows-x64.exe`、`LeonidaSub-Setup-windows-x64.exe.sha256`、`LeonidaSub-windows-x64.zip`、`LeonidaSub-vicehook-mod.zip`、`LeonidaSub-vise.vmod`、`LeonidaSub-linux-x64.tar.gz`、`LeonidaSub-macos-arm64.zip`、`install.sh` 与 `SHA256SUMS.txt`）。[离线字幕库](installer.md#what-the-public-terms-cover)留在本地。
 
 ## 验证安装与更新
 
@@ -77,7 +77,7 @@ git tag -a "$tag" "$sha" -m "LeonidaSub $tag" &&
   git push origin "refs/tags/$tag"
 ```
 
-在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的四个附件，逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
+在 [Actions](https://github.com/Rakanrkk/LeonidaSub/actions/workflows/ci.yml) 查看标签触发的工作流。CI 会重新下载草稿中的九个附件（`LeonidaSub-Setup-windows-x64.exe`、`LeonidaSub-Setup-windows-x64.exe.sha256`、`LeonidaSub-windows-x64.zip`、`LeonidaSub-vicehook-mod.zip`、`LeonidaSub-vise.vmod`、`LeonidaSub-linux-x64.tar.gz`、`LeonidaSub-macos-arm64.zip`、`install.sh` 与 `SHA256SUMS.txt`），逐一与构建产物比对，并在发布前再次核对标签。验收时确保本地仓库仍处于该标签对应的提交，每次选择一个尚不存在的输出目录。
 
 ```bash
 python scripts/verify_release.py "$tag" --output "target/verified/$tag" --record-program

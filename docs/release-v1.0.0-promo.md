@@ -1,6 +1,6 @@
 # LeonidaSub v1.0.0 多语种宣发与上架物料包
 
-适用版本：`LeonidaSub v1.0.0`（GTA VI PC `1.0.2.1`，MIT 开源协议）
+适用版本：`LeonidaSub v1.0.0`（GTA VI `1.0.2.1`，MIT 开源协议）
 发行页：`https://github.com/Rakanrkk/LeonidaSub/releases/latest`
 
 ---
@@ -38,7 +38,7 @@ No speech recognition (ASR). No OCR. No external window stealing focus. LeonidaS
 [list]
 [*][b]Windows x64[/b]: Single `.asi` works on ViceHook (0.15+), pure VISE (0.7.1+), VODKA, Larp, Darner, VIctory, Kelvaroq, AmericasLauncher, and VILauncher.
 [*][b]Linux / Steam Deck[/b]: Native [b]PengVIn (0.3.2 ABI 1.8) `.so` plugin[/b] with zero Wine overhead, plus Wine/Proton/Gamescope support via compact dirty-rect memory textures.
-[*][b]macOS Apple Silicon[/b]: Florida Driving Sim (FDS) and WinMac support with automatic backend selection.
+[*][b]macOS Apple Silicon[/b]: Florida Driving Sim (FDS) and WinMac support via [i]Install LeonidaSub.command[/i] or [i]install.sh[/i] with automatic backend selection.
 [/list]
 
 [size=4][b]Easy Installation[/b][/size]
@@ -52,7 +52,7 @@ Copy this sentence into Claude Code, Codex, Cursor, or Antigravity:
 
 [size=4][b]Default Keys[/b][/size]
 [list]
-[*][b]\[/b]: Open / close frosted-glass settings panel (also supports controller DPAD/A/B/LB/RB while open)
+[*][b]\[/b]: Open / close the 5-page frosted-glass settings panel (41 rows across 5 tabs; supports controller DPAD/A/B/LB/RB while open)
 [*][b]End[/b]: Toggle layout preview
 [*][b];[/b]: Cycle installed subtitle languages
 [*][b]Page Up[/b]: Show / hide all subtitles

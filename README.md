@@ -85,7 +85,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 1. 装好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安装器会自动扫描本机启动器及 `mods/`（纯 VISE 环境自动指向 `plugins/`），选好目标字幕语言后点 **安装 / 更新**。它优先复用本机已有的四路字幕库；缺库时自动从上游分段拉取并校验（基准库下载约 165 MiB，解压后请预留约 3 GiB 空间），同时按所选语言叠加下载社区语言包并自动索引本地 `audio.rpf`。
-3. 进游戏按 `End` 预览四路排布（再按一次回到实况），按 `\` 打开 5 页毛玻璃设置面板。
+3. 进游戏按 `End` 预览四路排布（再按一次回到实况），按 `\` 打开 5 页毛玻璃设置面板（共 41 项，含高级页 10 项）。
 
 > **升级、慢网续传与卸载**：升级时直接运行新版安装器选原目录，你的 `LeonidaSub.toml` 设置和已下载字幕库都会保留。网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同级目录，安装器会自动校验复用本地数据、只补缺失分块（[详细说明](docs/installer.md)）。安装器内置 **离线修复**、**导出诊断信息** 与干净 **卸载**。
 
@@ -98,7 +98,7 @@ curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/insta
 ```
 
 - 自动识别原生 **`PengVIn 0.3.2`**（读取 `~/.config/PengVIn/config.toml` 部署 `leonidasub/mod.toml` + `libleonidasub_pengvin.so` 并启用 `.pengvin/state.toml`）以及 **Steam Proton / Flatpak / Lutris / Heroic / Bottles / umu / AmericasLauncher** 等全部 Wine 前缀（部署 `LeonidaSub.asi` 并非破坏性补齐 `ViceHook.ini` 的 `[overlay] in_frame=1`）。
-- 多个前缀自动共享同一份字幕库，不重复占用磁盘；无交互安装可追加 `-- -s -- --yes --lang zh-Hans`。
+- 多个前缀自动共享同一份字幕库，不重复占用磁盘；无交互或指定目录安装可追加 `-- -s -- --yes --lang zh-Hans` 或 `-- -s -- --yes --mods-folder <路径> --json`。
 
 ### macOS Apple Silicon（`Florida Driving Sim` 与 `WinMac`）
 
@@ -114,6 +114,7 @@ curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/insta
   ```text
   leonidasub-pack discover --json
   leonidasub-pack install --yes --lang ko --json
+  leonidasub-pack install "<mods_dir>" --yes --json
   leonidasub-pack doctor --json
   leonidasub-pack langs ./LeonidaSub/db
   leonidasub-pack fetch ./LeonidaSub/db --lang ko,ru
@@ -166,7 +167,7 @@ curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/insta
 
 ### 内置 15 门界面与警频战术情报卡语言
 
-面板页签、39+ 项设置说明、警频战术卡动态合成词（目击状态、8 类出行方式、车身与衣着颜色、车型大类、威胁标签、增援单位与阶段、重大事件横幅）、安装器与诊断引导均已内置 **15 门语言**（默认 `ui_language = "auto"` 自动跟随系统，也可在面板首行手动切换）：
+面板页签（5 页共 41 项设置，含高级页 10 项）、警频战术卡动态合成词（目击状态、8 类出行方式、车身与衣着颜色、车型大类、威胁标签、增援单位与阶段、重大事件横幅）、安装器与诊断引导均已内置 **15 门语言**（默认 `ui_language = "auto"` 自动跟随系统，也可在面板首行手动切换）：
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -194,7 +195,7 @@ LeonidaSub 原生兼容上游 [GTAVI-LocalizationPlus-Translations](https://gith
 插件针对热闹街区、高星追捕和高速驾车流送做了专门的无锁化与摊销设计：
 
 - **微秒级脚本线程采样**：移除每帧争抢 `g_AudioScriptLock` 的语音查询调用，无星（`W=0`）时跳过全局活动语音池全量扫描；路人 3D 视线射线（LOS）跨帧摊销并带 600 ms 结果缓存；可读内存探测采用 **64 槽 MRU + 2048 槽 4-way 组相联 VAD 区间缓存 + 负缓存**，消除高速开车跨区流送时的 `VirtualQuery` 帧毛刺。
-- **按需查库低内存占用**：112 万条警频库在内存中仅维护紧凑的 `wave_hash -> bank` 映射，命中音频时按 B-tree 索引单条读取 SQLite，不把数 GB 文本塞入游戏进程内存。
+- **按需查库低内存占用**：111 万条警频库在内存中仅维护紧凑的 `wave_hash -> bank` 映射，命中音频时按 B-tree 索引单条读取 SQLite，不把数 GB 文本塞入游戏进程内存。
 
 Windows x64 同进程内存基准测试（`cargo test --release --locked -p leonida-probe scanner_poll_cost -- --nocapture`，每次完整采样含通缉读取、接收器核验、声音句柄与进度解析、状态机更新及 HUD 快照生成）：
 

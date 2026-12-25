@@ -1,0 +1,454 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-22T06:45:12Z",
+  "repository": "liusihang/GTAVI-LocalizationPlus-Translations",
+  "release_tag": "v1.3.0",
+  "packs": [
+    {
+      "locale": "ko",
+      "native_name": "한국어",
+      "resource_id": "npc",
+      "audio_revision": "b3b6ed3954e3468a8e6184146488c3f056aecf55449cd9a16cf178ec9823e6f8",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 82134,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 82134
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.ko.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.ko.zip",
+        "sha256": "984004266c3a982a91554f9fed0ffbd9b1c1c333c14b528b256b1e16d5f25bad",
+        "bytes": 132076032
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "b45091c537ce58110eff1dfd862e15c1194386866bc77f8f8fe14c8f0d9fabd1",
+      "baseline": {
+        "filename": "subtitles.npc.ko.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.npc.ko.1.sqlite.gz",
+        "sha256": "068aceb4d3da37eea40bcd0eac54b8c5357ad76d275205b7b9a09b1c27d823c4",
+        "bytes": 15100500,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 47173632
+      },
+      "patches": []
+    },
+    {
+      "locale": "ko",
+      "native_name": "한국어",
+      "resource_id": "police_unified",
+      "audio_revision": "c9c53ff4116304484ac0b9423e689e4d6f33e620f801a46ae5db6e66f5bf2d25",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 1114648,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 1114648
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.ko.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.ko.zip",
+        "sha256": "984004266c3a982a91554f9fed0ffbd9b1c1c333c14b528b256b1e16d5f25bad",
+        "bytes": 132076032
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "6915fed3ddf06f598e5cc90e2f6a14dab3314024b629513c14f1c93f19c9d9e8",
+      "baseline": {
+        "filename": "subtitles.police_unified.ko.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.police_unified.ko.1.sqlite.gz",
+        "sha256": "af2229c6a2d4f647c2e881d8971fb99d553aa77b425f466d16ed883d9c28bd03",
+        "bytes": 114106352,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 502083584
+      },
+      "patches": []
+    },
+    {
+      "locale": "ko",
+      "native_name": "한국어",
+      "resource_id": "radio",
+      "audio_revision": "e7501f3622d07935732d6fb06067d975eab410ca4851ff2672329b38d91024e7",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 33728,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 33728
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.ko.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.ko.zip",
+        "sha256": "984004266c3a982a91554f9fed0ffbd9b1c1c333c14b528b256b1e16d5f25bad",
+        "bytes": 132076032
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "4005d037f0f63029bc9d1328b2bbad46a84155b48ff1549ef421c60471006273",
+      "baseline": {
+        "filename": "subtitles.radio.ko.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.radio.ko.1.sqlite.gz",
+        "sha256": "0c0bceb2974f249f06876f534d8040101122cc50070a38f31a1238f8fad13336",
+        "bytes": 2868669,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 10428416
+      },
+      "patches": []
+    },
+    {
+      "locale": "ru",
+      "native_name": "Русский",
+      "resource_id": "radio",
+      "audio_revision": "e7501f3622d07935732d6fb06067d975eab410ca4851ff2672329b38d91024e7",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 1214,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 32514,
+        "total": 33728
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.ru.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.ru.zip",
+        "sha256": "af23bdd6cc00189295851d08dbad19deb94eb5822de46f2e342096619cfa31b9",
+        "bytes": 1955496
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "4005d037f0f63029bc9d1328b2bbad46a84155b48ff1549ef421c60471006273",
+      "baseline": {
+        "filename": "subtitles.radio.ru.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.radio.ru.1.sqlite.gz",
+        "sha256": "391fb362ed54469e67b68b3d67502204ae5f9f53fa2d6911379ee1bc871848f7",
+        "bytes": 1955170,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 8527872
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hans",
+      "native_name": "简体中文",
+      "resource_id": "music",
+      "audio_revision": "9b01fa1d9e953562a1a4ae23781e4aef63c2fef4512b3164ccfd41fd130b7821",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 33800,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 118,
+        "total": 33918
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hans.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hans.zip",
+        "sha256": "88aac687907384ac3c2b85d3c259a126a1fa636dc09db63655abcfedc39ff8bc",
+        "bytes": 133331490
+      },
+      "srt_zip": null,
+      "resource_revision": 4,
+      "structure_sha256": "87bea3f3acf1e5898912097e4a766280f1904c0a849e05ed71919c6ea468d7f0",
+      "baseline": {
+        "filename": "subtitles.music.zh-Hans.4.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.music.zh-Hans.4.sqlite.gz",
+        "sha256": "9889ad3593793819d5d28f0df712c2629ff7742d304b65bd98873ec2cb010569",
+        "bytes": 1984814,
+        "from_revision": 4,
+        "to_revision": 4,
+        "uncompressed_bytes": 6119424
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hans",
+      "native_name": "简体中文",
+      "resource_id": "npc",
+      "audio_revision": "b3b6ed3954e3468a8e6184146488c3f056aecf55449cd9a16cf178ec9823e6f8",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 82134,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 82134
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hans.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hans.zip",
+        "sha256": "88aac687907384ac3c2b85d3c259a126a1fa636dc09db63655abcfedc39ff8bc",
+        "bytes": 133331490
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "b45091c537ce58110eff1dfd862e15c1194386866bc77f8f8fe14c8f0d9fabd1",
+      "baseline": {
+        "filename": "subtitles.npc.zh-Hans.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.npc.zh-Hans.1.sqlite.gz",
+        "sha256": "d5aa38ea48cbbbd3b159bf0a61fe2c0fc925888d500f9316fcd18a821b839077",
+        "bytes": 15028758,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 46383104
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hans",
+      "native_name": "简体中文",
+      "resource_id": "police_unified",
+      "audio_revision": "c9c53ff4116304484ac0b9423e689e4d6f33e620f801a46ae5db6e66f5bf2d25",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 1114648,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 1114648
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hans.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hans.zip",
+        "sha256": "88aac687907384ac3c2b85d3c259a126a1fa636dc09db63655abcfedc39ff8bc",
+        "bytes": 133331490
+      },
+      "srt_zip": null,
+      "resource_revision": 3,
+      "structure_sha256": "6915fed3ddf06f598e5cc90e2f6a14dab3314024b629513c14f1c93f19c9d9e8",
+      "baseline": {
+        "filename": "subtitles.police_unified.zh-Hans.3.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.police_unified.zh-Hans.3.sqlite.gz",
+        "sha256": "8f4b441d7a36148b7f7f8f881bf860494040f8bf8912ec79afecbef796c9ba8b",
+        "bytes": 113490205,
+        "from_revision": 3,
+        "to_revision": 3,
+        "uncompressed_bytes": 486453248
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hans",
+      "native_name": "简体中文",
+      "resource_id": "radio",
+      "audio_revision": "e7501f3622d07935732d6fb06067d975eab410ca4851ff2672329b38d91024e7",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 33728,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 33728
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hans.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hans.zip",
+        "sha256": "88aac687907384ac3c2b85d3c259a126a1fa636dc09db63655abcfedc39ff8bc",
+        "bytes": 133331490
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "4005d037f0f63029bc9d1328b2bbad46a84155b48ff1549ef421c60471006273",
+      "baseline": {
+        "filename": "subtitles.radio.zh-Hans.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.radio.zh-Hans.1.sqlite.gz",
+        "sha256": "489ecd0b70bdf83397055f0532d7cf7f4539062ffe6e70701360314672c8b915",
+        "bytes": 2827056,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 10018816
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hant",
+      "native_name": "繁體中文",
+      "resource_id": "music",
+      "audio_revision": "9b01fa1d9e953562a1a4ae23781e4aef63c2fef4512b3164ccfd41fd130b7821",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 33800,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 118,
+        "total": 33918
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hant.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hant.zip",
+        "sha256": "d2e48e3b3b4fc953c5509fac4be923d588a75b9abeedf74b084f2b5470549101",
+        "bytes": 133415349
+      },
+      "srt_zip": null,
+      "resource_revision": 4,
+      "structure_sha256": "87bea3f3acf1e5898912097e4a766280f1904c0a849e05ed71919c6ea468d7f0",
+      "baseline": {
+        "filename": "subtitles.music.zh-Hant.4.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.music.zh-Hant.4.sqlite.gz",
+        "sha256": "e58d6b1a906cd650ee29d0975f11fd04250423a1df8a3c9775cec4b7bfb4694c",
+        "bytes": 1987032,
+        "from_revision": 4,
+        "to_revision": 4,
+        "uncompressed_bytes": 6119424
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hant",
+      "native_name": "繁體中文",
+      "resource_id": "npc",
+      "audio_revision": "b3b6ed3954e3468a8e6184146488c3f056aecf55449cd9a16cf178ec9823e6f8",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 82134,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 82134
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hant.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hant.zip",
+        "sha256": "d2e48e3b3b4fc953c5509fac4be923d588a75b9abeedf74b084f2b5470549101",
+        "bytes": 133415349
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "b45091c537ce58110eff1dfd862e15c1194386866bc77f8f8fe14c8f0d9fabd1",
+      "baseline": {
+        "filename": "subtitles.npc.zh-Hant.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.npc.zh-Hant.1.sqlite.gz",
+        "sha256": "e51ba90e41215ed2f8a905e768a05c72ffa061d3f5ff61d425e183a5bfbfecd7",
+        "bytes": 15038064,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 46383104
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hant",
+      "native_name": "繁體中文",
+      "resource_id": "police_unified",
+      "audio_revision": "c9c53ff4116304484ac0b9423e689e4d6f33e620f801a46ae5db6e66f5bf2d25",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 1114648,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 1114648
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hant.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hant.zip",
+        "sha256": "d2e48e3b3b4fc953c5509fac4be923d588a75b9abeedf74b084f2b5470549101",
+        "bytes": 133415349
+      },
+      "srt_zip": null,
+      "resource_revision": 2,
+      "structure_sha256": "6915fed3ddf06f598e5cc90e2f6a14dab3314024b629513c14f1c93f19c9d9e8",
+      "baseline": {
+        "filename": "subtitles.police_unified.zh-Hant.2.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.police_unified.zh-Hant.2.sqlite.gz",
+        "sha256": "ff40dd880e0d59b5a5ce5c5c58a86d40fadf5df686f0254bf0b531eb79eeaa4d",
+        "bytes": 113559815,
+        "from_revision": 2,
+        "to_revision": 2,
+        "uncompressed_bytes": 486453248
+      },
+      "patches": []
+    },
+    {
+      "locale": "zh-Hant",
+      "native_name": "繁體中文",
+      "resource_id": "radio",
+      "audio_revision": "e7501f3622d07935732d6fb06067d975eab410ca4851ff2672329b38d91024e7",
+      "subtitle_revision": "1.3.0",
+      "tier": "approved",
+      "coverage": {
+        "approved": 33728,
+        "draft": 0,
+        "outdated": 0,
+        "untranslated": 0,
+        "total": 33728
+      },
+      "sqlite": null,
+      "bundle_zip": {
+        "filename": "pack.zh-Hant.zip",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/pack.zh-Hant.zip",
+        "sha256": "d2e48e3b3b4fc953c5509fac4be923d588a75b9abeedf74b084f2b5470549101",
+        "bytes": 133415349
+      },
+      "srt_zip": null,
+      "resource_revision": 1,
+      "structure_sha256": "4005d037f0f63029bc9d1328b2bbad46a84155b48ff1549ef421c60471006273",
+      "baseline": {
+        "filename": "subtitles.radio.zh-Hant.1.sqlite.gz",
+        "url": "https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.3.0/subtitles.radio.zh-Hant.1.sqlite.gz",
+        "sha256": "f73d2a46d31e8e5c4de98e741b29806f5a1b9d136172a79ee989da0661973878",
+        "bytes": 2829781,
+        "from_revision": 1,
+        "to_revision": 1,
+        "uncompressed_bytes": 10018816
+      },
+      "patches": []
+    }
+  ],
+  "update_format": 1,
+  "minimum_player_api": 1,
+  "locale_fallbacks": {
+    "zh-Hans": [],
+    "zh-Hant": [
+      "zh-Hans"
+    ],
+    "es-419": [
+      "es"
+    ],
+    "es": [],
+    "pt-BR": [],
+    "ja": [],
+    "ko": [],
+    "ar": [],
+    "fa": [],
+    "fr": [],
+    "de": [],
+    "ru": []
+  },
+  "locales": {
+    "ko": "한국어",
+    "ru": "Русский",
+    "zh-Hans": "简体中文",
+    "zh-Hant": "繁體中文"
+  }
+}

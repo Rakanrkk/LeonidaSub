@@ -13,13 +13,15 @@ path = "src/main.rs"
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
 leonida-db = { path = "../leonida-db" }
+leonida-pack = { path = "../leonida-pack" }
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
-object = { version = "0.41", default-features = false, features = ["read_core", "pe", "std"] }
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 toml_edit = "0.22"
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_System_Diagnostics_ToolHelp",

@@ -1,0 +1,74 @@
+# LeonidaSub — AI Agent Installation & Verification Guide
+
+Repository: https://github.com/Rakanrkk/LeonidaSub
+Releases: https://github.com/Rakanrkk/LeonidaSub/releases/latest
+
+## Goal
+Install or update LeonidaSub (4-channel real-time subtitles & tactical police dispatch HUD for GTA VI `1.0.2.1`) without GUI prompts, fetch requested language packs, and verify health with `doctor --json`.
+
+## 1. Detect Existing Launchers & Runtimes
+Run:
+```sh
+leonidasub-pack discover --json
+```
+Supported targets automatically detected:
+- **Windows**: `larp`, `Nerr`, `VODKA`, `Vodka-RDNA`, `VIctory`, `Bogdy's VIctory`, `ReVIctory`, `foxhound`, `darner`, `Kelvaroq`, `Kovak`, `MiniXS`, `Keystone`, `AmericasLauncher`, `VILauncher`, and pure `VISE` (`vise_core.dll` -> targets `plugins/`, never writes `mods/ViceHook.dll`).
+- **Linux / Steam Deck**: native `PengVIn` (`~/.config/PengVIn/config.toml` -> `<mods>/leonidasub/` + `.pengvin/state.toml`) and Wine/Proton prefixes (Steam, Flatpak, Lutris, Heroic, Bottles, umu, `$WINEPREFIX`).
+- **macOS Apple Silicon**: `Florida Driving Sim` and `WinMac`.
+
+## 2. Headless One-Shot Install
+
+### Linux / Steam Deck / macOS
+```sh
+curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/install.sh | sh -s -- --yes --json
+```
+Optional flags:
+- `--lang <locale,...>`: e.g. `--lang ko`, `--lang ru`, `--lang zh-Hant`
+- `--mods-folder <path>`: target a specific mods folder when multiple launchers exist
+- `--prefix <path>`: specify a Wine/Proton prefix
+- `--no-police`: omit the police scanner database
+
+### Windows (CLI)
+Download `LeonidaSub-windows-x64.zip`, extract, and run:
+```sh
+leonidasub-pack.exe install --yes --json
+```
+Or with explicit target and language pack:
+```sh
+leonidasub-pack.exe install "C:\path\to\mods" --yes --lang ko --json
+```
+Or via the Windows installer in silent mode:
+```sh
+LeonidaSub-Setup-windows-x64.exe --silent --dir "C:\path\to\mods" --lang ko --report result.json
+```
+
+## 3. Language Packs & Community Validation
+List installed and upstream language packs:
+```sh
+leonidasub-pack langs [db_dir] --json
+```
+Fetch or refresh base + community language packs:
+```sh
+leonidasub-pack fetch <db_dir> --lang ko,ru
+```
+Validate a community `.sqlite`, `<locale>/` directory, or `pack.<locale>.zip`:
+```sh
+leonidasub-pack verify-pack <path> --json
+```
+
+## 4. Verification & Diagnostics
+Verify installation health (must return `"healthy": true` and exit code `0`):
+```sh
+leonidasub-pack doctor [target_dir] --json
+```
+Export a sanitized diagnostic report (user home paths scrubbed):
+```sh
+leonidasub-pack diag [target_dir] --out LeonidaSub.diag.txt
+```
+
+## 5. Launcher-Specific Switches (Surface to User if Present in `hints`)
+- `ReVIctory`: requires `VICTORY_MODS=1`
+- `Nerr`: requires `LARP_LOAD_MODS=1`
+- `WinMac`: requires `WINMAC_MODS=1` (and `WINMAC_GPU=d3d12` for overlay)
+- `Wine/Proton`: `ViceHook.ini` needs `[overlay] in_frame=1` (added automatically unless user explicitly set `in_frame=0`)
+- Pure `VISE`: install into `plugins/`; do not place a second `ViceHook.dll` in `mods/`

@@ -94,14 +94,16 @@ fn cache_dir() -> Option<PathBuf> {
         .map(|path| path.join("LeonidaSub").join("downloads"))
 }
 
-pub(super) fn finish(manifest: &Manifest, police: bool) {
+pub(super) fn finish(manifest: &Manifest, police: bool, to_stderr: bool) {
     if let Some(cache) = cache_dir() {
         let hashes = manifest
             .targets(police)
             .flat_map(|target| &target.entry.sha256);
         if env::var_os("LEONIDASUB_SETUP").is_some() {
-            for hash in hashes {
-                println!("[cache] {hash}");
+            if !to_stderr {
+                for hash in hashes {
+                    println!("[cache] {hash}");
+                }
             }
         } else {
             for hash in hashes {
@@ -128,26 +130,32 @@ struct Progress {
     retries: usize,
     start: Instant,
     last: Instant,
+    to_stderr: bool,
 }
 
 impl Progress {
     fn report(&mut self) {
         let rate = self.received as f64 / self.start.elapsed().as_secs_f64();
-        if env::var_os("LEONIDASUB_SETUP").is_some() {
-            println!(
+        let line = if env::var_os("LEONIDASUB_SETUP").is_some() {
+            format!(
                 "[download] {} {} {} {:.0} {}",
                 self.received, self.total, self.local, rate, self.retries
-            );
+            )
         } else {
             const MIB: f64 = 1048576.0;
-            println!(
+            format!(
                 "[download] {:.1}/{:.1} MiB ({:.1} MiB local), {:.2} MiB/s, {} retries",
                 (self.received + self.local) as f64 / MIB,
                 self.total as f64 / MIB,
                 self.local as f64 / MIB,
                 rate / MIB,
                 self.retries
-            );
+            )
+        };
+        if self.to_stderr {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
         }
         self.last = Instant::now();
     }
@@ -310,7 +318,11 @@ fn validate_range(response: &ureq::Response, start: u64, end: u64, total: u64) -
     Ok(())
 }
 
-pub(super) fn fetch(manifest: &Manifest, targets: &[Target<'_>]) -> Result<Vec<Vec<u8>>> {
+pub(super) fn fetch(
+    manifest: &Manifest,
+    targets: &[Target<'_>],
+    to_stderr: bool,
+) -> Result<Vec<Vec<u8>>> {
     let mut data = targets
         .iter()
         .map(|t| vec![0; t.entry.compressed])
@@ -338,6 +350,7 @@ pub(super) fn fetch(manifest: &Manifest, targets: &[Target<'_>]) -> Result<Vec<V
             retries: 0,
             start: now,
             last: now,
+            to_stderr,
         }),
     };
     client.progress.lock().unwrap().report();

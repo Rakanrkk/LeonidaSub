@@ -13,6 +13,10 @@ use std::io::Write;
 use std::path::Path;
 
 pub fn run(archive: &Path, db: &Path) -> Result<()> {
+    run_with_progress(archive, db, false)
+}
+
+pub fn run_with_progress(archive: &Path, db: &Path, progress_to_stderr: bool) -> Result<()> {
     let dir = db.join("radio");
     let conn =
         Connection::open_with_flags(dir.join("tracks.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -29,10 +33,15 @@ pub fn run(archive: &Path, db: &Path) -> Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temp.0, &dest)?;
-    println!(
+    let msg = format!(
         "Indexed {} radio programs. Restart LeonidaSub to use them.",
         map.recordings.len()
     );
+    if progress_to_stderr {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
     Ok(())
 }
 

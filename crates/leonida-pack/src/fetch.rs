@@ -50,6 +50,41 @@ pub fn cmd_fetch(
     force: bool,
     extract_npc_fn: fn(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
+    cmd_fetch_with_progress(dst_dir, include_police, force, extract_npc_fn, false)
+}
+
+pub fn cmd_fetch_with_progress(
+    dst_dir: &Path,
+    include_police: bool,
+    force: bool,
+    extract_npc_fn: fn(&Path, &Path) -> Result<()>,
+    progress_to_stderr: bool,
+) -> Result<()> {
+    let emit = |line: &str| {
+        if progress_to_stderr {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
+    cmd_fetch_with_sink(
+        dst_dir,
+        include_police,
+        force,
+        extract_npc_fn,
+        progress_to_stderr,
+        &emit,
+    )
+}
+
+pub(crate) fn cmd_fetch_with_sink(
+    dst_dir: &Path,
+    include_police: bool,
+    force: bool,
+    extract_npc_fn: fn(&Path, &Path) -> Result<()>,
+    progress_to_stderr: bool,
+    emit: &(dyn Fn(&str) + Sync),
+) -> Result<()> {
     fs::create_dir_all(dst_dir)?;
 
     let manifest: Manifest = serde_json::from_str(include_str!("../subtitles.json"))?;
@@ -61,10 +96,10 @@ pub fn cmd_fetch(
         })
         .collect::<Vec<_>>();
     targets.sort_by_key(|target| std::cmp::Reverse(target.zip().comp_size));
-    let data = download::fetch(&manifest, &targets)?;
+    let data = download::fetch(&manifest, &targets, progress_to_stderr)?;
     let extract = |(target, bytes): (&Target<'_>, &Vec<u8>)| -> Result<()> {
         let name = target.destination();
-        println!("[extract] {name}");
+        emit(&format!("[extract] {name}"));
         let dst_path = dst_dir.join(name);
         fs::create_dir_all(dst_path.parent().unwrap())?;
         let (guard, file) = TempFileGuard::create(&dst_path)?;
@@ -97,11 +132,11 @@ pub fn cmd_fetch(
         })?;
     }
     drop(data);
-    println!("[verify]");
+    emit("[verify]");
     let db = SubtitleDatabase::open(dst_dir, "zh-Hans")?;
     verify_channels(&db.stats, include_police)?;
-    download::finish(&manifest, include_police);
-    println!(
+    download::finish(&manifest, include_police, progress_to_stderr);
+    emit(&format!(
         "Verified in {} ms: music={} ({} cues) | radio={} ({} cues) | npc={} ({} cues) | police={} ({})",
         db.stats.load_ms,
         db.stats.music_tracks,
@@ -112,7 +147,7 @@ pub fn cmd_fetch(
         db.stats.npc_cues,
         db.stats.police_loaded,
         db.stats.police_tracks,
-    );
+    ));
     Ok(())
 }
 

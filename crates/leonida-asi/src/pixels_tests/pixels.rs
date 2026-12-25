@@ -589,6 +589,7 @@ fn radio_and_dispatch_surround_dialogue_while_the_board_stays_clear_of_native_ba
 fn car_radio_and_dispatch_use_the_same_type_size_for_matching_lines() -> Result<()> {
     let mut snap = preview();
     let mut cfg = settings();
+    cfg.general.ui_language = "zh-Hans".into();
     snap.radio_caption.speaker = Some("警频".into());
     snap.radio_caption.translated = snap.police.caption_translated.clone();
     snap.radio_caption.source = snap.police.caption_source.clone();

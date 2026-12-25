@@ -1027,26 +1027,31 @@ impl Search {
     }
 }
 
+fn pengvin_config_from_dir(xdg_config: &Path) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
+    let config_path = xdg_config.join("PengVIn").join("config.toml");
+    let text = fs::read_to_string(&config_path).ok()?;
+    let parsed = text.parse::<toml::Value>().ok();
+    let game = parsed
+        .as_ref()
+        .and_then(|v| v.get("game"))
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from);
+    let mods = parsed
+        .as_ref()
+        .and_then(|v| v.get("title"))
+        .and_then(|v| v.get("mods"))
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from);
+    Some((game, mods))
+}
+
 pub fn discover_pengvin_in(xdg_config: &Path, xdg_data: &Path) -> Option<Installation> {
     let config_path = xdg_config.join("PengVIn").join("config.toml");
     let default_mods = xdg_data.join("PengVIn").join("mods");
     let has_binary = xdg_data.join("PengVIn/current/pengvin").is_file();
 
-    let (game, mods_root) = if let Ok(text) = fs::read_to_string(&config_path) {
-        let parsed = text.parse::<toml::Value>().ok();
-        let game = parsed
-            .as_ref()
-            .and_then(|v| v.get("game"))
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from);
-        let mods = parsed
-            .as_ref()
-            .and_then(|v| v.get("title"))
-            .and_then(|v| v.get("mods"))
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| default_mods.clone());
-        (game, mods)
+    let (game, mods_root) = if let Some((game, mods)) = pengvin_config_from_dir(xdg_config) {
+        (game, mods.unwrap_or_else(|| default_mods.clone()))
     } else if has_binary || regular(&default_mods, true) {
         (None, default_mods)
     } else {
@@ -1063,6 +1068,94 @@ pub fn discover_pengvin_in(xdg_config: &Path, xdg_data: &Path) -> Option<Install
         launcher: Some("PengVIn".to_string()),
         hints: Vec::new(),
     })
+}
+
+fn xdg_dirs_from_env() -> (Option<PathBuf>, Option<PathBuf>) {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let xdg_config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let xdg_data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    (xdg_config, xdg_data)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => absolute(a).ok() == absolute(b).ok(),
+    }
+}
+
+fn is_pengvin_mods_dir(root: &Path) -> bool {
+    if regular(&root.join(".pengvin"), true)
+        || regular(&root.join(PENGVIN_MOD_ID).join("mod.toml"), false)
+        || regular(&root.join(PENGVIN_MOD_ID).join(PENGVIN_LIBRARY), false)
+    {
+        return true;
+    }
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let dir = entry.path();
+            let manifest = dir.join("mod.toml");
+            if !regular(&dir, true) || !regular(&manifest, false) {
+                return false;
+            }
+            fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| text.parse::<toml::Value>().ok())
+                .is_some_and(|val| {
+                    val.get("library").and_then(|v| v.as_str()).is_some()
+                        || val.get("abi").and_then(|v| v.as_str()).is_some()
+                })
+        })
+}
+
+impl Search {
+    fn probe_explicit_pengvin(
+        &mut self,
+        root: &Path,
+        xdg_config: Option<&Path>,
+        xdg_data: Option<&Path>,
+    ) {
+        let configured = match (xdg_config, xdg_data) {
+            (Some(cfg), Some(data)) => {
+                discover_pengvin_in(cfg, data).map(|inst| (inst.mods, inst.game))
+            }
+            (Some(cfg), None) => {
+                pengvin_config_from_dir(cfg).and_then(|(game, mods)| mods.map(|m| (m, game)))
+            }
+            (None, Some(data)) => {
+                let default_mods = data.join("PengVIn").join("mods");
+                (data.join("PengVIn/current/pengvin").is_file() || regular(&default_mods, true))
+                    .then_some((default_mods, None))
+            }
+            (None, None) => None,
+        };
+        if let Some((mods_path, game)) = configured {
+            if same_dir(&mods_path, root) {
+                self.add_candidate(root.to_owned(), RuntimeKind::PengVIn, game);
+                return;
+            }
+            let child_mods = root.join("mods");
+            if regular(&child_mods, true) && same_dir(&mods_path, &child_mods) {
+                self.add_candidate(child_mods, RuntimeKind::PengVIn, game);
+                return;
+            }
+        }
+        if is_pengvin_mods_dir(root) {
+            self.add_candidate(root.to_owned(), RuntimeKind::PengVIn, None);
+            return;
+        }
+        let child_mods = root.join("mods");
+        if regular(&child_mods, true) && is_pengvin_mods_dir(&child_mods) {
+            self.add_candidate(child_mods, RuntimeKind::PengVIn, None);
+        }
+    }
 }
 
 fn write_atomic_regular(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1301,20 +1394,34 @@ pub fn orphan(path: &Path) -> std::result::Result<Option<Installation>, Discover
 }
 
 pub fn discover(explicit: Option<&Path>) -> std::result::Result<Vec<Installation>, DiscoveryError> {
-    let mut search = Search::default();
     if let Some(path) = explicit {
-        let root = absolute(path)?;
-        if !regular(&root, true) {
-            return Err(DiscoveryError::InvalidDirectory(path.to_owned()));
-        }
-        search.probe(&root);
-        if !root.join(HOOK).exists() && !is_pure_vise_dir(&root) {
-            search.children(&root);
-        }
+        let (xdg_config, xdg_data) = xdg_dirs_from_env();
+        discover_explicit_with_xdg(path, xdg_config.as_deref(), xdg_data.as_deref())
     } else {
+        let mut search = Search::default();
         search.system();
+        search.finish(None)
     }
-    search.finish(explicit)
+}
+
+fn discover_explicit_with_xdg(
+    path: &Path,
+    xdg_config: Option<&Path>,
+    xdg_data: Option<&Path>,
+) -> std::result::Result<Vec<Installation>, DiscoveryError> {
+    let mut search = Search::default();
+    let root = absolute(path)?;
+    if !regular(&root, true) {
+        return Err(DiscoveryError::InvalidDirectory(path.to_owned()));
+    }
+    search.probe(&root);
+    if !root.join(HOOK).exists() && !is_pure_vise_dir(&root) {
+        search.children(&root);
+    }
+    if search.candidates.is_empty() {
+        search.probe_explicit_pengvin(&root, xdg_config, xdg_data);
+    }
+    search.finish(Some(path))
 }
 
 #[cfg(windows)]
@@ -1586,6 +1693,64 @@ mod tests {
         assert!(found[0]
             .mods
             .ends_with(Path::new("Florida Driving Sim/mods/LeonidaSub")));
+    }
+
+    #[test]
+    fn explicit_discover_detects_pengvin_markers_and_rejects_empty_dir() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let empty = temp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(matches!(
+            discover(Some(&empty)),
+            Err(DiscoveryError::NotFoundInExplicit(_))
+        ));
+
+        let with_state = temp.path().join("pengvin-state");
+        fs::create_dir_all(with_state.join(".pengvin")).unwrap();
+        let found_state = discover(Some(&with_state)).unwrap();
+        assert_eq!(found_state.len(), 1);
+        assert_eq!(found_state[0].kind, RuntimeKind::PengVIn);
+        assert_eq!(found_state[0].mods, absolute(&with_state).unwrap());
+
+        let with_mod = temp.path().join("pengvin-mod");
+        fs::create_dir_all(with_mod.join(PENGVIN_MOD_ID)).unwrap();
+        fs::write(
+            with_mod.join(PENGVIN_MOD_ID).join("mod.toml"),
+            "name = \"LeonidaSub\"\nlibrary = \"libleonidasub_pengvin.so\"\nabi = \"1.8\"\n",
+        )
+        .unwrap();
+        let found_mod = discover(Some(&with_mod)).unwrap();
+        assert_eq!(found_mod.len(), 1);
+        assert_eq!(found_mod[0].kind, RuntimeKind::PengVIn);
+        assert_eq!(found_mod[0].mods, absolute(&with_mod).unwrap());
+    }
+
+    #[test]
+    fn explicit_discover_matches_pengvin_config_mods_without_markers() {
+        let temp = tempfile::tempdir().unwrap();
+        let xdg_config = temp.path().join("config");
+        let xdg_data = temp.path().join("data");
+        let mods_dir = temp.path().join("pengvin-mods");
+        let game_dir = temp.path().join("GTAVI");
+        fs::create_dir_all(xdg_config.join("PengVIn")).unwrap();
+        fs::create_dir_all(mods_dir.join("LeonidaSub/db")).unwrap();
+        fs::write(
+            xdg_config.join("PengVIn/config.toml"),
+            format!(
+                "game = {:?}\n[title]\nmods = {:?}\n",
+                game_dir.to_string_lossy(),
+                mods_dir.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let found =
+            discover_explicit_with_xdg(&mods_dir, Some(&xdg_config), Some(&xdg_data)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, RuntimeKind::PengVIn);
+        assert_eq!(found[0].mods, absolute(&mods_dir).unwrap());
+        assert_eq!(found[0].game, Some(game_dir));
     }
 
     #[test]

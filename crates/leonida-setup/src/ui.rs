@@ -83,6 +83,7 @@ fn tr<'a>(cn: &'a str, en: &'a str) -> &'a str {
     }
 }
 
+#[cfg(any(windows, test))]
 fn status(line: &str, chinese: bool) -> Option<(String, Option<usize>)> {
     let say = |cn: &'static str, en: &'static str| if chinese { cn } else { en };
     if line == "[verify]" {
@@ -153,6 +154,7 @@ fn status(line: &str, chinese: bool) -> Option<(String, Option<usize>)> {
     Some((text, Some(percent)))
 }
 
+#[cfg(windows)]
 fn fetch_matching_community_pack(db_dir: &std::path::Path) {
     let locale = ui_locale();
     if matches!(locale, Locale::En | Locale::ZhHans) {

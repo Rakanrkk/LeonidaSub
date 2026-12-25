@@ -55,6 +55,7 @@ fn client() -> Client {
             retries: 0,
             start: Instant::now(),
             last: Instant::now(),
+            to_stderr: false,
         }),
     }
 }

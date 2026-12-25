@@ -1,18 +1,23 @@
 use crate::hdr::DisplayColorInfo;
+use crate::lyrics::{
+    draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible, select_lyric_lines,
+    LyricMeasureInput, LyricsWindow,
+};
 use crate::overhead::{
     compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
     OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::PoliceView;
-use crate::text::{outline_color, TextEngine};
+use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
-use leonida_core::config::{LeonidaConfig, RenderBackend};
-use leonida_core::snapshot::HudSnapshot;
+use leonida_core::config::{LeonidaConfig, OverlayAnchor, RenderBackend};
+use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use windows::core::{s, w, Interface};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -163,6 +168,193 @@ struct TextureSlot {
 
 fn align16(v: u32) -> u32 {
     v.max(1).div_ceil(16) * 16
+}
+
+fn clamp_subrect(
+    sw: f32,
+    sh: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+) -> (u32, u32, u32, u32) {
+    let max_w = sw.max(1.0).ceil() as u32;
+    let max_h = sh.max(1.0).ceil() as u32;
+    let x0 = (left.floor().max(0.0) as u32).min(max_w.saturating_sub(1));
+    let y0 = (top.floor().max(0.0) as u32).min(max_h.saturating_sub(1));
+    let x1 = (right.ceil().max(0.0) as u32).clamp(x0 + 1, max_w);
+    let y1 = (bottom.ceil().max(0.0) as u32).clamp(y0 + 1, max_h);
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lyrics_panel(
+    ctx: &ID2D1DeviceContext,
+    text: &TextEngine,
+    display: &DisplayColorInfo,
+    panel: &LyricsPanelState,
+    cfg: &LeonidaConfig,
+    sw: f32,
+    sh: f32,
+    opacity: f32,
+) -> Result<()> {
+    let alpha = (panel.alpha * opacity).clamp(0.0, 1.0);
+    if alpha <= 0.01 {
+        return Ok(());
+    }
+    let music = &cfg.music;
+    let show_header = header_visible(panel, music);
+    let window = LyricsWindow::new(panel, music.max_visible_lines.max(1));
+    let has_lines = !window.lines.is_empty();
+    let top = (sh * 0.26).ceil();
+    let bottom = (sh * 0.69).floor();
+    let room = (bottom - top).max(1.0);
+    let header_pad = if show_header { 104.0 } else { 24.0 };
+    let footer_pad = 24.0;
+    let desired = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale.clamp(0.5, 2.5);
+    let hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
+    let pad_x = (8.0 * hud_scale).ceil();
+    let max_panel_w = (sw * 0.33) - 2.0 * pad_x;
+    let panel_w = (music.width_px.max(280.0) * hud_scale)
+        .min(max_panel_w)
+        .max(1.0);
+    let margin =
+        (music.right_margin_px * hud_scale).clamp(pad_x, (sw * 0.33 - panel_w - pad_x).max(pad_x));
+    let panel_x = sw - margin - panel_w;
+    let header_h = if show_header {
+        (header_pad * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
+    } else {
+        header_pad * hud_scale
+    };
+    let lyrics_y = (sh * 0.32)
+        .min(bottom - (260.0 + footer_pad) * hud_scale)
+        .max(top + header_h);
+    let lyrics_h = if has_lines {
+        (sh * 0.34)
+            .max(260.0 * hud_scale)
+            .min(bottom - lyrics_y - footer_pad * hud_scale)
+            .max(1.0)
+    } else {
+        0.0
+    };
+    let veil_rect = D2D_RECT_F {
+        left: (panel_x - 36.0 * hud_scale).max(0.0),
+        top: (lyrics_y - header_h).max(top),
+        right: sw,
+        bottom: (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom),
+    };
+    draw_contrast_veil(ctx, display, veil_rect, alpha)?;
+    if show_header {
+        draw_lyrics_header(
+            ctx,
+            text,
+            display,
+            &panel.track_title,
+            &panel.artist,
+            panel_x,
+            lyrics_y,
+            panel_w,
+            hud_scale,
+            alpha,
+        )?;
+    }
+    if has_lines {
+        let active_px = 28.0 * hud_scale;
+        let inactive_px = 22.0 * hud_scale;
+        let sub_px = 18.0 * hud_scale;
+        let mut prepared = Vec::with_capacity(window.lines.len());
+        let mut measured = Vec::with_capacity(window.lines.len());
+        for line in window.lines {
+            let (primary, secondary) =
+                select_lyric_lines(&line.source, &line.translated, music.display, true);
+            if primary.trim().is_empty() {
+                continue;
+            }
+            let is_active = window.active == Some(line.index);
+            let main_px = if is_active { active_px } else { inactive_px };
+            let family = if has_cjk(primary) {
+                text.ui_family()
+            } else {
+                text.english_family()
+            };
+            let fmt = text.create_format(
+                family,
+                main_px,
+                if is_active {
+                    TextEngine::weight_semibold()
+                } else {
+                    TextEngine::weight_normal()
+                },
+                false,
+                TextAlign::Right,
+                true,
+                false,
+            )?;
+            let main_layout = text.create_layout(primary, &fmt, panel_w, lyrics_h)?;
+            let (_, mh) = TextEngine::measure_layout(&main_layout);
+            let sub_layout = if let Some(sec) = secondary {
+                let sfamily = if has_cjk(sec) {
+                    text.ui_family()
+                } else {
+                    text.english_family()
+                };
+                let sfmt = text.create_format(
+                    sfamily,
+                    sub_px,
+                    TextEngine::weight_normal(),
+                    false,
+                    TextAlign::Right,
+                    true,
+                    false,
+                )?;
+                let sl = text.create_layout(sec, &sfmt, panel_w, lyrics_h)?;
+                let (_, sh_l) = TextEngine::measure_layout(&sl);
+                Some((sl, sh_l))
+            } else {
+                None
+            };
+            let total_h = mh
+                + sub_layout
+                    .as_ref()
+                    .map_or(0.0, |(_, h)| h + 4.0 * hud_scale);
+            measured.push(LyricMeasureInput {
+                index: line.index,
+                height: total_h,
+            });
+            prepared.push((main_layout, mh, sub_layout));
+        }
+        let placed = window.place(&measured, lyrics_h, hud_scale);
+        for (p, (main_layout, mh, sub_layout)) in placed.iter().zip(prepared.iter()) {
+            let line_alpha = (p.target_opacity * alpha).clamp(0.0, 1.0);
+            if line_alpha <= 0.01 {
+                continue;
+            }
+            let y = lyrics_y + p.top;
+            text.draw_outlined_layout(
+                ctx,
+                main_layout,
+                panel_x,
+                y,
+                display.hex(if p.is_active { 0xFAFAFA } else { 0xD2D4DC }, line_alpha),
+                outline_color(display, 0.85 * line_alpha),
+                (if p.is_active { 1.4 } else { 1.0 }) * hud_scale,
+                0.0,
+            )?;
+            if let Some((ref sl, _)) = sub_layout {
+                text.draw_outlined_layout(
+                    ctx,
+                    sl,
+                    panel_x,
+                    y + mh + 4.0 * hud_scale,
+                    display.hex(0xC8CBD4, 0.88 * line_alpha),
+                    outline_color(display, 0.78 * line_alpha),
+                    0.95 * hud_scale,
+                    0.0,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn hash_str(h: &mut std::collections::hash_map::DefaultHasher, s: &str) {
@@ -485,17 +677,101 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 row.switch.hash(&mut hasher);
             }
             let hash = hasher.finish();
+            let (_row_h, _first_y, panel_h) = crate::settings::panel_row_metrics(view.rows.len());
+            let scale = (sh / 1080.0)
+                .max(0.80)
+                .min(sw / (620.0 + 48.0))
+                .min(sh / (panel_h + 64.0));
+            let px = ((sw - 620.0 * scale) * 0.5).round();
+            let py = ((sh - panel_h * scale) * 0.5).round();
+            let pad = 8.0;
+            let (rx, ry, rw, rh) = clamp_subrect(
+                sw,
+                sh,
+                px - pad,
+                py - pad,
+                px + 620.0 * scale + pad,
+                py + panel_h * scale + pad,
+            );
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
-            if let Some((tex_id, tw, th)) =
-                self.sync_slot(key, hash, self.width, self.height, |ctx| {
-                    let text = unsafe { &*text_ptr };
-                    crate::settings::draw(ctx, text, &display, view, sw, sh)
-                })?
-            {
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let res = crate::settings::draw(ctx, text, &display, view, sw, sh);
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
                 active.insert(key);
-                self.ops
-                    .draw_image(tex_id, 0.0, 0.0, tw as f32 / sw, th as f32 / sh, 1.0);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
+            }
+        }
+
+        if snap.visible && panel_visible(&snap.lyrics, &cfg.music, opacity) {
+            let key = SlotKey::LyricsPanel;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            hash_str(&mut hasher, &snap.lyrics.station_name);
+            hash_str(&mut hasher, &snap.lyrics.track_title);
+            hash_str(&mut hasher, &snap.lyrics.artist);
+            snap.lyrics.active_index.hash(&mut hasher);
+            (cfg.music.display as u8).hash(&mut hasher);
+            cfg.music.show_header_card.hash(&mut hasher);
+            cfg.music.max_visible_lines.hash(&mut hasher);
+            cfg.music.width_px.to_bits().hash(&mut hasher);
+            cfg.music.right_margin_px.to_bits().hash(&mut hasher);
+            cfg.render.ui_scale.to_bits().hash(&mut hasher);
+            snap.lyrics.alpha.to_bits().hash(&mut hasher);
+            opacity.to_bits().hash(&mut hasher);
+            for line in &snap.lyrics.lines {
+                line.index.hash(&mut hasher);
+                hash_str(&mut hasher, &line.source);
+                hash_str(&mut hasher, &line.translated);
+                ((line.progress * 20.0) as u32).hash(&mut hasher);
+            }
+            let hash = hasher.finish();
+            let pad = 16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0);
+            let (rx, ry, rw, rh) = clamp_subrect(
+                sw,
+                sh,
+                sw * 0.67 - pad,
+                sh * 0.26 - pad,
+                sw,
+                sh * 0.69 + pad,
+            );
+            let display = self.display;
+            let text_ptr: *const TextEngine = &self.text;
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let res =
+                    draw_lyrics_panel(ctx, text, &display, &snap.lyrics, cfg, sw, sh, opacity);
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
+                active.insert(key);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
             }
         }
 
@@ -506,26 +782,56 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             police_view.hash(&mut hasher);
             let hash = hasher.finish();
+            let anchor = police_view.anchor();
+            let right = matches!(
+                anchor,
+                OverlayAnchor::TopRight | OverlayAnchor::BottomRight | OverlayAnchor::BelowWanted
+            );
+            let pad = 16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0);
+            let (left, right_x) = if right {
+                (sw * 0.67 - pad, sw)
+            } else {
+                (0.0, sw * 0.33 + pad)
+            };
+            let top = sh * if right { 0.26 } else { 0.155 } - pad;
+            let bottom =
+                sh * if anchor == OverlayAnchor::AboveMinimap {
+                    0.655
+                } else {
+                    0.69
+                } + pad;
+            let (rx, ry, rw, rh) = clamp_subrect(sw, sh, left, top, right_x, bottom);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
-            if let Some((tex_id, tw, th)) =
-                self.sync_slot(key, hash, self.width, self.height, |ctx| {
-                    let text = unsafe { &*text_ptr };
-                    crate::police::draw_tactical_board(
-                        ctx,
-                        text,
-                        &display,
-                        &police_view,
-                        sw,
-                        sh,
-                        cfg.render.ui_scale,
-                        0.0,
-                    )
-                })?
-            {
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let res = crate::police::draw_tactical_board(
+                    ctx,
+                    text,
+                    &display,
+                    &police_view,
+                    sw,
+                    sh,
+                    cfg.render.ui_scale,
+                    0.0,
+                );
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
                 active.insert(key);
-                self.ops
-                    .draw_image(tex_id, 0.0, 0.0, tw as f32 / sw, th as f32 / sh, 1.0);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
             }
         }
 
@@ -539,29 +845,56 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             hash_str(&mut hasher, &snap.police.caption_source);
             hash_str(&mut hasher, &snap.police.caption_translated);
             let hash = hasher.finish();
+            let px = sh / 1080.0;
+            let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
+            let top = if snap.radio_caption.visible {
+                sh * 0.70 - pad
+            } else {
+                sh - 69.0 * px - pad
+            };
+            let bottom = if has_caption {
+                sh
+            } else {
+                (sh * 942.0 / 1080.0).floor() + pad
+            };
+            let (rx, ry, rw, rh) =
+                clamp_subrect(sw, sh, sw * 0.21 - pad, top, sw * 0.79 + pad, bottom);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
-            if let Some((tex_id, tw, th)) =
-                self.sync_slot(key, hash, self.width, self.height, |ctx| {
-                    let text = unsafe { &*text_ptr };
-                    let broadcasts = crate::radio::Broadcasts {
-                        ctx,
-                        text,
-                        display: &display,
-                        width: sw,
-                        height: sh,
-                        ui_scale: cfg.render.ui_scale,
-                        native_size: snap.native_subtitle_size,
-                        cfg: &cfg.radio,
-                    };
-                    broadcasts.radio(&snap.radio_caption, opacity)?;
-                    broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px)?;
-                    Ok(())
-                })?
-            {
+            if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
+                let text = unsafe { &*text_ptr };
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                }
+                let broadcasts = crate::radio::Broadcasts {
+                    ctx,
+                    text,
+                    display: &display,
+                    width: sw,
+                    height: sh,
+                    ui_scale: cfg.render.ui_scale,
+                    native_size: snap.native_subtitle_size,
+                    cfg: &cfg.radio,
+                };
+                let res = broadcasts
+                    .radio(&snap.radio_caption, opacity)
+                    .and_then(|()| {
+                        broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px)
+                    });
+                unsafe {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                }
+                res
+            })? {
                 active.insert(key);
-                self.ops
-                    .draw_image(tex_id, 0.0, 0.0, tw as f32 / sw, th as f32 / sh, 1.0);
+                self.ops.draw_image(
+                    tex_id,
+                    rx as f32 / sw,
+                    ry as f32 / sh,
+                    tw as f32 / sw,
+                    th as f32 / sh,
+                    1.0,
+                );
             }
         }
 
@@ -594,28 +927,34 @@ mod tests {
         updates: usize,
         releases: usize,
         draws: usize,
+        last_dims: (i32, i32),
+        last_nonzero_pixels: usize,
     }
 
     impl VicehookTextureOps for MockOps {
         fn create_texture_from_pixels(
             &mut self,
-            _bgra: &[u32],
-            _width: i32,
-            _height: i32,
+            bgra: &[u32],
+            width: i32,
+            height: i32,
         ) -> Option<i32> {
             self.creates += 1;
             self.next_id += 1;
+            self.last_dims = (width, height);
+            self.last_nonzero_pixels = bgra.iter().filter(|&&p| p != 0).count();
             Some(self.next_id)
         }
 
         fn set_texture_pixels(
             &mut self,
             _texture: i32,
-            _bgra: &[u32],
-            _width: i32,
-            _height: i32,
+            bgra: &[u32],
+            width: i32,
+            height: i32,
         ) -> bool {
             self.updates += 1;
+            self.last_dims = (width, height);
+            self.last_nonzero_pixels = bgra.iter().filter(|&&p| p != 0).count();
             true
         }
 
@@ -710,6 +1049,100 @@ mod tests {
             renderer.render_frame(&snap, &cfg, 0.05)?;
         }
         assert_eq!(renderer.ops().releases, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn lyrics_panel_and_compact_slot_bounds_render_under_budget() -> Result<()> {
+        use leonida_core::panel::{PanelView, Row};
+        use leonida_core::snapshot::{LyricsLine, PoliceVisualState, RadioCaptionState};
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let cfg = LeonidaConfig::default();
+        let mut renderer = VicehookRenderer::new(MockOps::default(), 1920, 1080, &cfg)?;
+
+        let mut snap = HudSnapshot {
+            visible: true,
+            ..Default::default()
+        };
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.station_name = "Flash FM".into();
+        snap.lyrics.track_title = "Night Drive".into();
+        snap.lyrics.artist = "Vice Synth".into();
+        snap.lyrics.active_index = Some(0);
+        snap.lyrics.lines = vec![LyricsLine {
+            index: 0,
+            start_sec: 0.0,
+            end_sec: 5.0,
+            source: "Cruising down the neon strip".into(),
+            translated: "穿行在霓虹大道".into(),
+            is_active: true,
+            progress: 0.5,
+        }];
+        let t0 = std::time::Instant::now();
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        let lyrics_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (lw, lh) = renderer.ops().last_dims;
+        assert!(renderer.ops().creates == 1);
+        assert!(renderer.ops().last_nonzero_pixels > 0);
+        assert!(lw < 1000 && lh < 600, "lyrics slot too large: {lw}x{lh}");
+
+        snap.settings = Some(PanelView {
+            page: 0,
+            tabs: ["Channels", "Style", "Dispatch", "Advanced", "Keys"],
+            rows: vec![Row {
+                label: "Language",
+                language: String::new(),
+                value: "English".into(),
+                switch: None,
+            }],
+            selected: 0,
+            capturing: false,
+            notice: None,
+            close_key: "Esc".into(),
+            hints: vec![("Enter", "OK")],
+        });
+        let t1 = std::time::Instant::now();
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        let settings_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let (sw_dim, sh_dim) = renderer.ops().last_dims;
+        assert!(
+            sw_dim < 800 && sh_dim < 600,
+            "settings slot too large: {sw_dim}x{sh_dim}"
+        );
+
+        snap.police.visible = true;
+        snap.police.card_alpha = 1.0;
+        snap.police.visual_state = PoliceVisualState::VisualConfirmed;
+        snap.police.visual_headline = "Target sighted".into();
+        snap.police.location_text = Some("Ocean Beach".into());
+        let t2 = std::time::Instant::now();
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        let police_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        let (pw, ph) = renderer.ops().last_dims;
+        assert!(pw < 1000 && ph < 700, "police slot too large: {pw}x{ph}");
+
+        snap.radio_caption = RadioCaptionState {
+            visible: true,
+            alpha: 1.0,
+            station_name: "Flash FM".into(),
+            speaker: Some("DJ".into()),
+            source: "Good evening Vice City".into(),
+            translated: "罪恶都市晚上好".into(),
+            ..Default::default()
+        };
+        let t3 = std::time::Instant::now();
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        let radio_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        let (rw, rh) = renderer.ops().last_dims;
+        assert!(rw < 1300 && rh < 500, "radio slot too large: {rw}x{rh}");
+
+        eprintln!(
+            "compact slot timings (ms): lyrics={lyrics_ms:.2} ({lw}x{lh}), settings={settings_ms:.2} ({sw_dim}x{sh_dim}), police={police_ms:.2} ({pw}x{ph}), radio={radio_ms:.2} ({rw}x{rh})"
+        );
         Ok(())
     }
 }

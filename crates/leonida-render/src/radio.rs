@@ -91,6 +91,14 @@ pub(crate) struct Broadcasts<'a> {
     pub cfg: &'a RadioCaptionConfig,
 }
 
+pub(crate) fn dispatch_speaker(locale: leonida_core::i18n::Locale) -> &'static str {
+    match locale {
+        leonida_core::i18n::Locale::ZhHans => "警频",
+        leonida_core::i18n::Locale::ZhHant => "警頻",
+        other => other.text(leonida_core::i18n::Message::Police),
+    }
+}
+
 impl Broadcasts<'_> {
     pub fn radio(&self, state: &RadioCaptionState, opacity: f32) -> Result<()> {
         if !state.visible {
@@ -106,11 +114,7 @@ impl Broadcasts<'_> {
 
     pub fn dispatch(&self, view: &PoliceView, margin: f32) -> Result<()> {
         let (lines, opacity) = view.speech();
-        let speaker = if crate::text::has_cjk(lines.0) {
-            "警频"
-        } else {
-            view.locale().text(leonida_core::i18n::Message::Police)
-        };
+        let speaker = dispatch_speaker(view.locale());
         self.draw(Line {
             lines,
             speaker: Some(speaker),
@@ -265,5 +269,23 @@ mod tests {
             sanitize_speaker_label(Some("Lazlow"), "V-Rock"),
             Some("Lazlow")
         );
+    }
+
+    #[test]
+    fn dispatch_speaker_uses_locale_not_cjk_heuristic() {
+        use leonida_core::i18n::{Locale, Message};
+        assert_eq!(dispatch_speaker(Locale::ZhHans), "警频");
+        assert_eq!(dispatch_speaker(Locale::ZhHant), "警頻");
+        assert_eq!(
+            dispatch_speaker(Locale::De),
+            Locale::De.text(Message::Police)
+        );
+        assert_eq!(
+            dispatch_speaker(Locale::Ja),
+            Locale::Ja.text(Message::Police)
+        );
+        assert_ne!(dispatch_speaker(Locale::Ja), "警频");
+        assert_ne!(dispatch_speaker(Locale::De), "警频");
+        assert_ne!(dispatch_speaker(Locale::ZhHant), "警频");
     }
 }

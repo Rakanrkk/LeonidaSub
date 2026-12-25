@@ -156,6 +156,10 @@ impl<'a> PoliceView<'a> {
         self.locale
     }
 
+    pub(crate) fn anchor(&self) -> OverlayAnchor {
+        self.anchor
+    }
+
     pub(crate) fn visible(&self) -> bool {
         self.card_alpha > 0.0 || self.event_alpha > 0.0 || self.caption_alpha > 0.0
     }

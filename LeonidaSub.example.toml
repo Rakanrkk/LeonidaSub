@@ -84,7 +84,7 @@ caption_bottom_margin_px = 12.0  # Rendered range 7–32
 show_status_card = true
 show_major_event_banner = true
 # Keep the latest reports until updated, withdrawn or the pursuit ends.
-# 保留最近通报，直到情报更新、撤回或本轮追捕结束。设为 false 恢复定时清除。
+# Set to false to clear reports on a timer.
 keep_intel_until_clear = true
 # "top_left", "top_right", "bottom_left", "bottom_right", "above_minimap" or "below_wanted"
 anchor = "top_left"

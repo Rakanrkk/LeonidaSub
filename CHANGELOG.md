@@ -150,7 +150,7 @@ Close the game and run **`LeonidaSub-Setup-windows-x64.exe`** or `update-leonida
 
 ## v0.1.4 (2026-12-17)
 
-**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.4/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.md)
 
 ### Radio program matching and long broadcasts
 
@@ -166,9 +166,9 @@ Thanks to [@life2015](https://github.com/life2015) for the radio matching and ti
 
 - 修复超过两小时的电台节目因调台偏移被当作总时长而提前断字的问题。
 - 播放时钟暂时失效时隐藏字幕，不再跳回第一句，恢复后继续同步。
-- 新增可选离线命令 `leonidasub-pack index-radio`，生成 `radio/recordings.v1.json` 按录音条目哈希区分同长度新闻、广告、主持人串场与节目，避免复用流时漏字幕。详见[使用说明](README.zh-CN.md#可选修复--电台节目漏字幕)。
+- 新增可选离线命令 `leonidasub-pack index-radio`，生成 `radio/recordings.v1.json` 按录音条目哈希区分同长度新闻、广告、主持人串场与节目，避免复用流时漏字幕。详见[使用说明](README.md#可选修复--电台节目漏字幕)。
 
-**从 v0.1.3 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。更早版本请看[手动更新说明](README.zh-CN.md#更新与卸载)。
+**从 v0.1.3 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。更早版本请看[手动更新说明](README.md#更新与卸载)。
 
 感谢 [@life2015](https://github.com/life2015) 提交本次电台匹配与计时修复（[#6](https://github.com/Rakanrkk/LeonidaSub/pull/6)）。LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 `@jimokulou2-ops` 的 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 基础上开发。早期电台字幕来自 Richard 的 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH)。感谢字幕作者、译者和界面贡献者。[完整署名与上游说明](NOTICE.md#简体中文)
 
@@ -176,7 +176,7 @@ Thanks to [@life2015](https://github.com/life2015) for the radio matching and ti
 
 ## v0.1.3 (2026-12-14)
 
-**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.3/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.md)
 
 ![Dispatch details and the two radio caption positions](docs/assets/dispatch.png)
 
@@ -196,7 +196,7 @@ LeonidaSub builds on Richard Lew’s [GameSub / LocalizationPlus](https://github
 - 电台安静下来后，战术板保留本轮追捕中最近的有效情报。旧通报带时钟标记，紧急高亮和事件横幅仍会按时结束。更正或撤回只影响相关内容，消星后清空整板。
 - 同一车辆或人物分几次播报的描述可以合并，不同嫌疑人的信息分别显示。
 
-**从 v0.1.2 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。要恢复定时收板，在 `[police]` 中设 `keep_intel_until_clear = false`。更早版本请看[手动更新说明](README.zh-CN.md#更新与卸载)。
+**从 v0.1.2 升级**可运行 `update-leonidasub.bat`，保留原配置与字幕库。重启游戏或按 **Insert** 重载全部 ViceHook 插件。要恢复定时收板，在 `[police]` 中设 `keep_intel_until_clear = false`。更早版本请看[手动更新说明](README.md#更新与卸载)。
 
 LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 和 `@jimokulou2-ops` 的 [GameSub Overlay（GSO）](https://github.com/jimokulou2-ops/gamesub-overlay) 基础上开发。早期电台字幕来自 Richard 的 [GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH)。感谢字幕作者、译者和界面贡献者。[完整署名与上游说明](NOTICE.md#简体中文)
 
@@ -204,7 +204,7 @@ LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/l
 
 ## v0.1.2 (2026-12-14)
 
-**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.zh-CN.md)
+**[Windows x64 ZIP](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/LeonidaSub-windows-x64.zip)** · [SHA-256](https://github.com/Rakanrkk/LeonidaSub/releases/download/v0.1.2/SHA256SUMS.txt) · [English guide](README.md) · [中文安装说明](README.md)
 
 ![Dispatch board and radio layout](docs/assets/dispatch.png)
 
@@ -229,7 +229,7 @@ LeonidaSub 在 Richard Lew 的 [GameSub / LocalizationPlus](https://github.com/l
 - 警频按实际播放进度出字幕。战术板只在有补充情报时展开，避让状态条和小地图，警星沿用原版。位置、车辆、多人衣着和增援按通报更新，过期收起。
 - 修复路人旧字幕残留、电台迟到编号漏匹配、间奏高亮和暂停残影。优化加载途中热重载，允许缺少 `gameInView` 的 ViceHook 加载。各频道独立选择可用语言。
 
-**首次安装**请按[插件清单](README.zh-CN.md#安装)复制六个文件，运行 `install-subtitles.bat`，选 **1** 安装四路字幕。**End** 开关预览。
+**首次安装**请按[插件清单](README.md#安装)复制六个文件，运行 `install-subtitles.bat`，选 **1** 安装四路字幕。**End** 开关预览。
 
 **旧版升级**请单独解压后手动替换 ASI、安装程序、两个批处理文件和示例配置，保留自己的 `LeonidaSub.toml` 和字幕库。旧版更新器可能覆盖其他同名文件。重启游戏或在游玩时按 **Insert** 重载所有 ViceHook 插件。
 

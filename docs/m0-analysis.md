@@ -114,7 +114,7 @@ type FindPedsInSphereFn = unsafe extern "C" fn(
 
 `PedSphereHit` 在 Win64 上占 16 字节。当前插件通过 `GET_PED_NEARBY_PEDS` 获取附近人物，跳过已由[警频](police.md)接管的语音。开启 `npc.require_line_of_sight` 时对候选人物分帧检查视线。
 
-早期探针调用 `GET_PED_BONE_COORDS`（`0x4BCBF70 → 0x4BEA2A0 → 0xA8D6A0 → 0x6E840`）并传入骨骼标签 `0x796E` 时，返回点相对实体高度差为零。当前实现先在玩家模型上用 `GET_ENTITY_BONE_INDEX_BY_NAME`（`0x3C09B00`，ID `0x3893EDB145357016`）尝试 `SKEL_Head` 的完整与部分 JOAAT 值，再尝试 `IK_Head`。首个满足 `0.30 m < dz < 1.25 m` 的索引被缓存，未命中时使用 218。
+早期探针调用 `GET_PED_BONE_COORDS`（`0x4BCBF70 → 0x4BEA2A0 → 0xA8D6A0 → 0x6E840`）并传入骨骼标签 `0x796E` 时，返回点相对实体高度差为零。当前实现先在玩家模型上用 `GET_ENTITY_BONE_INDEX_BY_NAME`（`0x3C09B00`，ID `0x3893EDB145357016`）尝试 `SKEL_Head` 的完整与部分 JOAAT 值，再尝试 `IK_Head`。第一个满足 `0.30 m < dz < 1.25 m` 的索引被缓存，未命中时使用 218。
 
 - 通过 `CPed` 虚表 `+0xA8` 取骨架，用 `skel + 0x1D4` 的数量检查索引。随后调用 `GetBoneWorldPos`（`0x4FB4F10`，由 `0x5DAADAE + 0x30` 的跳转定位）。
 - 取不到坐标时尝试 `GET_WORLD_POSITION_OF_ENTITY_BONE`（`0x3C0CCF0 → 0x5DAAD60`，ID `0xCB97E35A7D305AF1`），再尝试实体位置上移 0.72 米。

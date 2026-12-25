@@ -125,6 +125,31 @@ fn replace_known_charwise(input: &str, norm_needle: &str, replacement: &str) -> 
     out
 }
 
+fn scan_username_end(chars: &[char], start: usize) -> usize {
+    let mut scan = start;
+    while scan < chars.len()
+        && !matches!(
+            chars[scan],
+            '\\' | '/' | '\t' | '\r' | '\n' | '"' | '\'' | ',' | ';' | ')' | ']' | '}'
+        )
+    {
+        scan += 1;
+    }
+    if scan < chars.len() && matches!(chars[scan], '\\' | '/') {
+        return scan;
+    }
+    let mut end = start;
+    while end < chars.len()
+        && !matches!(
+            chars[end],
+            '\\' | '/' | ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ',' | ';' | ')' | ']' | '}'
+        )
+    {
+        end += 1;
+    }
+    end
+}
+
 fn scrub_user_home_prefix(text: &str, prefix: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let norm: Vec<char> = chars
@@ -161,29 +186,10 @@ fn scrub_user_home_prefix(text: &str, prefix: &str) -> String {
                     out.truncate(out.len() - remove_len);
                 }
             }
-            let mut match_start = i + p_chars.len();
-            while match_start < chars.len()
-                && !matches!(
-                    chars[match_start],
-                    '\\' | '/'
-                        | ' '
-                        | '\t'
-                        | '\r'
-                        | '\n'
-                        | '"'
-                        | '\''
-                        | ','
-                        | ';'
-                        | ')'
-                        | ']'
-                        | '}'
-                )
-            {
-                match_start += 1;
-            }
-            if match_start > i + p_chars.len() {
+            let match_end = scan_username_end(&chars, i + p_chars.len());
+            if match_end > i + p_chars.len() {
                 out.push_str("<USER_HOME>");
-                i = match_start;
+                i = match_end;
                 continue;
             }
         }
@@ -214,26 +220,7 @@ fn scrub_windows_drive_users(text: &str) -> String {
             if out.ends_with("\\\\?\\") {
                 out.truncate(out.len() - 4);
             }
-            let mut end = i + 9;
-            while end < chars.len()
-                && !matches!(
-                    chars[end],
-                    '\\' | '/'
-                        | ' '
-                        | '\t'
-                        | '\r'
-                        | '\n'
-                        | '"'
-                        | '\''
-                        | ','
-                        | ';'
-                        | ')'
-                        | ']'
-                        | '}'
-                )
-            {
-                end += 1;
-            }
+            let end = scan_username_end(&chars, i + 9);
             if end > i + 9 {
                 out.push_str("<USER_HOME>");
                 i = end;
@@ -248,11 +235,19 @@ fn scrub_windows_drive_users(text: &str) -> String {
 
 pub fn sanitize_text(raw: &str, known_paths: &[(&str, &str)]) -> String {
     let mut text = raw.to_string();
+    let env_homes: Vec<String> = ["USERPROFILE", "HOME"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .filter(|v| !v.trim().is_empty())
+        .collect();
     let mut sorted: Vec<(&str, &str)> = known_paths
         .iter()
         .copied()
         .filter(|(p, _)| !p.trim().is_empty())
         .collect();
+    for home in &env_homes {
+        sorted.push((home.as_str(), "<USER_HOME>"));
+    }
     sorted.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
     for (path, label) in sorted {
@@ -377,6 +372,18 @@ mod tests {
         assert!(!out.contains(r"\\?\"), "{out}");
         assert!(out.contains("<USER_HOME>"), "{out}");
         assert!(out.contains("<MODS_DIR>"), "{out}");
+    }
+
+    #[test]
+    fn sanitize_scrubs_usernames_with_spaces() {
+        let raw = r"Win: C:\Users\John Doe\AppData\Local\x.log and Mac: /Users/Jane Smith/Library/Logs/y.log";
+        let out = sanitize_text(raw, &[]);
+        assert!(!out.contains("John"), "{out}");
+        assert!(!out.contains("Doe"), "{out}");
+        assert!(!out.contains("Jane"), "{out}");
+        assert!(!out.contains("Smith"), "{out}");
+        assert!(out.contains(r"<USER_HOME>\AppData\Local\x.log"), "{out}");
+        assert!(out.contains("<USER_HOME>/Library/Logs/y.log"), "{out}");
     }
 
     #[test]

@@ -5,6 +5,8 @@
 *.md text eol=lf
 *.py text eol=lf
 *.yml text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
 *.bat text eol=crlf
 *.svg text eol=lf
 *.png binary

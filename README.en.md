@@ -70,7 +70,7 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
-3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (42 options).
+3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (43 options).
 
 > **Offline & Unstable-Network Reuse**: On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
 
@@ -166,7 +166,7 @@ Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, P
 
 ### 15 UI & Dispatch Card Languages
 
-All 5 settings pages (42 options), the top-left dispatch card (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major alerts), installer dialogs, and diagnostics support 15 languages (following your OS language by default, or selectable in the first panel row):
+All 5 settings pages (43 options), the top-left dispatch card (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major alerts), installer dialogs, and diagnostics support 15 languages (following your OS language by default, or selectable in the first panel row):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -205,7 +205,7 @@ Building a translation pack for another language? Run `leonidasub-pack verify-pa
 | Key / Input | Action |
 | --- | --- |
 | `\` (Backslash) | Open or close the 5-page [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
-| **Gamepad (panel open only)** | `D-Pad Up/Down` select rows, `D-Pad Left/Right` adjust, `LB` / `RB` switch tabs, `A` (Cross) confirm, `B` (Circle) back/close; completely untouched while closed so driving and aiming are never affected |
+| **Gamepad Open & Nav** | **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`, "bumpers + down/subtitles"; change preset or disable under **Shortcuts → Gamepad open**) opens or closes the settings panel anytime; while open, `D-Pad Up/Down` selects rows, `D-Pad Left/Right` adjusts, `LB` / `RB` switches tabs, `A` (Cross) confirms, and `B` (Circle) goes back/closes; completely untouched while closed |
 | **PengVIn Menu** | On native Linux `PengVIn`, options and keybinds are also available under **Settings → PengVIn → Mods → LeonidaSub** |
 | `End` | Toggle 4-channel layout preview |
 | `;` (Semicolon) | Cycle installed subtitle languages (including `en` English SDH) |

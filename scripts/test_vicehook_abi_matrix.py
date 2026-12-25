@@ -363,6 +363,56 @@ def child_full():
     assert not smoke_asi.overlay_visible(ui, target, 1920, 1080), "Gamepad input while closed opened panel!"
     print("  [PASS] gamepad presses ignored while panel closed", flush=True)
 
+    # 2b. Default gamepad chord (0x0302 = LB + RB + D-Pad Down) opens/closes panel via getPadState
+    st_before_chord = full_stats()
+    hook.set_pad_buttons(0x0302)
+    run_until(
+        plugin,
+        "gamepad chord 0x0302 opens settings panel & pushes inputOwner",
+        lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080)
+        and full_stats()["live_owners"] == 1
+        and full_stats()["owner_push"] == st_before_chord["owner_push"] + 1,
+    )
+    for _ in range(5):
+        step(plugin)
+        time.sleep(0.012)
+    st_held = full_stats()
+    assert smoke_asi.overlay_visible(ui, target, 1920, 1080), "Held gamepad chord closed settings panel!"
+    assert (
+        st_held["live_owners"] == 1
+        and st_held["owner_push"] == st_before_chord["owner_push"] + 1
+        and st_held["owner_pop"] == st_before_chord["owner_pop"]
+    ), f"Held gamepad chord double-toggled inputOwner: {st_held}"
+    print("  [PASS] held gamepad chord 0x0302 keeps panel open without double-toggling", flush=True)
+
+    hook.set_pad_buttons(0)
+    step(plugin)
+    hook.set_pad_buttons(0x0302)
+    run_until(
+        plugin,
+        "re-pressing gamepad chord 0x0302 closes panel & pops inputOwner",
+        lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080)
+        and full_stats()["live_owners"] == 0
+        and full_stats()["owner_pop"] == st_before_chord["owner_pop"] + 1,
+    )
+    hook.set_pad_buttons(0)
+    step(plugin)
+
+    pad_tap(plugin, 0x0302)
+    run_until(
+        plugin,
+        "gamepad chord 0x0302 reopens panel",
+        lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080)
+        and full_stats()["live_owners"] == 1,
+    )
+    pad_tap(plugin, 0x2000)
+    run_until(
+        plugin,
+        "gamepad B closes chord-opened panel & balances inputOwnerPop",
+        lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080)
+        and full_stats()["live_owners"] == 0,
+    )
+
     # 3. Abnormal close paths: Esc, hotkey, unload while open -> zero inputOwner leak
     # 3a. Esc close
     hook.hotkey(220)

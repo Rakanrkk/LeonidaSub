@@ -703,6 +703,7 @@ mod unix_ui {
     use std::io::{self, Write};
     use std::process::Command;
 
+    #[cfg(not(target_os = "macos"))]
     fn has_cmd(name: &str) -> bool {
         Command::new("which")
             .arg(name)
@@ -714,14 +715,13 @@ mod unix_ui {
         #[cfg(target_os = "macos")]
         {
             let script = format!(
-                "display dialog {:?} with title {:?} buttons {{\"Cancel\", \"Install\"}} default button \"Install\"",
-                text, title
+                "display dialog {text:?} with title {title:?} buttons {{\"Cancel\", \"Install\"}} default button \"Install\""
             );
-            return Command::new("osascript")
+            Command::new("osascript")
                 .args(["-e", &script])
                 .status()
                 .ok()
-                .map(|s| s.success());
+                .map(|s| s.success())
         }
         #[cfg(target_os = "linux")]
         {

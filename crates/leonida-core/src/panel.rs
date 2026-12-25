@@ -46,6 +46,7 @@ enum Item {
     ExportDiag,
     AutoUpdate,
     CheckUpdate,
+    GamepadPanel,
     Binding(Action),
     Reset,
 }
@@ -76,6 +77,7 @@ const PAGES: [&[Item]; TABS.len()] = [
     ],
     &[
         Binding(Action::Panel),
+        GamepadPanel,
         Binding(Action::Toggle),
         Binding(Action::Bilingual),
         Binding(Action::Language),
@@ -358,11 +360,13 @@ impl Settings {
         } else {
             hints.push(("End", t(M::Page)));
             hints.push(("PgUp / PgDn", t(M::Move)));
-            hints.push(if TABS[self.page] == M::Keys {
-                ("=", t(M::Assign))
-            } else {
-                ("− / =", t(M::Change))
-            });
+            hints.push(
+                if TABS[self.page] == M::Keys && matches!(self.item(), Binding(_) | Reset) {
+                    ("=", t(M::Assign))
+                } else {
+                    ("− / =", t(M::Change))
+                },
+            );
         }
         PanelView {
             close_key: cfg.hotkeys.chord(Action::Panel).label(),
@@ -492,6 +496,10 @@ impl Item {
             }
             Count => cfg.npc.max_simultaneous = increment(cfg.npc.max_simultaneous, 4),
             Lines => cfg.music.max_visible_lines = increment(cfg.music.max_visible_lines, 9),
+            GamepadPanel => {
+                use crate::controls::PANEL_PAD_PRESETS;
+                cycle(&mut cfg.hotkeys.panel_pad_mask, &PANEL_PAD_PRESETS, forward);
+            }
             Binding(_) | Reset | RequireAlt | ExportDiag | CheckUpdate => (),
         }
     }
@@ -620,6 +628,14 @@ impl Item {
                 .into(),
             ),
             CheckUpdate => (M::CheckUpdate, "↗".into()),
+            GamepadPanel => (
+                M::GamepadPanel,
+                if cfg.hotkeys.panel_pad_mask == 0 {
+                    t(M::Off).into()
+                } else {
+                    crate::controls::format_pad_chord(cfg.hotkeys.panel_pad_mask)
+                },
+            ),
             Binding(action) => (
                 match action {
                     Action::Panel => M::Panel,

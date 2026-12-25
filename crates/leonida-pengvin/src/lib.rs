@@ -9,8 +9,9 @@ pub mod updater;
 use abi::{
     ActionDesc, ActionId, ConfigId, HostApi, HostHandle, KeyChord, LogLevel, ModCallbacks, Overlay,
     Pad, PadChord, Utf8, BLOCK_KEYBOARD, BLOCK_PAD_NAV, MOD_ALT, MOD_CTRL, MOD_SHIFT, PAD_A, PAD_B,
-    PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_LEFT_SHOULDER, PAD_NAV_MASK,
-    PAD_RIGHT_SHOULDER, VK_END, VK_NEXT, VK_OEM_1, VK_OEM_5, VK_PRIOR,
+    PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_LEFT_SHOULDER, PAD_MENU,
+    PAD_NAV_MASK, PAD_RIGHT_SHOULDER, PAD_VIEW, PAD_X, PAD_Y, VK_END, VK_NEXT, VK_OEM_1, VK_OEM_5,
+    VK_PRIOR,
 };
 use host::PengvinHost;
 use hud::PengvinHud;
@@ -667,6 +668,24 @@ impl PluginState {
         let mut rt = self.runtime.lock();
         let prev = rt.last_pad_buttons;
         rt.last_pad_buttons = pad.buttons;
+        let prev_xi = map_pengvin_pad_to_xinput(prev);
+        let curr_xi = map_pengvin_pad_to_xinput(pad.buttons);
+        if leonida_core::controls::pad_chord_triggered(
+            prev_xi,
+            curr_xi,
+            rt.config.hotkeys.panel_pad_mask,
+        ) {
+            if rt.settings.open {
+                rt.settings.dismiss();
+            } else {
+                rt.settings.open = true;
+            }
+            rt.panel_notice = None;
+            let handle = self.host.handle();
+            let raw = handle.raw();
+            (raw.input.focus)(raw.input.ctx, rt.settings.open);
+            return PAD_NAV_MASK;
+        }
         if !rt.settings.open {
             return 0;
         }
@@ -948,6 +967,35 @@ fn map_pengvin_mods(modifiers: u8) -> u8 {
         mods |= ALT;
     }
     mods
+}
+
+fn map_pengvin_pad_to_xinput(buttons: u32) -> u16 {
+    use leonida_core::controls::{
+        XINPUT_A, XINPUT_B, XINPUT_BACK, XINPUT_DPAD_DOWN, XINPUT_DPAD_LEFT, XINPUT_DPAD_RIGHT,
+        XINPUT_DPAD_UP, XINPUT_LEFT_SHOULDER, XINPUT_RIGHT_SHOULDER, XINPUT_START, XINPUT_X,
+        XINPUT_Y,
+    };
+    const MAP: [(u32, u16); 12] = [
+        (PAD_DPAD_UP, XINPUT_DPAD_UP),
+        (PAD_DPAD_DOWN, XINPUT_DPAD_DOWN),
+        (PAD_DPAD_LEFT, XINPUT_DPAD_LEFT),
+        (PAD_DPAD_RIGHT, XINPUT_DPAD_RIGHT),
+        (PAD_MENU, XINPUT_START),
+        (PAD_VIEW, XINPUT_BACK),
+        (PAD_LEFT_SHOULDER, XINPUT_LEFT_SHOULDER),
+        (PAD_RIGHT_SHOULDER, XINPUT_RIGHT_SHOULDER),
+        (PAD_A, XINPUT_A),
+        (PAD_B, XINPUT_B),
+        (PAD_X, XINPUT_X),
+        (PAD_Y, XINPUT_Y),
+    ];
+    let mut out = 0u16;
+    for (src, dst) in MAP {
+        if (buttons & src) != 0 {
+            out |= dst;
+        }
+    }
+    out
 }
 
 fn spawn_db_loader(
@@ -1775,6 +1823,428 @@ mod tests {
             ov_state.draw_calls.load(Ordering::Relaxed) > 0,
             "Expected non-zero canvas_draw calls for settings panel"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn on_gamepad_chord_toggles_settings_panel_on_rising_edge() {
+        unsafe extern "C" fn log(_: usize, _: u8, _: Utf8) {}
+        unsafe extern "C" fn toast(_: usize, _: Utf8, _: u32) {}
+        unsafe extern "C" fn reg_action(_: usize, _: *const ActionDesc) -> ActionId {
+            1
+        }
+        unsafe extern "C" fn reg_bool(
+            _: usize,
+            _: Utf8,
+            _: Utf8,
+            _: Utf8,
+            _: bool,
+            _: Option<ConfigBoolFn>,
+            _: usize,
+        ) -> ConfigId {
+            1
+        }
+        unsafe extern "C" fn reg_int(
+            _: usize,
+            _: Utf8,
+            _: Utf8,
+            _: Utf8,
+            _: i64,
+            _: i64,
+            _: i64,
+            _: i64,
+            _: Option<ConfigIntFn>,
+            _: usize,
+        ) -> ConfigId {
+            1
+        }
+        unsafe extern "C" fn reg_float(
+            _: usize,
+            _: Utf8,
+            _: Utf8,
+            _: Utf8,
+            _: f64,
+            _: f64,
+            _: f64,
+            _: f64,
+            _: Option<ConfigFloatFn>,
+            _: usize,
+        ) -> ConfigId {
+            1
+        }
+        unsafe extern "C" fn reg_choice(
+            _: usize,
+            _: Utf8,
+            _: Utf8,
+            _: Utf8,
+            _: *const Utf8,
+            _: usize,
+            _: u32,
+            _: Option<ConfigChoiceFn>,
+            _: usize,
+        ) -> ConfigId {
+            1
+        }
+        unsafe extern "C" fn reg_button(
+            _: usize,
+            _: Utf8,
+            _: Utf8,
+            _: Utf8,
+            _: Option<ConfigButtonFn>,
+            _: usize,
+        ) -> ConfigId {
+            1
+        }
+        extern "C" fn get_bool(_: usize, _: ConfigId) -> bool {
+            true
+        }
+        extern "C" fn set_bool(_: usize, _: ConfigId, _: bool) -> bool {
+            true
+        }
+        extern "C" fn get_int(_: usize, _: ConfigId) -> i64 {
+            0
+        }
+        extern "C" fn set_int(_: usize, _: ConfigId, _: i64) -> bool {
+            true
+        }
+        extern "C" fn get_float(_: usize, _: ConfigId) -> f64 {
+            0.0
+        }
+        extern "C" fn set_float(_: usize, _: ConfigId, _: f64) -> bool {
+            true
+        }
+        extern "C" fn get_choice(_: usize, _: ConfigId) -> u32 {
+            0
+        }
+        extern "C" fn set_choice(_: usize, _: ConfigId, _: u32) -> bool {
+            true
+        }
+        unsafe extern "C" fn resolve(_: Utf8) -> u64 {
+            0
+        }
+        extern "C" fn exists(_: u64) -> bool {
+            false
+        }
+        unsafe extern "C" fn invoke(
+            _: u64,
+            _: *const u64,
+            _: usize,
+            _: *mut u64,
+            _: usize,
+        ) -> bool {
+            false
+        }
+        extern "C" fn on_script_thread() -> bool {
+            true
+        }
+        extern "C" fn script_thread() -> usize {
+            0
+        }
+        unsafe extern "C" fn mem_read(_: usize, _: *mut u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn mem_write(_: usize, _: *const u8, _: usize) -> bool {
+            false
+        }
+        extern "C" fn mem_is_readable(_: usize, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn mem_find(_: usize, _: usize, _: Utf8) -> usize {
+            0
+        }
+        unsafe extern "C" fn mem_call(
+            _: usize,
+            _: *const u64,
+            _: usize,
+            _: *mut u64,
+            _: *mut u32,
+        ) -> bool {
+            false
+        }
+        extern "C" fn tls_block() -> usize {
+            0
+        }
+        extern "C" fn win32_tid() -> u32 {
+            1
+        }
+        unsafe extern "C" fn stage_patch(
+            _: usize,
+            _: usize,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn stage_entry(
+            _: usize,
+            _: usize,
+            _: *const u8,
+            _: usize,
+            _: Option<unsafe extern "C" fn(usize, *mut u8)>,
+            _: Option<unsafe extern "C" fn(usize, *mut u8)>,
+            _: usize,
+            _: *const u64,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn stage_call(
+            _: usize,
+            _: usize,
+            _: usize,
+            _: Option<unsafe extern "C" fn(usize, *mut u8)>,
+            _: Option<unsafe extern "C" fn(usize, *mut u8)>,
+            _: usize,
+            _: *const u64,
+            _: bool,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn install_detour(
+            _: usize,
+            _: usize,
+            _: *const u8,
+            _: usize,
+            _: usize,
+            _: *mut usize,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn remove_detour(_: usize, _: usize) -> bool {
+            false
+        }
+        extern "C" fn trampoline_for(_: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn alloc_near_stub(_: *const u8, _: usize) -> usize {
+            0
+        }
+        extern "C" fn focus(ctx: usize, active: bool) -> bool {
+            let flag = unsafe { &*(ctx as *const AtomicBool) };
+            flag.store(active, Ordering::SeqCst);
+            true
+        }
+        extern "C" fn block_title(_: usize, _: u32) {}
+        extern "C" fn is_key_down(_: u8) -> bool {
+            false
+        }
+        unsafe extern "C" fn pad_state(_: u32, _: *mut Pad) -> bool {
+            false
+        }
+        extern "C" fn pad_vendor(_: u32) -> u8 {
+            0
+        }
+        unsafe extern "C" fn pointer_pos(_: *mut f32, _: *mut f32) -> bool {
+            false
+        }
+        extern "C" fn set_cursor_visible(_: usize, _: bool) {}
+        extern "C" fn window_focused() -> bool {
+            true
+        }
+        unsafe extern "C" fn is_down(_: usize, _: ActionId) -> bool {
+            false
+        }
+        unsafe extern "C" fn get_binding(
+            _: usize,
+            _: ActionId,
+            _: *mut KeyChord,
+            _: *mut PadChord,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn format_binding(_: usize, _: ActionId, _: *mut u8, _: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn run_guarded(
+            _: usize,
+            _: unsafe extern "C" fn(usize),
+            _: usize,
+            _: *mut u32,
+            _: *mut usize,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn current_script_thread(_: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn register_script_observer(
+            _: usize,
+            _: Option<unsafe extern "C" fn(usize, usize, u32) -> bool>,
+            _: usize,
+        ) -> u64 {
+            0
+        }
+        unsafe extern "C" fn unregister_script_observer(_: usize, _: u64) -> bool {
+            false
+        }
+        unsafe extern "C" fn patch_live(
+            _: usize,
+            _: usize,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> bool {
+            false
+        }
+        unsafe extern "C" fn output_size(_: usize, w: *mut u32, h: *mut u32) {
+            *w = 1920;
+            *h = 1080;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "leonidasub_pengvin_pad_chord_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("LeonidaSub.toml"),
+            "[general]\nauto_update = \"off\"\n",
+        )
+        .unwrap();
+        let root_str = root.to_string_lossy().into_owned();
+        let focus_active = AtomicBool::new(false);
+
+        let host_api = HostApi {
+            abi_version: ABI_VERSION,
+            size: std::mem::size_of::<HostApi>() as u32,
+            title_base: 0,
+            title_image_size: 0,
+            title_timestamp: 0,
+            mod_id: Utf8::new("leonidasub"),
+            data_dir: Utf8::new(&root_str),
+            ctx: 0,
+            log,
+            toast,
+            actions: ActionsApi {
+                ctx: 0,
+                register: reg_action,
+            },
+            config: ConfigApi {
+                ctx: 0,
+                register_bool: reg_bool,
+                register_int: reg_int,
+                register_float: reg_float,
+                register_choice: reg_choice,
+                register_button: reg_button,
+                get_bool,
+                set_bool,
+                get_int,
+                set_int,
+                get_float,
+                set_float,
+                get_choice,
+                set_choice,
+            },
+            natives: NativesApi {
+                resolve,
+                exists,
+                invoke,
+                on_script_thread,
+                script_thread,
+            },
+            memory: MemoryApi {
+                read: mem_read,
+                write: mem_write,
+                is_readable: mem_is_readable,
+                find_pattern: mem_find,
+                call_win64: mem_call,
+                title_tls_block: tls_block,
+                win32_tid,
+            },
+            hooks: HooksApi {
+                ctx: 0,
+                stage_patch,
+                stage_entry,
+                stage_call,
+                install_detour,
+                remove_detour,
+                trampoline_for,
+                alloc_near_stub,
+            },
+            input: InputApi {
+                ctx: &focus_active as *const AtomicBool as usize,
+                focus,
+                block_title,
+                is_key_down,
+                pad_state,
+                pad_vendor,
+                pointer_pos,
+                set_cursor_visible,
+                window_focused,
+            },
+            audio: OpaqueTable::default(),
+            events: OpaqueTable::default(),
+            world: OpaqueTable::default(),
+            mod_dir: Utf8::new(&root_str),
+            actions_ext: ActionsExtApi {
+                ctx: 0,
+                is_down,
+                get_binding,
+                format_binding,
+            },
+            memory_ext: MemoryExtApi {
+                ctx: 0,
+                run_guarded,
+                current_script_thread,
+                register_script_observer,
+                unregister_script_observer,
+                patch_live,
+                output_size,
+            },
+            gpu_ext: OpaqueTable::default(),
+            fibers: OpaqueTable::default(),
+            draw2d: OpaqueTable::default(),
+            input_ext: OpaqueTable::default(),
+            natives_ext: OpaqueTable::default(),
+            texture_layers: OpaqueTable::default(),
+            screens: OpaqueTable::default(),
+            programs: OpaqueTable::default(),
+            register_command: None,
+            title_dir: Utf8::empty(),
+            session: OpaqueTable::default(),
+            regions: RegionsApi::unsupported(0),
+            detours: OpaqueTable::default(),
+            code: OpaqueTable::default(),
+            input_more: OpaqueTable::default(),
+            pause_menu: OpaqueTable::default(),
+            native_watch: OpaqueTable::default(),
+            keyboard: OpaqueTable::default(),
+            net: OpaqueTable::default(),
+            saves: OpaqueTable::default(),
+            detours_more: OpaqueTable::default(),
+            window: OpaqueTable::default(),
+            http: OpaqueTable::default(),
+            phone: OpaqueTable::default(),
+            files: OpaqueTable::default(),
+        };
+
+        let handle = unsafe { HostHandle::from_raw(&host_api) }.unwrap();
+        let state = PluginState::new(handle);
+        let chord = Pad {
+            buttons: PAD_LEFT_SHOULDER | PAD_RIGHT_SHOULDER | PAD_DPAD_DOWN,
+            ..Default::default()
+        };
+        let released = Pad::default();
+
+        assert!(!state.runtime.lock().settings.open);
+
+        assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
+        assert!(state.runtime.lock().settings.open);
+        assert!(focus_active.load(Ordering::SeqCst));
+
+        assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
+        assert!(state.runtime.lock().settings.open);
+        assert!(focus_active.load(Ordering::SeqCst));
+
+        assert_eq!(state.on_gamepad(&released), PAD_NAV_MASK);
+        assert!(state.runtime.lock().settings.open);
+
+        assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
+        assert!(!state.runtime.lock().settings.open);
+        assert!(!focus_active.load(Ordering::SeqCst));
+
+        state.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
 

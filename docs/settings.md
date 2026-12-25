@@ -2,7 +2,7 @@
 
 English · [简体中文](settings.zh-CN.md)
 
-In v1.0.0, the in-game settings panel organizes 42 settings across 5 tabs (**Subtitles** 7, **Appearance** 8, **Police** 8, **Advanced** 11, **Shortcuts** 8), available in 15 UI languages across Windows (`\` or gamepad) and native Linux `PengVIn` (`Settings → PengVIn → Mods → LeonidaSub`). [Upgrading from an earlier version](../README.en.md#install) keeps your existing `LeonidaSub.toml` settings.
+In v1.0.0, the in-game settings panel organizes 43 settings across 5 tabs (**Subtitles** 7, **Appearance** 8, **Police** 8, **Advanced** 11, **Shortcuts** 9), available in 15 UI languages across Windows (`\` or gamepad **`LB + RB + D-Pad Down`**) and native Linux `PengVIn` (`Settings → PengVIn → Mods → LeonidaSub`). [Upgrading from an earlier version](../README.en.md#install) keeps your existing `LeonidaSub.toml` settings.
 
 ## Subtitles
 
@@ -52,6 +52,6 @@ Use `LeonidaSub.toml` beside the ASI to set the database directory, font files a
 
 Under `[police]`, `caption_trigger` takes precedence over the old `show_ambient_captions` setting. With only the old setting present, `true` maps to `always` and `false` to `wanted_only`. With neither setting present, the default is `auto`.
 
-See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto` or any of the 15 supported BCP-47 tags (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, `tr`). The separate `language` setting defaults to `zh-Hans`. While the panel is open, gamepad `DPAD_UP/DOWN` picks a row, `DPAD_LEFT/RIGHT` adjusts it, `LB/RB` turns pages, `A` confirms, and `B` closes. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
+See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto` or any of the 15 supported BCP-47 tags (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, `tr`). The separate `language` setting defaults to `zh-Hans`. On gamepad, **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`) toggles the panel by default; configure presets or disable it under **Shortcuts → Gamepad open**, or set `[hotkeys] panel_pad_mask` in `LeonidaSub.toml` (`0` disables). While the panel is open, gamepad `DPAD_UP/DOWN` picks a row, `DPAD_LEFT/RIGHT` adjusts it, `LB/RB` turns pages, `A` confirms, and `B` closes. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
 
 The plugin checks the file about once a second. It keeps comments and unrelated settings when saving. If the file is invalid or changes during a save, check `LeonidaSub.probe.log` and correct the file before trying again. Reload the plugin after changing font families or files. To reopen a replaced subtitle database, assign **Reload files** or reload the plugin.

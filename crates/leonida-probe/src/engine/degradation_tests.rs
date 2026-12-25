@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::anchors::ProbeChannelHealth;
-use crate::host::{call_win64_direct, RuntimeHost};
+use crate::host::{mock::call_test_fn, RuntimeHost};
 use crate::types::{ScrVector3, Vector3};
 use leonida_core::config::LeonidaConfig;
 use leonida_core::{ChannelDisplayMode, PoliceCaptionTrigger, SubtitleCue};
@@ -100,19 +100,19 @@ impl RuntimeHost for MockRuntimeHost {
     }
 
     unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
-        call_win64_direct(func_va, args)
+        call_test_fn(func_va, args)
     }
 }
 
-extern "win64" fn mock_resolve_ped(ped: *const Entity) -> *mut c_void {
+extern "C" fn mock_resolve_ped(ped: *const Entity) -> *mut c_void {
     ped.cast_mut().cast()
 }
 
-unsafe extern "win64" fn mock_wanted_level(ped: *mut c_void) -> i32 {
+unsafe extern "C" fn mock_wanted_level(ped: *mut c_void) -> i32 {
     (*ped.cast::<Entity>()).a as i32
 }
 
-unsafe extern "win64" fn mock_get_player_radio_entity(mgr: *mut c_void) -> *mut c_void {
+unsafe extern "C" fn mock_get_player_radio_entity(mgr: *mut c_void) -> *mut c_void {
     let slot = (mgr as usize + 0x0F90) as *const usize;
     (*slot) as *mut c_void
 }
@@ -208,7 +208,7 @@ fn missing_receiver_pool_degrades_police_to_wanted_only_without_breaking_pursuit
     assert!(snap.police.caption_visible);
 }
 
-extern "win64" fn mock_resolve_ped_from_b(ped: *const Entity) -> *mut c_void {
+extern "C" fn mock_resolve_ped_from_b(ped: *const Entity) -> *mut c_void {
     unsafe { (*ped).b as *mut c_void }
 }
 

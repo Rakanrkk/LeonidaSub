@@ -271,6 +271,7 @@ impl Default for PoliceLayoutConfig {
 #[serde(default)]
 pub struct HotkeysConfig {
     pub panel_vk: u32,
+    pub panel_pad_mask: u16,
     pub language_vk: u32,
     pub panel_mods: u8,
     pub language_mods: u8,
@@ -297,6 +298,7 @@ impl Default for HotkeysConfig {
     fn default() -> Self {
         Self {
             panel_vk: 0xdc,
+            panel_pad_mask: crate::controls::DEFAULT_PANEL_PAD_MASK,
             language_vk: 0xba,
             panel_mods: 0,
             language_mods: 0,

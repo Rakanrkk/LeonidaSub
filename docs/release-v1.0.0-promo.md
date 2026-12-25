@@ -52,7 +52,7 @@ Copy this sentence into Claude Code, Codex, Cursor, or Antigravity:
 
 [size=4][b]Default Keys[/b][/size]
 [list]
-[*][b]\[/b]: Open / close the 5-page frosted-glass settings panel (42 options across 5 tabs; supports controller DPAD/A/B/LB/RB while open)
+[*][b]\[/b] / [b]LB + RB + D-Pad Down[/b]: Open / close the 5-page frosted-glass settings panel (43 options across 5 tabs; supports controller DPAD/A/B/LB/RB while open)
 [*][b]End[/b]: Toggle layout preview
 [*][b];[/b]: Cycle installed subtitle languages
 [*][b]Page Up[/b]: Show / hide all subtitles
@@ -151,7 +151,7 @@ GTA6 单机原生没给车载电台、歌曲歌词、街头路人和警用无线
 - **装机与更新省心**：双击图形安装器自动找目录并配好字幕库（约 165 MiB，预留 3 GiB），进游戏后默认支持后台静默检查与热替换更新，并顺带同步已装社区翻译包的新增校对（可在 `\` → 高级页改为仅提示或关闭）。如果平时用 Claude Code / Codex / Cursor 这类 AI 助手，直接把下面这句话复制给它也能自动装完并自检：
   > `请按 https://raw.githubusercontent.com/Rakanrkk/LeonidaSub/main/llms.txt 为我的 GTA VI 安装 LeonidaSub v1.0.0，并用 leonidasub-pack doctor --json 验收。`
 
-**常用快捷键**：`\` 打开毛玻璃设置面板（支持手柄导航） / `End` 排布预览 / `;` 切换字幕语言 / `PgUp` 总开关 / `PgDn` 译文与双语切换。
+**常用快捷键**：`\` 或手柄 `LB + RB + 方向键下` 打开毛玻璃设置面板（支持手柄导航） / `End` 排布预览 / `;` 切换字幕语言 / `PgUp` 总开关 / `PgDn` 译文与双语切换。
 
 开源地址与下载：`https://github.com/Rakanrkk/LeonidaSub/releases/latest`
 

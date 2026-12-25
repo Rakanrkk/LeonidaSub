@@ -238,24 +238,45 @@ impl Session {
                     vh.input_owner_push(module, "LeonidaSub", VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
             }
             vh.hold_game_pad(module, "LeonidaSub", XINPUT_PAD_NAV_MASK);
-        } else {
-            if let Some(id) = self.input_owner_id.take() {
-                vh.input_owner_pop(id);
-            }
-            self.last_pad_buttons = 0;
+        } else if let Some(id) = self.input_owner_id.take() {
+            vh.input_owner_pop(id);
         }
     }
 
-    fn poll_gamepad_nav(&mut self, vh: &ViceHook) -> Vec<Chord> {
-        if !self.settings.open {
+    fn poll_gamepad_nav(&mut self, vh: &ViceHook, in_view: bool) -> Vec<Chord> {
+        if !in_view {
             self.last_pad_buttons = 0;
             return Vec::new();
         }
-        let Some(pad) = vh.get_pad_state() else {
+        let Some(buttons) = vh
+            .get_pad_state()
+            .map(|p| p.buttons)
+            .or_else(input::poll_xinput_buttons)
+        else {
             return Vec::new();
         };
-        let pressed = pad.buttons & !self.last_pad_buttons;
-        self.last_pad_buttons = pad.buttons;
+        let prev = self.last_pad_buttons;
+        self.last_pad_buttons = buttons;
+
+        if leonida_core::controls::pad_chord_triggered(
+            prev,
+            buttons,
+            self.cfg.hotkeys.panel_pad_mask,
+        ) {
+            if self.settings.open {
+                self.settings.dismiss();
+            } else {
+                self.settings.open = true;
+            }
+            self.diag_notice = None;
+            self.current_snap.settings = None;
+            input::update(&self.cfg.hotkeys, self.settings.open);
+            return Vec::new();
+        }
+        if !self.settings.open {
+            return Vec::new();
+        }
+        let pressed = buttons & !prev;
         if pressed == 0 {
             return Vec::new();
         }
@@ -397,7 +418,7 @@ impl Session {
             Some(k) => k,
             None => Vec::new(),
         };
-        keys.extend(self.poll_gamepad_nav(vh));
+        keys.extend(self.poll_gamepad_nav(vh, in_view));
 
         if !keys.is_empty() {
             let installed = self

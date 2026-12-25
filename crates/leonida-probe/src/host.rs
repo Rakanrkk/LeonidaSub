@@ -74,6 +74,10 @@ pub unsafe fn call_win64_direct(func_va: usize, args: &[u64]) -> Option<u64> {
     }
 }
 
+/// Stub on non-x86_64 targets where the Win64 ABI is unavailable; always returns `None`.
+///
+/// # Safety
+/// Matches the `x86_64` signature for cross-platform compilation; does not dereference `func_va`.
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn call_win64_direct(_func_va: usize, _args: &[u64]) -> Option<u64> {
     None
@@ -81,7 +85,38 @@ pub unsafe fn call_win64_direct(_func_va: usize, _args: &[u64]) -> Option<u64> {
 
 #[cfg(test)]
 pub(crate) mod mock {
-    use super::{call_win64_direct, RuntimeHost};
+    use super::RuntimeHost;
+
+    /// Dispatch an in-process `extern "C"` test mock function with 0..=4 integer/pointer arguments.
+    pub(crate) unsafe fn call_test_fn(func_va: usize, args: &[u64]) -> Option<u64> {
+        if func_va == 0 {
+            return None;
+        }
+        match args {
+            [] => {
+                let f: unsafe extern "C" fn() -> u64 = core::mem::transmute(func_va);
+                Some(f())
+            }
+            [a0] => {
+                let f: unsafe extern "C" fn(u64) -> u64 = core::mem::transmute(func_va);
+                Some(f(*a0))
+            }
+            [a0, a1] => {
+                let f: unsafe extern "C" fn(u64, u64) -> u64 = core::mem::transmute(func_va);
+                Some(f(*a0, *a1))
+            }
+            [a0, a1, a2] => {
+                let f: unsafe extern "C" fn(u64, u64, u64) -> u64 = core::mem::transmute(func_va);
+                Some(f(*a0, *a1, *a2))
+            }
+            [a0, a1, a2, a3] => {
+                let f: unsafe extern "C" fn(u64, u64, u64, u64) -> u64 =
+                    core::mem::transmute(func_va);
+                Some(f(*a0, *a1, *a2, *a3))
+            }
+            _ => None,
+        }
+    }
 
     /// Permissive in-process host for unit tests operating on local Rust buffers.
     pub struct LocalTestHost {
@@ -137,7 +172,24 @@ pub(crate) mod mock {
         }
 
         unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
-            call_win64_direct(func_va, args)
+            call_test_fn(func_va, args)
+        }
+    }
+
+    #[test]
+    fn call_win64_direct_handles_null_and_arch_contract() {
+        assert_eq!(unsafe { super::call_win64_direct(0, &[]) }, None);
+        #[cfg(target_arch = "x86_64")]
+        {
+            extern "win64" fn add2(a: u64, b: u64) -> u64 {
+                a + b
+            }
+            let got = unsafe { super::call_win64_direct(add2 as *const () as usize, &[19, 23]) };
+            assert_eq!(got, Some(42));
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            assert_eq!(unsafe { super::call_win64_direct(0x1000, &[1, 2]) }, None);
         }
     }
 }

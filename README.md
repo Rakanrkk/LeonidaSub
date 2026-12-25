@@ -71,7 +71,7 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 1. 装好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安装器会自动定位本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时拉取所选社区语言包并建立本地 `audio.rpf` 电台索引。
-3. 进入游戏后按 `End` 可预览四路字幕布局（再按一次关闭），按 `\` 打开 5 页设置面板（共 42 项）。
+3. 进入游戏后按 `End` 可预览四路字幕布局（再按一次关闭），按 `\` 打开 5 页设置面板（共 43 项）。
 
 > **离线与弱网复用**：网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
 
@@ -170,7 +170,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 15 种界面与警情卡语言
 
-5 页设置面板（42 项）、左上角警情卡（目击状态、出行方式、车身与衣着颜色、车型分类、威胁标签、增援单位与重大事件提示）、安装器与诊断引导内置了 15 种语言（默认跟随系统语言，也可在设置面板首行手动切换）：
+5 页设置面板（43 项）、左上角警情卡（目击状态、出行方式、车身与衣着颜色、车型分类、威胁标签、增援单位与重大事件提示）、安装器与诊断引导内置了 15 种语言（默认跟随系统语言，也可在设置面板首行手动切换）：
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -209,7 +209,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 | 按键 / 输入 | 作用 |
 | --- | --- |
 | `\`（反斜杠） | 打开或关闭 5 页[游戏内设置面板](docs/settings.zh-CN.md)（面板内 `End` 换页、`PgUp` / `PgDn` 选行、`-` / `=` 调整或改键） |
-| **手柄导航（仅面板打开时）** | `方向键上/下` 选行、`方向键左/右` 调整、`LB` / `RB` 换页、`A`（×）确认、`B`（○）返回或关闭；关闭面板后不拦截任何手柄输入，不影响驾驶与瞄准 |
+| **手柄唤出与导航** | **`LB + RB + 方向键下`**（PS `L1 + R1 + ↓`，“双肩键 + 下/字幕区”，可在面板 **快捷键 → 手柄开关面板** 切换预设或关闭）随时打开或关闭设置面板；面板打开期间 `方向键上/下` 选行、`方向键左/右` 调整、`LB` / `RB` 换页、`A`（×）确认、`B`（○）返回或关闭，面板关闭时不拦截任何手柄输入 |
 | **PengVIn 菜单集成** | Linux 原生 `PengVIn` 下，也可直接在游戏暂停菜单 **Settings → PengVIn → Mods → LeonidaSub** 里改配置与绑键 |
 | `End` | 开关四路字幕位置预览 |
 | `;`（分号） | 循环切换已装好的字幕语言（含 `en` 英文原文） |

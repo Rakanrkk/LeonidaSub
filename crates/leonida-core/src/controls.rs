@@ -5,6 +5,76 @@ pub const CTRL: u8 = 1;
 pub const SHIFT: u8 = 2;
 pub const ALT: u8 = 4;
 
+pub const XINPUT_DPAD_UP: u16 = 0x0001;
+pub const XINPUT_DPAD_DOWN: u16 = 0x0002;
+pub const XINPUT_DPAD_LEFT: u16 = 0x0004;
+pub const XINPUT_DPAD_RIGHT: u16 = 0x0008;
+pub const XINPUT_START: u16 = 0x0010;
+pub const XINPUT_BACK: u16 = 0x0020;
+pub const XINPUT_LEFT_THUMB: u16 = 0x0040;
+pub const XINPUT_RIGHT_THUMB: u16 = 0x0080;
+pub const XINPUT_LEFT_SHOULDER: u16 = 0x0100;
+pub const XINPUT_RIGHT_SHOULDER: u16 = 0x0200;
+pub const XINPUT_A: u16 = 0x1000;
+pub const XINPUT_B: u16 = 0x2000;
+pub const XINPUT_X: u16 = 0x4000;
+pub const XINPUT_Y: u16 = 0x8000;
+pub const XINPUT_VALID_MASK: u16 = 0xF3FF;
+
+/// Default gamepad chord to toggle settings: `LB + RB + D-Pad Down` (`L1 + R1 + ↓`).
+/// Shoulders mirror tab navigation and `↓` points to the bottom subtitle region ("Sub").
+pub const DEFAULT_PANEL_PAD_MASK: u16 =
+    XINPUT_LEFT_SHOULDER | XINPUT_RIGHT_SHOULDER | XINPUT_DPAD_DOWN;
+
+pub const PANEL_PAD_PRESETS: [u16; 5] = [
+    DEFAULT_PANEL_PAD_MASK,
+    XINPUT_LEFT_SHOULDER | XINPUT_RIGHT_SHOULDER | XINPUT_DPAD_UP,
+    XINPUT_LEFT_SHOULDER | XINPUT_BACK,
+    XINPUT_RIGHT_SHOULDER | XINPUT_BACK,
+    0,
+];
+
+#[inline]
+pub fn pad_chord_triggered(prev_buttons: u16, curr_buttons: u16, mask: u16) -> bool {
+    mask != 0 && (curr_buttons & mask) == mask && (prev_buttons & mask) != mask
+}
+
+pub fn format_pad_chord(mask: u16) -> String {
+    if mask == 0 {
+        return "—".into();
+    }
+    let parts: &[(u16, &str)] = &[
+        (XINPUT_LEFT_SHOULDER, "LB"),
+        (XINPUT_RIGHT_SHOULDER, "RB"),
+        (XINPUT_BACK, "View"),
+        (XINPUT_START, "Menu"),
+        (XINPUT_LEFT_THUMB, "L3"),
+        (XINPUT_RIGHT_THUMB, "R3"),
+        (XINPUT_DPAD_UP, "↑"),
+        (XINPUT_DPAD_DOWN, "↓"),
+        (XINPUT_DPAD_LEFT, "←"),
+        (XINPUT_DPAD_RIGHT, "→"),
+        (XINPUT_A, "A"),
+        (XINPUT_B, "B"),
+        (XINPUT_X, "X"),
+        (XINPUT_Y, "Y"),
+    ];
+    let mut out = String::new();
+    for &(bit, name) in parts {
+        if (mask & bit) != 0 {
+            if !out.is_empty() {
+                out.push('+');
+            }
+            out.push_str(name);
+        }
+    }
+    if out.is_empty() {
+        format!("0x{mask:04X}")
+    } else {
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Panel,
@@ -158,6 +228,13 @@ impl HotkeysConfig {
                 key.vk
             );
         }
+        ensure!(
+            self.panel_pad_mask == 0
+                || ((self.panel_pad_mask & !XINPUT_VALID_MASK) == 0
+                    && self.panel_pad_mask.count_ones() >= 2),
+            "hotkeys.panel_pad_mask: must be 0 or combine at least 2 gamepad buttons (got 0x{:04X})",
+            self.panel_pad_mask
+        );
         Ok(())
     }
 }
@@ -191,5 +268,26 @@ mod tests {
         assert_eq!(hotkeys.action(key(SHIFT)), None);
         assert_eq!(hotkeys.action(key(ALT | SHIFT)), Some(Action::Toggle));
         assert!(!hotkeys.bind(Action::Toggle, key(CTRL)));
+    }
+
+    #[test]
+    fn gamepad_chord_rising_edge_formatting_and_validation() {
+        assert_eq!(format_pad_chord(DEFAULT_PANEL_PAD_MASK), "LB+RB+↓");
+        assert_eq!(format_pad_chord(0), "—");
+        assert!(!pad_chord_triggered(0, 0x0300, DEFAULT_PANEL_PAD_MASK));
+        assert!(pad_chord_triggered(0x0300, 0x0302, DEFAULT_PANEL_PAD_MASK));
+        assert!(!pad_chord_triggered(0x0302, 0x0302, DEFAULT_PANEL_PAD_MASK));
+        assert!(!pad_chord_triggered(0x0302, 0x0300, DEFAULT_PANEL_PAD_MASK));
+        assert!(pad_chord_triggered(0x0300, 0x0302, DEFAULT_PANEL_PAD_MASK));
+        assert!(!pad_chord_triggered(0, 0x0302, 0));
+
+        let mut cfg = HotkeysConfig::default();
+        assert!(cfg.validate().is_ok());
+        cfg.panel_pad_mask = 0;
+        assert!(cfg.validate().is_ok());
+        cfg.panel_pad_mask = XINPUT_A;
+        assert!(cfg.validate().is_err());
+        cfg.panel_pad_mask = 0x0400 | XINPUT_A | XINPUT_B;
+        assert!(cfg.validate().is_err());
     }
 }

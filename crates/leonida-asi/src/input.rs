@@ -54,6 +54,62 @@ pub fn system_locale() -> &'static str {
     }
 }
 
+pub fn poll_xinput_buttons() -> Option<u16> {
+    use std::sync::OnceLock;
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct XInputGamepad {
+        buttons: u16,
+        left_trigger: u8,
+        right_trigger: u8,
+        thumb_lx: i16,
+        thumb_ly: i16,
+        thumb_rx: i16,
+        thumb_ry: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct XInputState {
+        packet_number: u32,
+        gamepad: XInputGamepad,
+    }
+
+    type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
+    static FN: OnceLock<Option<XInputGetStateFn>> = OnceLock::new();
+    let get_state = (*FN.get_or_init(|| unsafe {
+        for dll in [
+            w!("xinput1_4.dll"),
+            w!("xinput1_3.dll"),
+            w!("xinput9_1_0.dll"),
+        ] {
+            let hmod = GetModuleHandleW(dll).or_else(|_| LoadLibraryW(dll));
+            if let Ok(m) = hmod {
+                if !m.is_invalid() {
+                    if let Some(proc) = GetProcAddress(m, s!("XInputGetState")) {
+                        return Some(core::mem::transmute_copy(&proc));
+                    }
+                }
+            }
+        }
+        None
+    }))?;
+
+    let mut merged = 0u16;
+    let mut any_connected = false;
+    for user in 0..4u32 {
+        let mut state = XInputState::default();
+        if unsafe { get_state(user, &mut state) } == 0 {
+            any_connected = true;
+            merged |= state.gamepad.buttons;
+        }
+    }
+    any_connected.then_some(merged)
+}
+
 fn accepts_input(target: usize) -> bool {
     let owner = HWND(target as *mut _);
     unsafe {

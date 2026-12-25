@@ -6,11 +6,11 @@ use std::ffi::c_void;
 
 const WAVE: u32 = 0xA978_FF02;
 
-extern "win64" fn resolve_ped(ped: *const Entity) -> *mut c_void {
+extern "C" fn resolve_ped(ped: *const Entity) -> *mut c_void {
     ped.cast_mut().cast()
 }
 
-unsafe extern "win64" fn wanted_level(ped: *mut c_void) -> i32 {
+unsafe extern "C" fn wanted_level(ped: *mut c_void) -> i32 {
     (*ped.cast::<Entity>()).a as i32
 }
 
@@ -532,10 +532,10 @@ fn evasion_reads_active_stars_from_wanted_object_when_direct_level_is_zero() {
         pad: [u8; 0x5F2C],
         stars: u32,
     }
-    unsafe extern "win64" fn always_zero(_ped: *mut c_void) -> i32 {
+    unsafe extern "C" fn always_zero(_ped: *mut c_void) -> i32 {
         0
     }
-    unsafe extern "win64" fn wanted_obj_from_ped(ped: *mut c_void) -> usize {
+    unsafe extern "C" fn wanted_obj_from_ped(ped: *mut c_void) -> usize {
         (*ped.cast::<Entity>()).a as usize
     }
 
@@ -592,7 +592,7 @@ fn evasion_native_fallback_does_not_flap_between_250ms_polls() {
         }
     }
 
-    unsafe extern "win64" fn always_zero(_ped: *mut c_void) -> i32 {
+    unsafe extern "C" fn always_zero(_ped: *mut c_void) -> i32 {
         0
     }
 

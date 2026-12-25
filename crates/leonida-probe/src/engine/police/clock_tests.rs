@@ -16,11 +16,11 @@ const CAR: usize = 0x700;
 const FRONT: u64 = (2u64 << 32) | 300;
 const SPATIAL: u64 = (3u64 << 32) | 301;
 
-extern "win64" fn resolve_ped(ped: *const Entity) -> *mut c_void {
+extern "C" fn resolve_ped(ped: *const Entity) -> *mut c_void {
     unsafe { (*ped).b as *mut c_void }
 }
 
-unsafe extern "win64" fn wanted_level(ped: *mut c_void) -> i32 {
+unsafe extern "C" fn wanted_level(ped: *mut c_void) -> i32 {
     ped.cast::<u64>().read_unaligned() as i32
 }
 

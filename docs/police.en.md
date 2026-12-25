@@ -2,7 +2,7 @@
 
 English · [简体中文](police.md)
 
-[Installation](../README.md#installation) · [Playback and rendering](design.md) · [Sources for the subtitles and dispatch board](../NOTICE.md#english)
+[Installation](../README.en.md#install) · [Playback and rendering](design.md) · [Sources for the subtitles and dispatch board](../NOTICE.md#english)
 
 By default, recognized police calls get captions while you are wanted. At zero stars, captions follow an active in-car scanner or a spatial radio on a nearby officer or police vehicle. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden.
 

@@ -21,7 +21,7 @@ LEONIDASUB_TEST_RELEASE_DIR=target/dist LEONIDASUB_TEST_UPDATER="$(cygpath -am t
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
-`GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
+`GITHUB_REF` 用于在本地启用标签和日期检查。打包时，[third_party_licenses.py](../scripts/third_party_licenses.py) 会按锁定的依赖版本生成第三方许可文件。若面板项或界面文案有增删调整，先设置 `LEONIDASUB_PREVIEW_DIR` 运行 `settings_pages_draw_without_subtitles_in_both_languages` 将新导出的 `settings-*-1080p.png` 同步到 `docs/assets/settings-*.png`。检查文档链接、署名和 ZIP 内容，排除个人设置、日志、游戏文件、凭据和字幕库。已有 ZIP 和同目录下的校验文件时，可运行 `python scripts/package_release.py --verify-only --output target/dist` 复核。
 
 保留项目的 [MIT 许可](../LICENSE)、[NOTICE.md](../NOTICE.md#简体中文) 和 `THIRD-PARTY-LICENSES.txt`。核对 NativeDB 的来源、改动说明及 CC BY 4.0 全文，保留适用社区译文的署名和 CC BY-SA 4.0 全文。公开发布上传全部 9 个经校验的附件（`LeonidaSub-Setup-windows-x64.exe`、`LeonidaSub-Setup-windows-x64.exe.sha256`、`LeonidaSub-windows-x64.zip`、`LeonidaSub-vicehook-mod.zip`、`LeonidaSub-vise.vmod`、`LeonidaSub-linux-x64.tar.gz`、`LeonidaSub-macos-arm64.zip`、`install.sh` 与 `SHA256SUMS.txt`）。[离线字幕库](installer.md#what-the-public-terms-cover)留在本地。
 

@@ -294,7 +294,29 @@ fn install_pengvin_plugin(mods_dir: &Path, exe_dir: Option<&Path>) -> Result<Pat
     if !so_dst.is_file() {
         bail!("missing libleonidasub_pengvin.so beside leonidasub-pack");
     }
+    copy_pack_helper_if_present(exe_dir, &mod_dir)?;
     Ok(so_dst)
+}
+
+fn copy_pack_helper_if_present(src_dir: Option<&Path>, dst_dir: &Path) -> Result<()> {
+    let Some(src_dir) = src_dir else {
+        return Ok(());
+    };
+    for name in ["leonidasub-pack.exe", "leonidasub-pack"] {
+        let src = src_dir.join(name);
+        if src.is_file() {
+            let dst = dst_dir.join(name);
+            if src != dst {
+                fs::copy(&src, &dst)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn cmd_install(
@@ -384,6 +406,7 @@ fn cmd_install_with_io(
             if matches!(target.kind, RuntimeKind::WineProton | RuntimeKind::WinMac) {
                 vicehook_ini_updated = ensure_vicehook_in_frame(&target.mods.join("ViceHook.ini"))?;
             }
+            copy_pack_helper_if_present(exe_dir, &target.mods)?;
             asi_dst
         }
     };
@@ -566,6 +589,7 @@ mod tests {
         let nested = exe_dir.join("pengvin").join(PENGVIN_MOD_ID);
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join(PENGVIN_LIBRARY), b"fake-so").unwrap();
+        fs::write(exe_dir.join("leonidasub-pack"), b"fake-pack").unwrap();
         fs::write(
             nested.join("mod.toml"),
             "name = \"LeonidaSub\"\nenabled = false\n",
@@ -575,6 +599,10 @@ mod tests {
         let so_dst = install_pengvin_plugin(&mods_dir, Some(&exe_dir)).unwrap();
         assert_eq!(fs::read(&so_dst).unwrap(), b"fake-so");
         assert!(mods_dir.join(PENGVIN_MOD_ID).join("mod.toml").is_file());
+        assert_eq!(
+            fs::read(mods_dir.join(PENGVIN_MOD_ID).join("leonidasub-pack")).unwrap(),
+            b"fake-pack"
+        );
     }
 
     fn seed_minimal_db(db_dir: &Path) {

@@ -20,6 +20,7 @@
 
 <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>下载 Windows 安装器</b></a> &nbsp;&middot;&nbsp;
 <a href="#安装">安装</a> &nbsp;&middot;&nbsp;
+<a href="#自动更新">自动更新</a> &nbsp;&middot;&nbsp;
 <a href="#支持平台与启动器">支持平台</a> &nbsp;&middot;&nbsp;
 <a href="#多语言界面与字幕包">语言与字幕</a> &nbsp;&middot;&nbsp;
 <a href="#按键与手柄">按键与手柄</a> &nbsp;&middot;&nbsp;
@@ -61,7 +62,10 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 ---
 
-## 安装
+<a id="安装"></a>
+<a id="installation"></a>
+
+## 安装与自动更新
 
 ### Windows 图形安装器
 
@@ -69,7 +73,7 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 2. 安装器会自动定位本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时拉取所选社区语言包并建立本地 `audio.rpf` 电台索引。
 3. 进入游戏后按 `End` 可预览四路字幕布局（再按一次关闭），按 `\` 打开 5 页设置面板（共 42 项）。
 
-> **自动更新与离线复用**：插件默认会在后台静默检查并下载校验新版本，游戏运行中也能在线完成热替换（按 `Insert` 重载或下次启动生效；可在 `\` → **高级** → **自动更新** 改为 `仅提示` 或 `关闭`，也可点 **检查更新** 手动触发）。网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
+> **离线与弱网复用**：网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
 
 ### Linux / Steam Deck（原生 `PengVIn` 与 Wine / Proton）
 
@@ -93,6 +97,15 @@ curl -fsSL https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/insta
 ```text
 Install or update LeonidaSub for my GTA VI setup by following https://raw.githubusercontent.com/Rakanrkk/LeonidaSub/main/llms.txt and verify it with leonidasub-pack doctor --json.
 ```
+
+<a id="更新与卸载"></a>
+<a id="updating-and-removal"></a>
+
+### 自动更新
+
+- **后台静默检查与热替换**：Windows（`.asi`）与 Linux 原生 `PengVIn`（`.so`）默认会在启动游戏后后台检查 GitHub 最新发行版（每 6 小时最多检查一次，不拖慢启动），核对 `SHA256SUMS.txt` 校验值后在线完成文件替换并弹出游戏内提示，按 `Insert` 重载插件或下次启动游戏即生效。
+- **社区语言包同步与配置保护**：检查更新时也会顺带比对并刷新本地已安装的社区翻译包（如简繁中、韩语、俄语的后续增补与校对），同时原样保留你的 `LeonidaSub.toml`、基准字幕库以及启动器里设置的 `.off` / `.disabled` 开关状态。
+- **模式切换与手动更新**：可在游戏内按 `\` → **高级** → **自动更新**（`PengVIn` 下也可在暂停菜单 **Settings → PengVIn → Mods → LeonidaSub**）切换为 `自动`、`仅提示` 或 `关闭`（也可设环境变量 `LEONIDASUB_DISABLE_AUTO_UPDATE=1`），或点击 **检查更新** 立即执行。Wine / Proton、macOS 及游戏外环境可随时在插件目录运行 `leonidasub-pack update`（Windows 下也可运行 `update-leonidasub.bat` 或新版安装器，Linux / macOS 也可重新执行上面的 `install.sh`）。
 
 <details>
 <summary><b>启动器标准包（ViceHook 拖拽包 / VISE <code>.vmod</code>）与命令行工具 <code>leonidasub-pack</code></b></summary>
@@ -277,6 +290,8 @@ Windows 主流兼容层均已完成实机测试；以下环境因手头设备有
    开启后字幕会直接绘入游戏最终呈现帧，OBS 游戏源、Steam 自带录屏与 Gamescope 均可正常采集显示。
 </details>
 
+<a id="可选修复--电台节目漏字幕"></a>
+<a id="optional-fix-for-missing-radio-programs"></a>
 <details>
 <summary><b>4. 放歌有歌词，但有些电台主持人聊天、新闻或广告没出字幕？</b></summary>
 

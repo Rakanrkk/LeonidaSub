@@ -20,6 +20,7 @@
 
 <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download Windows Installer</b></a> &nbsp;&middot;&nbsp;
 <a href="#install">Install</a> &nbsp;&middot;&nbsp;
+<a href="#auto-update">Auto-Update</a> &nbsp;&middot;&nbsp;
 <a href="#supported-platforms--launchers">Platforms</a> &nbsp;&middot;&nbsp;
 <a href="#languages--subtitle-packs">Languages</a> &nbsp;&middot;&nbsp;
 <a href="#controls--gamepad">Controls</a> &nbsp;&middot;&nbsp;
@@ -61,7 +62,9 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 
 ---
 
-## Install
+<a id="install"></a>
+
+## Install & Auto-Update
 
 ### Windows Installer
 
@@ -69,7 +72,7 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
 3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (42 options).
 
-> **Auto-Update & Offline Reuse**: LeonidaSub quietly checks for and downloads verified updates in the background, hot-swapping files cleanly even while the game is running (active on `Insert` reload or next launch; switch under `\` → **Advanced** → **Auto update** between `Auto`, `Notify`, and `Off`, or click **Check updates** anytime). On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
+> **Offline & Unstable-Network Reuse**: On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (Native `PengVIn` & Wine / Proton)
 
@@ -93,6 +96,12 @@ If you use Claude Code, Codex, Antigravity, Cursor, or OpenCode, send it this li
 ```text
 Install or update LeonidaSub for my GTA VI setup by following https://raw.githubusercontent.com/Rakanrkk/LeonidaSub/main/llms.txt and verify it with leonidasub-pack doctor --json.
 ```
+
+### Auto-Update
+
+- **Background checks & live hot-swap**: On Windows (`.asi`) and native Linux `PengVIn` (`.so`), LeonidaSub checks GitHub Releases quietly in the background after launch (throttled to once every 6 hours so startup stays fast), verifies `SHA256SUMS.txt`, swaps program files in place even while the game is running, and shows an in-game notice—active on `Insert` reload or next launch.
+- **Language-pack sync & config preservation**: Update checks also refresh any installed community translation packs (`zh-Hans`, `zh-Hant`, `ko`, `ru`, etc.) when upstream checksums change, while leaving your `LeonidaSub.toml`, base `db/`, and launcher `.off` / `.disabled` toggles untouched.
+- **Modes & manual updates**: Switch between `Auto`, `Notify`, and `Off` under `\` → **Advanced** → **Auto update** (or **Settings → PengVIn → Mods → LeonidaSub** on Linux, or set `LEONIDASUB_DISABLE_AUTO_UPDATE=1`), or trigger **Check updates** anytime. On Wine / Proton, macOS, or outside the game, run `leonidasub-pack update` in your mods folder (or `update-leonidasub.bat` / Setup on Windows, or re-run `install.sh` on Linux and macOS).
 
 <details>
 <summary><b>Launcher Packages (ViceHook Drag-and-Drop / VISE <code>.vmod</code>) &amp; <code>leonidasub-pack</code> CLI</b></summary>

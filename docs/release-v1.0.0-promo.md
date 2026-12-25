@@ -31,7 +31,7 @@ No speech recognition (ASR). No OCR. No external window stealing focus. LeonidaS
 [list]
 [*][b]100% English SDH Fallback[/b]: Missing a translation pack for any channel? LeonidaSub cleanly outputs the original English source line with no blank boxes and no stray characters from other languages.
 [*][b]15 UI & Tactical Card Languages[/b]: English, Simplified/Traditional Chinese, Japanese, Korean, Russian, French, German, Italian, Polish, Brazilian Portuguese, Spanish (ES / LatAm), Thai, and Turkish.
-[*][b]One-Click Community Language Packs[/b]: Fetch verified [url=https://github.com/liusihang/GTAVI-LocalizationPlus-Translations]GTAVI-LocalizationPlus-Translations[/url] packs straight from the installer or CLI.
+[*][b]One-Click Community Language Packs & Auto-Update[/b]: Fetch verified [url=https://github.com/liusihang/GTAVI-LocalizationPlus-Translations]GTAVI-LocalizationPlus-Translations[/url] packs straight from the installer or CLI; background auto-update (`Auto` / `Notify` / `Off`) keeps both the plugin and installed language packs current while preserving `LeonidaSub.toml`.
 [/list]
 
 [size=4][b]Full Platform Compatibility[/b][/size]
@@ -52,7 +52,7 @@ Copy this sentence into Claude Code, Codex, Cursor, or Antigravity:
 
 [size=4][b]Default Keys[/b][/size]
 [list]
-[*][b]\[/b]: Open / close the 5-page frosted-glass settings panel (41 rows across 5 tabs; supports controller DPAD/A/B/LB/RB while open)
+[*][b]\[/b]: Open / close the 5-page frosted-glass settings panel (42 options across 5 tabs; supports controller DPAD/A/B/LB/RB while open)
 [*][b]End[/b]: Toggle layout preview
 [*][b];[/b]: Cycle installed subtitle languages
 [*][b]Page Up[/b]: Show / hide all subtitles
@@ -78,7 +78,7 @@ LeonidaSub v1.0.0 adds real-time, zero-ASR subtitles for the four GTA VI PC (`1.
 - **15 UI & Tactical Card Languages**: Native interface and dispatch card localization across `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, and `tr`.
 - **100% English SDH Fallback**: Any untranslated channel falls back cleanly to original English text (`subtitle_source_only`), never leaving blank boxes or unintended languages.
 - **Windows / Linux / Steam Deck / macOS**: One `.asi` supports ViceHook and pure VISE across Windows, Wine/Proton, and macOS (FDS/WinMac), plus a native Linux **PengVIn `.so`** plugin (`ABI 1.8`).
-- **One-Click or Agent Install**: Use the native graphical installer, `install.sh`, or paste the `llms.txt` line into your AI coding agent to run `discover → install --yes --json → doctor --json`.
+- **One-Click Install & Background Auto-Update**: Use the native graphical installer, `install.sh`, or paste the `llms.txt` line into your AI coding agent (`discover → install --yes --json → doctor --json`). Background auto-update verifies `SHA256SUMS.txt`, hot-swaps updates live, and refreshes installed community translation packs (`Auto` / `Notify` / `Off`).
 
 ---
 
@@ -148,7 +148,7 @@ GTA6 单机原生没给车载电台、歌曲歌词、街头路人和警用无线
 **v1.0.0 重点更新：**
 - **内置 15 国界面与战术板语言**，一键拉取社区多语言包；缺译频道自动显示干净的英文原文（也支持纯英文四路 SDH 无障碍字幕）。
 - **全平台通吃**：Windows（`ViceHook` / `VISE` / `VODKA` / `Larp` / `Darner` / `VIctory` 等）、Linux 与 Steam Deck（原生 `PengVIn .so` 插件零 Wine 开销 + Proton/Gamescope 兼容）、macOS Apple Silicon（`Florida Driving Sim` / `WinMac`）。
-- **装机省心**：双击图形安装器自动找目录并配好字幕库（约 165 MiB，预留 3 GiB）。如果平时用 Claude Code / Codex / Cursor 这类 AI 助手，直接把下面这句话复制给它也能自动装完并自检：
+- **装机与更新省心**：双击图形安装器自动找目录并配好字幕库（约 165 MiB，预留 3 GiB），进游戏后默认支持后台静默检查与热替换更新，并顺带同步已装社区翻译包的新增校对（可在 `\` → 高级页改为仅提示或关闭）。如果平时用 Claude Code / Codex / Cursor 这类 AI 助手，直接把下面这句话复制给它也能自动装完并自检：
   > `请按 https://raw.githubusercontent.com/Rakanrkk/LeonidaSub/main/llms.txt 为我的 GTA VI 安装 LeonidaSub v1.0.0，并用 leonidasub-pack doctor --json 验收。`
 
 **常用快捷键**：`\` 打开毛玻璃设置面板（支持手柄导航） / `End` 排布预览 / `;` 切换字幕语言 / `PgUp` 总开关 / `PgDn` 译文与双语切换。

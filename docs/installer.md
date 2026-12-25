@@ -1,6 +1,6 @@
 # Windows setup
 
-[Player instructions](../README.en.md#install-30-seconds) · [玩家安装说明](../README.md#安装30-秒上手) · [Releasing](releasing.md)
+[Player instructions](../README.en.md#install) · [玩家安装说明](../README.md#安装) · [Releasing](releasing.md)
 
 ## Distribution
 
@@ -97,8 +97,12 @@ leonidasub-pack install /path/to/mods --yes --lang ko --json
 leonidasub-pack doctor --json
 leonidasub-pack langs ./LeonidaSub/db --json
 leonidasub-pack verify-pack ./pack.ko.zip --json
+leonidasub-pack update --check --json
+leonidasub-pack update --force --json
 leonidasub-pack diag --out LeonidaSub.diag.txt
 ```
+
+On Windows (`.asi`) and native Linux `PengVIn` (`.so`), the plugin also runs `leonidasub-pack update <mods_dir> --auto --json` in the background after startup (throttled to once every 6 hours, configurable via `[general] auto_update = "auto" | "notify_only" | "off"` or `LEONIDASUB_DISABLE_AUTO_UPDATE=1`, and manually triggerable from `\` → **Advanced** → **Check updates** or `PengVIn` mod settings). Live updates verify `SHA256SUMS.txt`, rename locked in-use binaries to `.old_*` (cleaned up automatically on the next startup), refresh installed community language packs when upstream SHA-256 digests change, and leave `LeonidaSub.toml`, the base `db/`, and `.off` / `.disabled` toggles untouched.
 
 On Linux, native `PengVIn` installations deploy `leonidasub/mod.toml` + `libleonidasub_pengvin.so` (`ABI 1.8`) and enable `leonidasub = true` in `.pengvin/state.toml`. Wine/Proton installations deploy `LeonidaSub.asi` and add `[overlay] in_frame=1` to `ViceHook.ini` only when the key is absent (existing `in_frame=0` and comments are preserved). Pure `VISE` environments install to `plugins/` and never write a conflicting `ViceHook.dll`.
 

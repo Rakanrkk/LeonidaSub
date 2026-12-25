@@ -137,6 +137,69 @@ class ReleaseTests(unittest.TestCase):
                     re.findall(r"0x[\da-fA-F]+", chinese),
                 )
 
+    def test_markdown_local_links_and_anchors_resolve(self):
+        def gfm_slug(heading: str) -> str:
+            text = re.sub(r"`([^`]*)`", r"\1", heading.strip())
+            text = re.sub(r"<[^>]+>", "", text).lower()
+            out = []
+            for ch in text:
+                if ch.isalnum() or ch in ("-", "_"):
+                    out.append(ch)
+                elif ch.isspace():
+                    out.append("-")
+            return "".join(out)
+
+        def collect_anchors(md_text: str) -> set[str]:
+            anchors = set(re.findall(r'<a\s+id="([^"]+)"', md_text))
+            counts: dict[str, int] = {}
+            in_fence = False
+            for line in md_text.splitlines():
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                hm = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+                if hm:
+                    slug = gfm_slug(hm.group(1))
+                    idx = counts.get(slug, 0)
+                    counts[slug] = idx + 1
+                    anchors.add(slug if idx == 0 else f"{slug}-{idx}")
+            return anchors
+
+        md_files = sorted(
+            list(release.ROOT.glob("*.md")) + list((release.ROOT / "docs").glob("*.md"))
+        )
+        anchor_cache = {f.resolve(): collect_anchors(f.read_text("utf-8")) for f in md_files}
+        link_pat = re.compile(r'(?:!?\[[^\]]*\]\(([^)]+)\))|(?:(?:href|src)="([^"]+)")')
+        for f in md_files:
+            in_fence = False
+            for line_no, line in enumerate(f.read_text("utf-8").splitlines(), 1):
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                for m in link_pat.finditer(line):
+                    url = (m.group(1) or m.group(2)).strip()
+                    if url.startswith(("http://", "https://", "mailto:")):
+                        continue
+                    path_part, sep, frag = url.partition("#")
+                    target = (f.parent / path_part).resolve() if path_part else f.resolve()
+                    self.assertTrue(
+                        target.exists(),
+                        f"{f.relative_to(release.ROOT)}:{line_no} broken path {url}",
+                    )
+                    if sep and frag and target.suffix.lower() == ".md":
+                        anchors = anchor_cache.setdefault(
+                            target, collect_anchors(target.read_text("utf-8"))
+                        )
+                        self.assertIn(
+                            frag,
+                            anchors,
+                            f"{f.relative_to(release.ROOT)}:{line_no} broken anchor {url}",
+                        )
+
     def test_rejects_wrong_architecture_version_and_private_paths(self):
         name = "LeonidaSub.asi"
         data = fixture(name)

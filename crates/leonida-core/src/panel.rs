@@ -37,12 +37,14 @@ enum Item {
     IntelTime,
     Backend,
     HideUnfocused,
+    PauseEntry,
     Sight,
     Distance,
     FadeDistance,
     Count,
     RequireAlt,
     Probe,
+    ExportDiag,
     Binding(Action),
     Reset,
 }
@@ -61,12 +63,14 @@ const PAGES: [&[Item]; TABS.len()] = [
     &[
         Backend,
         HideUnfocused,
+        PauseEntry,
         Sight,
         Distance,
         FadeDistance,
         Count,
         RequireAlt,
         Probe,
+        ExportDiag,
     ],
     &[
         Binding(Action::Panel),
@@ -87,6 +91,7 @@ pub enum Event {
     Preview,
     Reload,
     Dump,
+    ExportDiag,
 }
 
 #[derive(Debug, Default)]
@@ -156,6 +161,7 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.general.language = defaults.general.language;
     cfg.general.ui_language = defaults.general.ui_language;
     cfg.general.hide_when_unfocused = defaults.general.hide_when_unfocused;
+    cfg.general.pause_menu_entry = defaults.general.pause_menu_entry;
     cfg.general.probe_mode = defaults.general.probe_mode;
     cfg.music.display = defaults.music.display;
     cfg.music.show_header_card = defaults.music.show_header_card;
@@ -185,6 +191,29 @@ fn reset(cfg: &mut LeonidaConfig) {
     cfg.hotkeys = defaults.hotkeys;
 }
 
+const VK_GAMEPAD_A: u32 = 0xc3;
+const VK_GAMEPAD_B: u32 = 0xc4;
+const VK_GAMEPAD_LEFT_SHOULDER: u32 = 0xc7;
+const VK_GAMEPAD_RIGHT_SHOULDER: u32 = 0xc8;
+const VK_GAMEPAD_DPAD_UP: u32 = 0xcb;
+const VK_GAMEPAD_DPAD_DOWN: u32 = 0xcc;
+const VK_GAMEPAD_DPAD_LEFT: u32 = 0xcd;
+const VK_GAMEPAD_DPAD_RIGHT: u32 = 0xce;
+
+fn is_gamepad_nav(vk: u32) -> bool {
+    matches!(
+        vk,
+        VK_GAMEPAD_A
+            | VK_GAMEPAD_B
+            | VK_GAMEPAD_LEFT_SHOULDER
+            | VK_GAMEPAD_RIGHT_SHOULDER
+            | VK_GAMEPAD_DPAD_UP
+            | VK_GAMEPAD_DPAD_DOWN
+            | VK_GAMEPAD_DPAD_LEFT
+            | VK_GAMEPAD_DPAD_RIGHT
+    )
+}
+
 impl Settings {
     pub fn dismiss(&mut self) {
         *self = Self::default();
@@ -201,8 +230,11 @@ impl Settings {
     pub fn input(&mut self, key: Chord, cfg: &mut LeonidaConfig, installed: &[String]) -> Event {
         self.notice = None;
         if self.capturing {
-            if key.vk == 0xbd && key.mods == 0 {
+            if (key.vk == 0xbd || key.vk == VK_GAMEPAD_B) && key.mods == 0 {
                 self.capturing = false;
+                return Event::None;
+            }
+            if is_gamepad_nav(key.vk) {
                 return Event::None;
             }
             if let Binding(action) = self.item() {
@@ -222,37 +254,52 @@ impl Settings {
         if self.open {
             let len = PAGES[self.page].len();
             match (key.vk, key.mods) {
-                (0x23, 0) => {
+                (0x23 | VK_GAMEPAD_RIGHT_SHOULDER, 0) => {
                     self.page = next(&TABS, &TABS[self.page], true);
                     self.row = 0;
                 }
-                (0x21, 0) => self.row = (self.row + len - 1) % len,
-                (0x22, 0) => self.row = (self.row + 1) % len,
-                (0xbd | 0xbb, 0) => match self.item() {
-                    Binding(_) if key.vk == 0xbb => self.capturing = true,
-                    Reset if key.vk == 0xbb => {
-                        reset(cfg);
-                        self.notice = Some(M::Loaded);
-                        return Event::Changed;
-                    }
-                    Binding(_) | Reset => (),
-                    RequireAlt => {
-                        let mut keys = cfg.hotkeys.clone();
-                        keys.require_alt = !keys.require_alt;
-                        if keys.validate().is_err() {
-                            self.notice = Some(M::Conflict);
-                            return Event::None;
+                (VK_GAMEPAD_LEFT_SHOULDER, 0) => {
+                    self.page = next(&TABS, &TABS[self.page], false);
+                    self.row = 0;
+                }
+                (VK_GAMEPAD_B, 0) => self.dismiss(),
+                (0x21 | VK_GAMEPAD_DPAD_UP, 0) => self.row = (self.row + len - 1) % len,
+                (0x22 | VK_GAMEPAD_DPAD_DOWN, 0) => self.row = (self.row + 1) % len,
+                (0xbd | 0xbb | VK_GAMEPAD_DPAD_LEFT | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A, 0) => {
+                    let forward = matches!(key.vk, 0xbb | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A);
+                    match self.item() {
+                        Binding(_) if forward => self.capturing = true,
+                        ExportDiag if forward => {
+                            self.notice = Some(M::DiagSaved);
+                            return Event::ExportDiag;
                         }
-                        cfg.hotkeys = keys;
-                        return Event::Changed;
+                        Reset if forward => {
+                            reset(cfg);
+                            self.notice = Some(M::Loaded);
+                            return Event::Changed;
+                        }
+                        Binding(_) | ExportDiag | Reset => (),
+                        RequireAlt => {
+                            let mut keys = cfg.hotkeys.clone();
+                            keys.require_alt = !keys.require_alt;
+                            if keys.validate().is_err() {
+                                self.notice = Some(M::Conflict);
+                                return Event::None;
+                            }
+                            cfg.hotkeys = keys;
+                            return Event::Changed;
+                        }
+                        item => {
+                            item.adjust(cfg, installed, forward);
+                            return Event::Changed;
+                        }
                     }
-                    item => {
-                        item.adjust(cfg, installed, key.vk == 0xbb);
-                        return Event::Changed;
-                    }
-                },
+                }
                 _ => return self.shortcut(key, cfg, installed),
             }
+            return Event::None;
+        }
+        if is_gamepad_nav(key.vk) {
             return Event::None;
         }
         self.shortcut(key, cfg, installed)
@@ -317,7 +364,9 @@ impl Settings {
             rows,
             selected: self.row,
             capturing: self.capturing,
-            notice: self.notice.map(|id| (t(id), id != M::Loaded)),
+            notice: self
+                .notice
+                .map(|id| (t(id), !matches!(id, M::Loaded | M::DiagSaved))),
             hints,
         }
     }
@@ -340,7 +389,11 @@ impl Item {
         match self {
             Enabled => cfg.general.enabled = !cfg.general.enabled,
             Interface => {
-                let locales = ["auto", "en", "zh-Hans"];
+                let mut locales = Vec::with_capacity(Locale::ALL.len() + 1);
+                locales.push("auto");
+                for loc in Locale::ALL {
+                    locales.push(loc.bcp47());
+                }
                 cfg.general.ui_language =
                     locales[next(&locales, &cfg.general.ui_language.as_str(), forward)].into();
             }
@@ -401,11 +454,12 @@ impl Item {
                 use RenderBackend::*;
                 cycle(
                     &mut cfg.render.backend,
-                    &[Dcomp, SingleSwapchain, Layered],
+                    &[Auto, Dcomp, SingleSwapchain, Layered, Vicehook],
                     forward,
                 );
             }
             HideUnfocused => cfg.general.hide_when_unfocused = !cfg.general.hide_when_unfocused,
+            PauseEntry => cfg.general.pause_menu_entry = !cfg.general.pause_menu_entry,
             Sight => cfg.npc.require_line_of_sight = !cfg.npc.require_line_of_sight,
             Distance | FadeDistance => {
                 if self == Distance {
@@ -421,7 +475,7 @@ impl Item {
             Probe => cfg.general.probe_mode = !cfg.general.probe_mode,
             Count => cfg.npc.max_simultaneous = increment(cfg.npc.max_simultaneous, 4),
             Lines => cfg.music.max_visible_lines = increment(cfg.music.max_visible_lines, 9),
-            Binding(_) | Reset | RequireAlt => (),
+            Binding(_) | Reset | RequireAlt | ExportDiag => (),
         }
     }
 
@@ -447,10 +501,10 @@ impl Item {
             Enabled => (M::Toggle, toggle(cfg.general.enabled)),
             Interface => (
                 M::Interface,
-                match cfg.general.ui_language.as_str() {
-                    "auto" => t(M::Auto),
-                    "zh-Hans" => "简体中文",
-                    _ => "English",
+                if cfg.general.ui_language.eq_ignore_ascii_case("auto") {
+                    t(M::Auto)
+                } else {
+                    Locale::resolve(&cfg.general.ui_language, "en").native_name()
                 }
                 .into(),
             ),
@@ -526,16 +580,20 @@ impl Item {
             Backend => (
                 M::Backend,
                 match cfg.render.backend {
+                    RenderBackend::Auto => t(M::BackendAuto),
                     RenderBackend::Dcomp => "DirectComposition",
                     RenderBackend::SingleSwapchain => t(M::SingleSwapchain),
                     RenderBackend::Layered => t(M::Layered),
+                    RenderBackend::Vicehook => t(M::BackendVicehook),
                 }
                 .into(),
             ),
             HideUnfocused => (M::HideUnfocused, toggle(cfg.general.hide_when_unfocused)),
+            PauseEntry => (M::PauseEntry, toggle(cfg.general.pause_menu_entry)),
             Sight => (M::Sight, toggle(cfg.npc.require_line_of_sight)),
             RequireAlt => (M::RequireAlt, toggle(cfg.hotkeys.require_alt)),
             Probe => (M::Probe, toggle(cfg.general.probe_mode)),
+            ExportDiag => (M::ExportDiag, "↗".into()),
             Binding(action) => (
                 match action {
                     Action::Panel => M::Panel,

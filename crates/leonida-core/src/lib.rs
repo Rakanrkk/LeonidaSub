@@ -1,5 +1,6 @@
 pub mod config;
 pub mod controls;
+pub mod diag;
 pub mod i18n;
 pub mod panel;
 pub mod snapshot;

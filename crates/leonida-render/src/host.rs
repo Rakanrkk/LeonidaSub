@@ -80,9 +80,11 @@ impl OverlayRenderer {
         backend: RenderBackend,
     ) -> Result<Self> {
         match backend {
-            RenderBackend::Dcomp => Ok(Self::DComp(Box::new(DCompRenderer::new_with_mode(
-                hwnd, rect, cfg, force_sdr, false,
-            )?))),
+            RenderBackend::Auto | RenderBackend::Dcomp | RenderBackend::Vicehook => {
+                Ok(Self::DComp(Box::new(DCompRenderer::new_with_mode(
+                    hwnd, rect, cfg, force_sdr, false,
+                )?)))
+            }
             RenderBackend::SingleSwapchain => Ok(Self::DComp(Box::new(
                 DCompRenderer::new_with_mode(hwnd, rect, cfg, force_sdr, true)?,
             ))),

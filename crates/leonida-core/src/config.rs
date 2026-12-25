@@ -29,21 +29,22 @@ pub enum OverlayAnchor {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderBackend {
-    /// Hardware-accelerated DirectComposition with independent 144 Hz lyrics and overhead layers.
     #[default]
+    Auto,
     Dcomp,
-    /// DirectComposition single swap chain without IDCompositionSurface / EffectGroup sublayers.
     SingleSwapchain,
-    /// Classic Win32 UpdateLayeredWindow (per-pixel premultiplied alpha), bypassing DirectComposition.
     Layered,
+    Vicehook,
 }
 
 impl RenderBackend {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Dcomp => "dcomp",
             Self::SingleSwapchain => "single_swapchain",
             Self::Layered => "layered",
+            Self::Vicehook => "vicehook",
         }
     }
 }
@@ -72,6 +73,8 @@ pub struct GeneralConfig {
     pub probe_mode: bool,
     /// Hide overlay when game window is not focused/visible.
     pub hide_when_unfocused: bool,
+    /// Add a shortcut row in the pause menu when supported by the host loader.
+    pub pause_menu_entry: bool,
 }
 
 impl Default for GeneralConfig {
@@ -83,6 +86,7 @@ impl Default for GeneralConfig {
             db_dir: None,
             probe_mode: false,
             hide_when_unfocused: true,
+            pause_menu_entry: true,
         }
     }
 }
@@ -90,7 +94,7 @@ impl Default for GeneralConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
-    /// Overlay presentation backend: "dcomp" (default), "single_swapchain", or "layered".
+    /// Overlay presentation backend: "auto", "dcomp", "single_swapchain", "layered", or "vicehook".
     pub backend: RenderBackend,
     pub outline: bool,
     /// Paper white on HDR displays. SDR output keeps its normal white level.
@@ -112,7 +116,7 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
-            backend: RenderBackend::Dcomp,
+            backend: RenderBackend::Auto,
             outline: true,
             hdr_white_level: HdrWhiteLevelMode::Auto,
             ui_scale: 1.0,
@@ -943,16 +947,16 @@ mod tests {
 
     #[test]
     fn render_backend_defaults_and_roundtrips() {
-        assert_eq!(
-            LeonidaConfig::default().render.backend,
-            RenderBackend::Dcomp
-        );
-        assert_eq!(RenderBackend::default(), RenderBackend::Dcomp);
+        assert_eq!(LeonidaConfig::default().render.backend, RenderBackend::Auto);
+        assert_eq!(RenderBackend::default(), RenderBackend::Auto);
+        assert!(LeonidaConfig::default().general.pause_menu_entry);
 
         for (raw, expected) in [
+            ("auto", RenderBackend::Auto),
             ("dcomp", RenderBackend::Dcomp),
             ("single_swapchain", RenderBackend::SingleSwapchain),
             ("layered", RenderBackend::Layered),
+            ("vicehook", RenderBackend::Vicehook),
         ] {
             let text = format!("[render]\nbackend = '{raw}'");
             let parsed = LeonidaConfig::parse(&text).unwrap();

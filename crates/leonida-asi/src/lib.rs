@@ -225,7 +225,7 @@ impl Session {
                         Event::None => (),
                         Event::Preview => self.preview = !self.preview,
                         Event::Reload => force_reload = true,
-                        Event::Dump => dump = true,
+                        Event::Dump | Event::ExportDiag => dump = true,
                         Event::Changed => changed = true,
                     }
                 }

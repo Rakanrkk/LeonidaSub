@@ -123,7 +123,21 @@
     <path stroke="#fff" stroke-width="8" d="M31 42v9m18-24v37m19-29v19m19-32v43m18-31v17"/>
     <path d="M32 83h28m14 0h31" stroke="#fff" stroke-width="7"/>
   </g>
-  <g transform="translate(212 214) skewX(-8)" font-family="Arial,Helvetica,sans-serif" font-weight="900" font-size="105" letter-spacing="-4">
+  <g transform="translate(212 204) skewX(-8)" font-family="Arial,Helvetica,sans-serif" font-weight="900" font-size="102" letter-spacing="-4">
     <text fill="white">Leonida<tspan fill="url(#word)">Sub</tspan></text>
+  </g>
+  <g transform="translate(212 232)" font-family="Segoe UI,Arial,Helvetica,sans-serif" font-size="14" font-weight="600">
+    <rect x="0" y="0" width="66" height="26" rx="13" fill="#70E6CE" fill-opacity=".18" stroke="#70E6CE" stroke-opacity=".65"/>
+    <text x="33" y="18" text-anchor="middle" fill="#70E6CE">v1.0.0</text>
+    <rect x="76" y="0" width="320" height="26" rx="13" fill="#101922" fill-opacity=".72" stroke="#F4F8FB" stroke-opacity=".22"/>
+    <text x="236" y="18" text-anchor="middle" fill="#F4F8FB">Windows · Linux (Proton) · Steam Deck · macOS</text>
+    <rect x="406" y="0" width="198" height="26" rx="13" fill="#CE5578" fill-opacity=".22" stroke="#CE5578" stroke-opacity=".65"/>
+    <text x="505" y="18" text-anchor="middle" fill="#FFD3E0">15 Languages &amp; English SDH</text>
+  </g>
+  <g transform="translate(212 272)" font-family="Segoe UI,Arial,Helvetica,sans-serif" font-size="12" font-weight="600" fill="#B8CAD9">
+    <circle cx="5" cy="8" r="3.5" fill="#70E6CE"/><text x="14" y="12">Car Radio</text>
+    <circle cx="92" cy="8" r="3.5" fill="#FFA583"/><text x="101" y="12">Bilingual Lyrics</text>
+    <circle cx="218" cy="8" r="3.5" fill="#70E6CE"/><text x="227" y="12">144Hz Overhead</text>
+    <circle cx="348" cy="8" r="3.5" fill="#CE5578"/><text x="357" y="12">Police Tactical Card</text>
   </g>
 </svg>

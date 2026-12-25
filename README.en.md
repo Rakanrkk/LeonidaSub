@@ -32,6 +32,8 @@
 
 ---
 
+> **v1.0.0 is out (2026-12-25)** — Now running across Windows, Linux / Steam Deck (native `PengVIn` `.so` and Proton), and macOS Apple Silicon, with 15 UI & dispatch card languages, 4-channel English SDH fallback, background live updates, and the `LB + RB + ↓` gamepad shortcut. See the [v1.0.0 Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) and [Changelog](CHANGELOG.md#v100-2026-12-25).
+
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 
 **LeonidaSub** reads active audio state and speaker positions directly inside the game process, bringing real-time captions for all four channels onto the screen alongside a compact top-left police dispatch card. Runs on **Windows x64**, **Linux / Steam Deck** (native `PengVIn` `.so` plugin and Wine / Proton), and **macOS Apple Silicon** (offline single-player only, targeting build `1.0.2.1`, PE timestamp `1794606036`).

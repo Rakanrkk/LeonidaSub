@@ -56,7 +56,7 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
     for (index, page) in PAGES.iter().enumerate() {
         let view = panel.view(&cfg, "en", &BTreeMap::new());
         assert_eq!(view.page, index);
-        assert!(view.rows.len() <= 8);
+        assert!(view.rows.len() <= 10);
         assert_eq!(view.hints[2].0 == "=", TABS[index] == M::Keys);
         for (i, item) in page.iter().enumerate() {
             assert_eq!(panel.item(), *item);
@@ -72,6 +72,11 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
                         &mut cfg,
                         &[],
                     )
+                }
+                ExportDiag => {
+                    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::ExportDiag);
+                    press(&mut panel, &mut cfg, 0x22);
+                    continue;
                 }
                 Reset => press(&mut panel, &mut cfg, 0xbb),
                 _ => press(&mut panel, &mut cfg, 0xbd),
@@ -108,9 +113,11 @@ fn police_and_backend_choices_cycle_in_both_directions() {
         assert_eq!(cfg.police.caption_trigger, expected);
     }
     for expected in [
+        RenderBackend::Dcomp,
         RenderBackend::SingleSwapchain,
         RenderBackend::Layered,
-        RenderBackend::Dcomp,
+        RenderBackend::Vicehook,
+        RenderBackend::Auto,
     ] {
         Backend.adjust(&mut cfg, &[], true);
         assert_eq!(cfg.render.backend, expected);
@@ -151,6 +158,44 @@ fn distance_bounds_and_alt_conflicts_keep_the_panel_usable() {
     assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::None);
     assert!(!cfg.hotkeys.require_alt);
     assert_eq!(panel.notice, Some(M::Conflict));
+}
+
+#[test]
+fn gamepad_navigation_only_works_when_panel_is_open() {
+    let mut cfg = LeonidaConfig::default();
+    let mut panel = Settings::default();
+    for vk in [
+        VK_GAMEPAD_A,
+        VK_GAMEPAD_B,
+        VK_GAMEPAD_LEFT_SHOULDER,
+        VK_GAMEPAD_RIGHT_SHOULDER,
+        VK_GAMEPAD_DPAD_UP,
+        VK_GAMEPAD_DPAD_DOWN,
+        VK_GAMEPAD_DPAD_LEFT,
+        VK_GAMEPAD_DPAD_RIGHT,
+    ] {
+        assert_eq!(press(&mut panel, &mut cfg, vk), Event::None);
+        assert!(!panel.open);
+    }
+    press(&mut panel, &mut cfg, 0xdc);
+    assert!(panel.open);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_RIGHT_SHOULDER);
+    assert_eq!(panel.page, 1);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_LEFT_SHOULDER);
+    assert_eq!(panel.page, 0);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_DOWN);
+    assert_eq!(panel.row, 1);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_UP);
+    assert_eq!(panel.row, 0);
+    assert_eq!(press(&mut panel, &mut cfg, VK_GAMEPAD_A), Event::Changed);
+    assert!(!cfg.general.enabled);
+    assert_eq!(
+        press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_LEFT),
+        Event::Changed
+    );
+    assert!(cfg.general.enabled);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_B);
+    assert!(!panel.open);
 }
 
 #[test]

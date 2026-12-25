@@ -4,7 +4,7 @@
 
 [general]
 enabled = true
-# Interface only. "auto" follows Windows. Also accepts "en" and "zh-Hans".
+# Interface only. "auto" follows the system. Accepts 15 BCP-47 locales (e.g. "en", "zh-Hans", "ja", "ru").
 ui_language = "auto"
 # Matches subtitles.<language>.sqlite. Channels missing this language use a fallback.
 language = "zh-Hans"
@@ -17,11 +17,11 @@ language = "zh-Hans"
 # Log dispatch, nearby speech, radio and performance details in LeonidaSub.probe.log.
 probe_mode = false
 hide_when_unfocused = true
+pause_menu_entry = true
 
 [render]
-# Overlay backend: "dcomp" (default), "single_swapchain" (no DComp sub-surfaces),
-# or "layered" (classic UpdateLayeredWindow, bypasses DirectComposition/MPO).
-backend = "dcomp"
+# Overlay backend: "auto" (default), "dcomp", "single_swapchain", "layered", or "vicehook".
+backend = "auto"
 outline = true
 # HDR paper white follows Windows. For a fixed level use { mode = "fixed_nits", nits = 500.0 }.
 # The renderer uses 80–1000 nits on HDR displays. SDR output is unaffected.

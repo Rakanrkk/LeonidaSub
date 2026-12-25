@@ -3,7 +3,7 @@ use crate::{
 };
 use leonida_core::config::HotkeysConfig;
 use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
-use leonida_vicehook::types::Bool;
+use leonida_probe::types::Bool;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use windows::Win32::Foundation::HWND;

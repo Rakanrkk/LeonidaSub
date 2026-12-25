@@ -9,7 +9,6 @@ license.workspace = true
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
 parking_lot.workspace = true
-thiserror.workspace = true
 windows = { workspace = true, features = ["Foundation_Numerics", "Win32_Graphics_Imaging"] }
 
 [[bin]]

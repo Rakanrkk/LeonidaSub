@@ -1,4 +1,4 @@
-"""Refresh the NativeDB constants in crates/leonida-vicehook/src/natives.rs.
+"""Refresh the NativeDB constants in crates/leonida-probe/src/natives.rs.
 
 Usage:
     python scripts/gen_natives.py
@@ -13,7 +13,7 @@ from pathlib import Path
 
 BUILD = 1794606036
 VICEHOOK_REF = "496b2150291f2bfaa74271e2d0c8d391a270cc79"
-OUTPUT = Path(__file__).resolve().parents[1] / "crates/leonida-vicehook/src/natives.rs"
+OUTPUT = Path(__file__).resolve().parents[1] / "crates/leonida-probe/src/natives.rs"
 BEGIN = "// BEGIN GENERATED NATIVE IDS"
 END = "// END GENERATED NATIVE IDS"
 

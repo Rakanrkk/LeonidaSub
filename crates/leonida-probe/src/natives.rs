@@ -1,4 +1,12 @@
 //! Cross-platform RAGE Native IDs (GTA VI build 1794606036), argument packing, and `RuntimeHost` wrappers.
+//!
+//! `scripts/gen_natives.py` converts selected names and IDs from the [ScriptHook VI NativeDB]
+//! via [ViceHook] into Rust constants, retaining the original confidence ratings.
+//! The data is licensed under [CC BY 4.0]. See `NOTICE.md` for attribution.
+//!
+//! [ScriptHook VI NativeDB]: https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md
+//! [ViceHook]: https://github.com/0x000NULL/vicehook/blob/496b2150291f2bfaa74271e2d0c8d391a270cc79/data/natives-1794606036.json
+//! [CC BY 4.0]: https://creativecommons.org/licenses/by/4.0/
 
 use crate::host::RuntimeHost;
 use crate::types::{Entity, Hash, Ped, ScrVector3, Vector3};

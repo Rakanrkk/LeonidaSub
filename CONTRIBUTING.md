@@ -41,7 +41,7 @@ python -m unittest discover -s scripts -p "test_*.py"
 ```
 
 - Use a small fixture that reproduces the defect. For a timing fix, include the frame before and after a transition. For layout changes, check short and wrapped bilingual lines and the native dialogue band.
-- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi police_tests::pixels`. For the panel alone, use the filter `settings_pages_draw`. Check the 720p, 1080p and 2160p crops in both languages.
+- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi pixels_tests::pixels`. For the panel alone, use the filter `settings_pages_draw`. Check the 720p, 1080p and 2160p crops in both languages.
 - Optional tests use `LEONIDASUB_TEST_GAME_EXE` for a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` for a compatible GameSub folder. The [dispatch guide](docs/police.en.md) lists the checks. Leave both variables unset for synthetic tests.
 - Keep a pull request focused. Explain the effect on players, how you tested it and any changes to settings. Identify whether evidence came from fixtures, preview or live gameplay.
 

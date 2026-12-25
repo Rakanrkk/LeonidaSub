@@ -41,7 +41,7 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 
 ## 字节特征与解析结果
 
-下表省略 [anchors.rs](../crates/leonida-asi/src/anchors.rs) 中常量的 `PAT_` 前缀。特征起点和目标均为 1.0.2.1 的 RVA。日志中的 `_slot` 表示存放指针的位置。警频的 `g_PoliceScanner` 直接指向静态对象。
+下表省略 [anchors.rs](../crates/leonida-probe/src/anchors.rs) 中常量的 `PAT_` 前缀。特征起点和目标均为 1.0.2.1 的 RVA。日志中的 `_slot` 表示存放指针的位置。警频的 `g_PoliceScanner` 直接指向静态对象。
 
 | 运行时特征 | 特征起点 | 目标及 RVA |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 | `IsMusicPlaying` | `0x5DBCF0` | `(g_InteractiveMusicManager) -> bool` |
 | `GetMusicPlaytime` | `0x4531960` | `(g_InteractiveMusicManager) -> int32_t`（ms，调用 `0x451E470` 返回秒后乘常量） |
 
-早期分析在部分 `AUDIO` 处理函数中观察到对 `g_AudioScriptLock`（`0xAAD44E0`）的加锁与解锁调用（`0x4B40`、`0x4D9DAB0`）。当前 [poll_radio](../crates/leonida-asi/src/probe.rs) 从电台实体和播放槽读取进度。
+早期分析在部分 `AUDIO` 处理函数中观察到对 `g_AudioScriptLock`（`0xAAD44E0`）的加锁与解锁调用（`0x4B40`、`0x4D9DAB0`）。当前 [poll_radio](../crates/leonida-probe/src/engine.rs) 从电台实体和播放槽读取进度。
 
 | 对象 | 偏移 | 字段与用途 |
 | --- | --- | --- |

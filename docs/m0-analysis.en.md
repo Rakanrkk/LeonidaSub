@@ -15,7 +15,7 @@ During normal gameplay, open `LeonidaSub.probe.log` in the plugin directory. Fin
 | Police captions and the dispatch board appear out of sync | `[M3_WAIT]` means the sound is pending. `[M3_START]` records the first playback position and its clock source. `[M3_HIT]` indicates a track match. `[M3_DRAW]` records a change in the combination of visible layers or a manual snapshot. A report that only updates the wanted phase can produce `card=false banner=false caption=true`. |
 | Captions stay on screen in preview mode | While `preview=true`, the plugin displays fixed examples and suspends live sampling. Press `End` again to return to live playback. |
 
-Radio polling, speaker discovery and police dispatch share the interval check in [poll_elapsed](../crates/leonida-asi/src/probe.rs). Normal samples are at least 75 ms apart. The script scheduler determines the actual interval. Requesting a diagnostic snapshot or leaving preview mode triggers an immediate sample. Once the plugin has matched an NPC's speech to a track, it can keep updating the caption's position between samples.
+Radio polling, speaker discovery and police dispatch share the interval check in [poll_elapsed](../crates/leonida-probe/src/engine.rs). Normal samples are at least 75 ms apart. The script scheduler determines the actual interval. Requesting a diagnostic snapshot or leaving preview mode triggers an immediate sample. Once the plugin has matched an NPC's speech to a track, it can keep updating the caption's position between samples.
 
 ## M1 Car radio and music
 
@@ -23,7 +23,7 @@ Radio polling, speaker discovery and police dispatch share the interval check in
 
 `audRadioAudioEntity + 0x1C0` points to the current station. `audRadioStation + 0x20/0x28/0x30/0x38` holds pointers to four rotating playback slots. In early samples, `station + 0x154` changed from `0x6394B600` to `0x02BC37D6` on a track change. Neither value matched the track index available at the time. For station index 2, the value at offset `+0x08` in the station metadata was `0x5869FB39`. This value identifies the station.
 
-During one track change, the values at `station + 0x390/0x398` jumped from 0.202 seconds to 115.166 seconds. The current [poll_radio](../crates/leonida-asi/src/probe.rs) compares the value at `+0x398` with each slot's start time. It gives priority to a slot in playback state 2 when both times are positive and differ by less than 0.05 seconds. Other scoring factors include whether the playback position is in range, the stream object and the total duration.
+During one track change, the values at `station + 0x390/0x398` jumped from 0.202 seconds to 115.166 seconds. The current [poll_radio](../crates/leonida-probe/src/engine.rs) compares the value at `+0x398` with each slot's start time. It gives priority to a slot in playback state 2 when both times are positive and differ by less than 0.05 seconds. Other scoring factors include whether the playback position is in range, the stream object and the total duration.
 
 | Playback slot offset | Current use |
 | --- | --- |
@@ -48,7 +48,7 @@ position_sec = max(now_sec - f64(slot + 0x80) + offset_sec, 0)
 
 The validity flag at `entry + 0x3490` must be nonzero. The plugin reads `offset_sec` from `slot + 0x88` and uses zero if the read fails or the value is nonfinite. An early interpretation treated `+0x80` as the playback position and always used `+0x88` as the duration. This caused captions to drift on track changes.
 
-The game can reuse both the playback slot and the stream object. Each poll reads the entry hash and stream ID again. A change in either value triggers a fresh lookup. See [radio_tests.rs](../crates/leonida-asi/src/probe/radio_tests.rs) for regression tests.
+The game can reuse both the playback slot and the stream object. Each poll reads the entry hash and stream ID again. A change in either value triggers a fresh lookup. See [radio_tests.rs](../crates/leonida-probe/src/engine/radio_tests.rs) for regression tests.
 
 Some news bulletins share the same duration and the active stream ID may be reused. The optional [index-radio command](../crates/leonida-pack/src/index_radio.rs) reads three SHA-256-checked metadata ranges. It follows recording → sound → wave and joins the low 29 bits of the wave ID to a unique radio track using the bank, duration and any available wave references. It stops on an ambiguous or missing match. The local index stores only the audio revision, entry hashes, durations and audio IDs.
 
@@ -66,14 +66,14 @@ Early notes on the slot object also identified `slot[7/8/9/11]` (`0x80EBB0`, `0x
 
 ### Matching active speech
 
-The [NPC probe](../crates/leonida-asi/src/probe/npc.rs) skips the player character and scripted dialogue, then checks the playback state of active speech. The two occurrences of `+0x1C8` in the table use different base addresses, one for the speech instance and one for the audio player.
+The [NPC probe](../crates/leonida-probe/src/engine/npc.rs) skips the player character and scripted dialogue, then checks the playback state of active speech. The two occurrences of `+0x1C8` in the table use different base addresses, one for the speech instance and one for the audio player.
 
 | Source | Reads and checks |
 | --- | --- |
 | `audSpeechAudioEntity` | When the bitmask at `+0x58` satisfies `(flags & 0x6) == 0x2`, the probe selects active speech from the array at `+0x10`. |
 | Active speech instance | Requires `+0x214 == 5` and the flag at `+0x2AC` to include `0x02`. Offset `+0x1C8` holds the audio player pointer. |
 | Audio player | The handle at `+0x1C8` distinguishes playback instances. Starting at `+0xA30`, five consecutive `u32` fields hold `voice0`, `voice1`, `wave`, `context` and `take`, in that order. |
-| [Sound pool](../crates/leonida-asi/src/probe/audio.rs) | The probe tries the handles at `+0x1C8/+0x08/+0x10` in the audio player. It checks the bucket, slot, generation, speech type and playback state before reading the elapsed time and request. In the request, offsets `+0x00/+0x08` hold the audio and container IDs, respectively. |
+| [Sound pool](../crates/leonida-probe/src/engine/audio.rs) | The probe tries the handles at `+0x1C8/+0x08/+0x10` in the audio player. It checks the bucket, slot, generation, speech type and playback state before reading the elapsed time and request. In the request, offsets `+0x00/+0x08` hold the audio and container IDs, respectively. |
 
 When both the audio player and the request provide valid audio IDs, their low 29 bits must agree. The probe uses the audio ID from the player when available and falls back to the ID from the request. The probe skips a sample if the instance state, pointer or handle changes between reads.
 
@@ -125,7 +125,7 @@ Both paths add `npc.head_z_offset_m` before using the game's projection API to c
 
 ### Reports and sentences
 
-The early `audScannerReport` samples shared vtable `0x61DDD90`. The relevant functions were `slot[5]=0x2438120`, `slot[6]=0x127BE0`, `slot[10]=0x1B37210` and `slot[11]=0x2438160`. The [current_phrase](../crates/leonida-asi/src/probe/police.rs) implementation reads the state and current sentence from the report. The table includes the other fields for historical comparison.
+The early `audScannerReport` samples shared vtable `0x61DDD90`. The relevant functions were `slot[5]=0x2438120`, `slot[6]=0x127BE0`, `slot[10]=0x1B37210` and `slot[11]=0x2438160`. The [current_phrase](../crates/leonida-probe/src/engine/police.rs) implementation reads the state and current sentence from the report. The table includes the other fields for historical comparison.
 
 | Offset | Type | Interpretation | Evidence |
 | --- | --- | --- | --- |

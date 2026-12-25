@@ -486,42 +486,44 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = (|| -> Result<(HWND, HMODULE, OverlayRenderer, RECT, RenderBackend, Vec<String>)> {
-        let rect = resolve_target_rect(options.target_hwnd)
-            .map(inset_overlay_rect)
-            .context("No drawable client area")?;
-        let initial_cfg = config.read().clone();
-        let requested = options
-            .backend_override
-            .unwrap_or(initial_cfg.render.backend);
-        let probe = crate::vicehook_backend::EnvironmentProbe::detect(false);
-        let candidates = crate::vicehook_backend::backend_fallback_chain(requested, &probe);
-        let mut fallbacks = Vec::new();
-        let mut last_err = None;
-        for candidate in candidates {
-            let (hwnd, class_module) =
-                match create_overlay_window(rect, options.target_hwnd, candidate) {
-                    Ok(v) => v,
+    let probe = crate::vicehook_backend::EnvironmentProbe::detect(false);
+    let initial_cfg = config.read().clone();
+    let mut active_requested = options
+        .backend_override
+        .unwrap_or(initial_cfg.render.backend);
+    let result =
+        (|| -> Result<(HWND, HMODULE, OverlayRenderer, RECT, RenderBackend, Vec<String>)> {
+            let rect = resolve_target_rect(options.target_hwnd)
+                .map(inset_overlay_rect)
+                .context("No drawable client area")?;
+            let candidates =
+                crate::vicehook_backend::backend_fallback_chain(active_requested, &probe);
+            let mut fallbacks = Vec::new();
+            let mut last_err = None;
+            for candidate in candidates {
+                let (hwnd, class_module) =
+                    match create_overlay_window(rect, options.target_hwnd, candidate) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            fallbacks.push(format!("{}: {err:#}", candidate.as_str()));
+                            last_err = Some(err);
+                            continue;
+                        }
+                    };
+                cleanup_orphaned_dcomp_windows(hwnd);
+                match OverlayRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr, candidate) {
+                    Ok(renderer) => {
+                        return Ok((hwnd, class_module, renderer, rect, candidate, fallbacks));
+                    }
                     Err(err) => {
+                        destroy_overlay_window(hwnd, class_module);
                         fallbacks.push(format!("{}: {err:#}", candidate.as_str()));
                         last_err = Some(err);
-                        continue;
                     }
-                };
-            cleanup_orphaned_dcomp_windows(hwnd);
-            match OverlayRenderer::new(hwnd, rect, &initial_cfg, options.force_sdr, candidate) {
-                Ok(renderer) => {
-                    return Ok((hwnd, class_module, renderer, rect, candidate, fallbacks));
-                }
-                Err(err) => {
-                    destroy_overlay_window(hwnd, class_module);
-                    fallbacks.push(format!("{}: {err:#}", candidate.as_str()));
-                    last_err = Some(err);
                 }
             }
-        }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No overlay backend available")))
-    })();
+            Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No overlay backend available")))
+        })();
 
     let (mut hwnd, mut class_module, renderer, mut last_rect, mut active_backend, _fallbacks) =
         match result {
@@ -591,25 +593,34 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             break;
         }
         let cfg = config.read().clone();
-        let desired_backend = options.backend_override.unwrap_or(cfg.render.backend);
-        if desired_backend != active_backend {
-            current = None;
-            is_shown = false;
-            last_hud_content = None;
-            overlay_hwnd_slot.store(0, Ordering::Release);
-            destroy_overlay_window(hwnd, class_module);
-            report_draw(PresentedPolice::default(), false);
-            if let Ok((new_hwnd, new_mod)) =
-                create_overlay_window(last_rect, options.target_hwnd, desired_backend)
-                    .inspect_err(report_error)
-            {
-                hwnd = new_hwnd;
-                class_module = new_mod;
-                active_backend = desired_backend;
-                overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
-                next_retry = Instant::now();
-            } else {
-                break;
+        let desired_requested = options.backend_override.unwrap_or(cfg.render.backend);
+        if desired_requested != active_requested {
+            active_requested = desired_requested;
+            let candidates =
+                crate::vicehook_backend::backend_fallback_chain(desired_requested, &probe);
+            let next_backend = candidates
+                .into_iter()
+                .find(|&b| b != RenderBackend::Vicehook)
+                .unwrap_or(RenderBackend::Dcomp);
+            if next_backend != active_backend {
+                current = None;
+                is_shown = false;
+                last_hud_content = None;
+                overlay_hwnd_slot.store(0, Ordering::Release);
+                destroy_overlay_window(hwnd, class_module);
+                report_draw(PresentedPolice::default(), false);
+                if let Ok((new_hwnd, new_mod)) =
+                    create_overlay_window(last_rect, options.target_hwnd, next_backend)
+                        .inspect_err(report_error)
+                {
+                    hwnd = new_hwnd;
+                    class_module = new_mod;
+                    active_backend = next_backend;
+                    overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
+                    next_retry = Instant::now();
+                } else {
+                    break;
+                }
             }
         }
         let now = Instant::now();

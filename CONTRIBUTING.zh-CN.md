@@ -41,7 +41,7 @@ python -m unittest discover -s scripts -p "test_*.py"
 ```
 
 - 用尽量小的测试样本复现问题。修复时间同步时覆盖切换前后一帧，调整布局时检查双语短句、折行和原生对白预留区域。
-- 在 PowerShell 中设置 `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"`，运行 `cargo test --locked -p leonida-asi police_tests::pixels` 可导出预览图。只看面板时将筛选词换成 `settings_pages_draw`，对照检查 720p、1080p 和 2160p 下的中英文截图。
+- 在 PowerShell 中设置 `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"`，运行 `cargo test --locked -p leonida-asi pixels_tests::pixels` 可导出预览图。只看面板时将筛选词换成 `settings_pages_draw`，对照检查 720p、1080p 和 2160p 下的中英文截图。
 - 扩展测试可将 `LEONIDASUB_TEST_GAME_EXE` 设为本机 1.0.2.1 可执行文件的路径，将 `LEONIDASUB_TEST_DB_DIR` 设为兼容的 GameSub 库目录。详见[警频检查指南](docs/police.md)。只做合成测试时无需设置这两个变量。
 - 每份拉取请求聚焦一个问题，说明玩家能看到的变化、测试方式和配置改动。区分合成样本、预览和实机结果。
 

@@ -41,7 +41,7 @@ A runtime address equals the load base plus the RVA. For the section-relative of
 
 ## Byte signatures and resolved addresses
 
-The table below omits the `PAT_` prefix used in [anchors.rs](../crates/leonida-asi/src/anchors.rs). Both signature starts and targets are RVAs for 1.0.2.1. In the logs, `_slot` marks the address where a pointer is stored. For police radio, `g_PoliceScanner` points directly to the static object.
+The table below omits the `PAT_` prefix used in [anchors.rs](../crates/leonida-probe/src/anchors.rs). Both signature starts and targets are RVAs for 1.0.2.1. In the logs, `_slot` marks the address where a pointer is stored. For police radio, `g_PoliceScanner` points directly to the static object.
 
 | Runtime signature | Start RVA | Targets and RVAs |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ The next 5 signatures appear only in `DIAGNOSTIC_AOBS` in the static analysis sc
 | `IsMusicPlaying` | `0x5DBCF0` | `(g_InteractiveMusicManager) -> bool` |
 | `GetMusicPlaytime` | `0x4531960` | `(g_InteractiveMusicManager) -> int32_t` (ms, calculated by multiplying the seconds returned by `0x451E470` by a constant) |
 
-Early analysis showed that some `AUDIO` handlers acquired and released `g_AudioScriptLock` (`0xAAD44E0`) by calling `0x4B40` and `0x4D9DAB0`, respectively. The [poll_radio](../crates/leonida-asi/src/probe.rs) function now reads playback progress from the radio entity and playback slots.
+Early analysis showed that some `AUDIO` handlers acquired and released `g_AudioScriptLock` (`0xAAD44E0`) by calling `0x4B40` and `0x4D9DAB0`, respectively. The [poll_radio](../crates/leonida-probe/src/engine.rs) function now reads playback progress from the radio entity and playback slots.
 
 | Object | Offsets | Fields and use |
 | --- | --- | --- |

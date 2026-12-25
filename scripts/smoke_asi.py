@@ -240,7 +240,7 @@ def scanner_fixture():
     """A non-executable PE buffer with scanner, speech and mixer targets."""
     image = c.create_string_buffer(0x130000)
     base = c.addressof(image)
-    source = (ROOT / "crates/leonida-asi/src/anchors.rs").read_text(encoding="utf-8")
+    source = (ROOT / "crates/leonida-probe/src/anchors.rs").read_text(encoding="utf-8")
     patterns = dict(re.findall(r'const PAT_(\w+): &str =\s*"([^"]+)"', source))
 
     def put(offset, fmt, *values):
@@ -560,9 +560,9 @@ def host(with_view: bool, quiet_seconds: int):
                 lambda _: settings().get(section, {}).get(field) == expected,
             )
 
-        def backend(name):
+        def backend(name, key=187):
             previous = ui.FindWindowW("LeonidaSubDCompOverlay", None)
-            hook.hotkey(187)
+            hook.hotkey(key)
 
             def switched(_):
                 current = ui.FindWindowW("LeonidaSubDCompOverlay", None)
@@ -652,10 +652,18 @@ def host(with_view: bool, quiet_seconds: int):
         yield adjust("police", "major_event_duration_sec", 7.0)
         yield adjust("police", "fact_expire_sec", 46.0 if quiet_seconds else 2.5)
         hook.hotkey(35)
-        for name in ("single_swapchain", "layered", "dcomp"):
-            yield backend(name)
+        yield adjust("render", "backend", "dcomp", down=False)
+        for name, key in (
+            ("single_swapchain", 187),
+            ("layered", 187),
+            ("single_swapchain", 189),
+            ("dcomp", 189),
+        ):
+            yield backend(name, key=key)
         yield adjust("general", "hide_when_unfocused", True)
         yield adjust("general", "hide_when_unfocused", False, down=False)
+        yield adjust("general", "pause_menu_entry", False)
+        yield adjust("general", "pause_menu_entry", True, down=False)
         yield adjust("npc", "require_line_of_sight", False)
         yield adjust("npc", "max_distance_m", 14.0, key=189)
         if settings()["npc"].get("fade_start_distance_m") != 14.0:
@@ -665,6 +673,19 @@ def host(with_view: bool, quiet_seconds: int):
         yield adjust("hotkeys", "require_alt", True)
         yield adjust("hotkeys", "require_alt", False, down=False)
         yield adjust("general", "probe_mode", True)
+        hook.hotkey(34)
+        hook.hotkey(187)
+        yield (
+            "export sanitized diagnostics from settings panel",
+            lambda d: (
+                "Diagnostics exported to LeonidaSub.diag.txt" in d
+                and Path("LeonidaSub.diag.txt").is_file()
+                and "https://github.com/Rakanrkk/LeonidaSub/issues"
+                in Path("LeonidaSub.diag.txt").read_text(encoding="utf-8")
+                and str(Path.cwd()).lower()
+                not in Path("LeonidaSub.diag.txt").read_text(encoding="utf-8").lower()
+            ),
+        )
         hook.hotkey(35)
         hook.hotkey(187)
         hook.hotkey(33)
@@ -1165,6 +1186,14 @@ def host(with_view: bool, quiet_seconds: int):
             play(2169266, WITHDRAW)
             yield checkpoint(
                 "withdrawal clears deployment", caption, match=WITHDRAW.hit(2)
+            )
+            hook.hotkey(186)
+            yield (
+                "cycle to English SDH subtitles",
+                lambda d: (
+                    "DB Ready: lang=en " in d
+                    and settings()["general"].get("language") == "en"
+                ),
             )
             hook.hotkey(186)
             yield (

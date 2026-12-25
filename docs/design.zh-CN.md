@@ -22,11 +22,11 @@ flowchart LR
 
 | 来源 | 如何匹配 | 画面显示 |
 | --- | --- | --- |
-| [汽车电台](../crates/leonida-asi/src/probe.rs) | 先确定电台和当前播放槽，再查条目哈希或音频流 ID。部分音轨还能按唯一时长识别。 | 显示当前节目字幕或歌曲的滚动歌词。即使播放器复用了同一对象，稍后才读到的 ID 也会触发重新匹配。 |
-| [路人语音](../crates/leonida-asi/src/probe/npc.rs) | 根据正在播放的声音实例及音频标识查找音轨。无法区分多条候选时跳过。 | 按时间显示字幕，逐帧将说话人的位置投影到屏幕上。回退到附近行人查询时，若能取得游戏原生实体句柄，还可检查视线遮挡。仅凭空间网格无法做这项检查。 |
-| [警用电台](../crates/leonida-asi/src/probe/police.rs) | 核对当前短语和声音实例，等待已播时长大于零。多条音频共用 ID 时按时长区分。 | 按语音进度选择字幕。[本轮追捕的情报](../crates/leonida-db/src/police_fsm.rs)只在通报生效时更新，重大事件单独计时。 |
+| [汽车电台](../crates/leonida-probe/src/engine.rs) | 先确定电台和当前播放槽，再查条目哈希或音频流 ID。部分音轨还能按唯一时长识别。 | 显示当前节目字幕或歌曲的滚动歌词。即使播放器复用了同一对象，稍后才读到的 ID 也会触发重新匹配。 |
+| [路人语音](../crates/leonida-probe/src/engine/npc.rs) | 根据正在播放的声音实例及音频标识查找音轨。无法区分多条候选时跳过。 | 按时间显示字幕，逐帧将说话人的位置投影到屏幕上。回退到附近行人查询时，若能取得游戏原生实体句柄，还可检查视线遮挡。仅凭空间网格无法做这项检查。 |
+| [警用电台](../crates/leonida-probe/src/engine/police.rs) | 核对当前短语和声音实例，等待已播时长大于零。多条音频共用 ID 时按时长区分。 | 按语音进度选择字幕。[本轮追捕的情报](../crates/leonida-db/src/police_fsm.rs)只在通报生效时更新，重大事件单独计时。 |
 
-无星时，自动模式会从车辆池和行人池[检查警频接收器](../crates/leonida-asi/src/probe/police/receiver.rs)。混音绑定用于筛选候选路径，再检查声音句柄是否有效、所属实体是否活动、播放请求是否运行。前台声音的所属车辆必须与玩家 `CPed` 指向的所乘车辆一致。缺少玩家或车辆指针时，只排除前台接收。空间接收要求车辆或其他行人身上的接收器与最近有效监听点之间的距离在配置范围内（`distance² ≤ max²`）。
+无星时，自动模式会从车辆池和行人池[检查警频接收器](../crates/leonida-probe/src/engine/police/receiver.rs)。混音绑定用于筛选候选路径，再检查声音句柄是否有效、所属实体是否活动、播放请求是否运行。前台声音的所属车辆必须与玩家 `CPed` 指向的所乘车辆一致。缺少玩家或车辆指针时，只排除前台接收。空间接收要求车辆或其他行人身上的接收器与最近有效监听点之间的距离在配置范围内（`distance² ≤ max²`）。
 
 ## 显示规则
 
@@ -52,6 +52,6 @@ flowchart LR
 
 ## 验证
 
-[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/probe/police_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 12 个音频地址（`anchors=12/25`）。游戏内另行检查启动情况和[警频显示](police.md)。
+[构建指南](../CONTRIBUTING.zh-CN.md) 介绍合成输入测试和独立预览。[像素测试](../crates/leonida-asi/src/pixels_tests/pixels.rs) 通过 WARP 回读 Direct2D 绘制结果。[ASI 集成测试](../scripts/smoke_asi.py) 在独立的 Windows 桌面上，用两个版本的测试 ABI 分别加载实际插件，模拟 12 个音频地址（`anchors=12/25`）。游戏内另行检查启动情况和[警频显示](police.md)。
 
 [从播放实例到字幕](m0-analysis.md) · [警频与显示验证](police.md) · [发版指南](releasing.zh-CN.md) · [GameSub / LocalizationPlus 与 GameSub Overlay 署名](../NOTICE.md#简体中文)

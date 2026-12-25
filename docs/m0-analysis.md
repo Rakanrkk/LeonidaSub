@@ -15,7 +15,7 @@
 | 警频字幕和战术板不同步 | `[M3_WAIT]` 表示还在等待播放，`[M3_START]` 记录首次有效进度和时钟来源，`[M3_HIT]` 表示找到轨道，`[M3_DRAW]` 记录图层组合变化或手动快照。只更新通缉阶段的播报可以出现 `card=false banner=false caption=true`。 |
 | 测试预览始终有字幕 | `preview=true` 时使用固定样例，暂停实时采集。再次按 `End` 返回实时画面。 |
 
-电台状态、说话人发现和警频共用 [poll_elapsed](../crates/leonida-asi/src/probe.rs) 的间隔判定。正常采样至少相隔 75 ms，实际间隔由脚本调度决定。手动诊断和退出预览会立即请求一次采样。已命中轨道的路人可在采样间隔内继续更新头顶位置。
+电台状态、说话人发现和警频共用 [poll_elapsed](../crates/leonida-probe/src/engine.rs) 的间隔判定。正常采样至少相隔 75 ms，实际间隔由脚本调度决定。手动诊断和退出预览会立即请求一次采样。已命中轨道的路人可在采样间隔内继续更新头顶位置。
 
 ## M1 车载电台与音乐
 
@@ -23,7 +23,7 @@
 
 `audRadioAudioEntity + 0x1C0` 指向当前电台。`audRadioStation + 0x20/0x28/0x30/0x38` 保存四个轮转槽的指针。早期样本中 `station + 0x154` 会随切歌由 `0x6394B600` 变成 `0x02BC37D6`，两者均未命中当时的曲目索引。在索引为 2 的电台元数据 `+0x08` 处读到 `0x5869FB39`，这个值用来识别电台。
 
-切歌时 `station + 0x390/0x398` 的值曾从 0.202 秒跳到 115.166 秒。当前 [poll_radio](../crates/leonida-asi/src/probe.rs) 用 `+0x398` 与各槽的起始时间比对。两值均为正且相差小于 0.05 秒，同时播放状态为 2 的槽优先。其余评分依据包括时间范围、流对象和总时长。
+切歌时 `station + 0x390/0x398` 的值曾从 0.202 秒跳到 115.166 秒。当前 [poll_radio](../crates/leonida-probe/src/engine.rs) 用 `+0x398` 与各槽的起始时间比对。两值均为正且相差小于 0.05 秒，同时播放状态为 2 的槽优先。其余评分依据包括时间范围、流对象和总时长。
 
 | 播放槽偏移 | 当前用途 |
 | --- | --- |
@@ -48,7 +48,7 @@ position_sec = max(now_sec - f64(slot + 0x80) + offset_sec, 0)
 
 `entry + 0x3490` 的有效标志必须非零。`offset_sec` 来自 `slot + 0x88`，读不到或非有限时取零。早期把 `+0x80` 直接当播放进度、`+0x88` 一律当总时长的解释会使切歌时的字幕错位。
 
-同一播放槽和流对象可能被复用。每次轮询都会读取条目哈希与流编号，任一值变化都会重新匹配。相关回归测试见 [radio_tests.rs](../crates/leonida-asi/src/probe/radio_tests.rs)。
+同一播放槽和流对象可能被复用。每次轮询都会读取条目哈希与流编号，任一值变化都会重新匹配。相关回归测试见 [radio_tests.rs](../crates/leonida-probe/src/engine/radio_tests.rs)。
 
 部分新闻时长完全相同，活动流编号也可能复用。可选的 [index-radio 命令](../crates/leonida-pack/src/index_radio.rs) 读取三段经过 SHA-256 校验的元数据，从节目条目沿声音引用找到波形，再用波形编号的低 29 位、音频容器、时长和可用的波形引用匹配唯一轨道。存在歧义或未匹配的节目时停止生成。本地索引只保存音频版本、条目哈希、时长和音频 ID。
 
@@ -66,14 +66,14 @@ position_sec = max(now_sec - f64(slot + 0x80) + offset_sec, 0)
 
 ### 当前语音匹配
 
-[路人采集器](../crates/leonida-asi/src/probe/npc.rs) 跳过玩家本人和脚本对话，检查活跃语音的播放状态。下表中的 `+0x1C8` 分别以语音实例和播放器为基址。
+[路人采集器](../crates/leonida-probe/src/engine/npc.rs) 跳过玩家本人和脚本对话，检查活跃语音的播放状态。下表中的 `+0x1C8` 分别以语音实例和播放器为基址。
 
 | 数据来源 | 读取与校验 |
 | --- | --- |
 | `audSpeechAudioEntity` | `+0x58` 的位图满足 `(flags & 0x6) == 0x2`，从 `+0x10` 的数组中选取活动语音。 |
 | 活动语音 | `+0x214 == 5` 且 `+0x2AC` 的标志包含 `0x02`，`+0x1C8` 为播放器指针。 |
 | 播放器 | `+0x1C8` 是用于辨别实例的句柄。`+0xA30` 起的五个 `u32` 依次为 `voice0`、`voice1`、`wave`、`context`、`take`。 |
-| [语音池](../crates/leonida-asi/src/probe/audio.rs) | 尝试播放器 `+0x1C8/+0x08/+0x10` 的句柄。检查桶、槽、代次、语音类型和播放状态后获取进度与请求。请求的 `+0x00/+0x08` 分别是音频和容器编号。 |
+| [语音池](../crates/leonida-probe/src/engine/audio.rs) | 尝试播放器 `+0x1C8/+0x08/+0x10` 的句柄。检查桶、槽、代次、语音类型和播放状态后获取进度与请求。请求的 `+0x00/+0x08` 分别是音频和容器编号。 |
 
 播放器和请求都给出有效音频编号时，低 29 位必须一致。优先使用播放器编号，缺失时采用请求编号。实例状态、指针或句柄前后不一致时，跳过本次采样。
 
@@ -125,7 +125,7 @@ type FindPedsInSphereFn = unsafe extern "C" fn(
 
 ### 报告和句子
 
-早期样本的 `audScannerReport` 共用虚表 `0x61DDD90`。相关函数为 `slot[5]=0x2438120`、`slot[6]=0x127BE0`、`slot[10]=0x1B37210`、`slot[11]=0x2438160`。当前 [current_phrase](../crates/leonida-asi/src/probe/police.rs) 从报告读取状态和当前句子，表内其他字段保留作历史对照。
+早期样本的 `audScannerReport` 共用虚表 `0x61DDD90`。相关函数为 `slot[5]=0x2438120`、`slot[6]=0x127BE0`、`slot[10]=0x1B37210`、`slot[11]=0x2438160`。当前 [current_phrase](../crates/leonida-probe/src/engine/police.rs) 从报告读取状态和当前句子，表内其他字段保留作历史对照。
 
 | 偏移 | 类型 | 含义 | 验证依据 |
 | --- | --- | --- | --- |

@@ -22,11 +22,11 @@ flowchart LR
 
 | Source | Match | What reaches the screen |
 | --- | --- | --- |
-| [Car radio](../crates/leonida-asi/src/probe.rs) | Station, current slot, entry hash or stream ID. A unique duration can resolve some remaining tracks. | The playing cue or the active song's lyric window. A late ID invalidates the previous match even when the player object is reused. |
-| [Ambient speech](../crates/leonida-asi/src/probe/npc.rs) | Match the active sound instance and its audio identifiers. Ignore ambiguous tracks. | Time the cue and project the speaker each frame. The nearby-pedestrian fallback can check line of sight when a native entity handle exists. The spatial grid alone cannot. |
-| [Dispatch](../crates/leonida-asi/src/probe/police.rs) | Match the scanner phrase and sound instance, then wait for playback to advance. Use duration to resolve shared IDs. | Audio progress selects the caption. A report updates [pursuit details](../crates/leonida-db/src/police_fsm.rs) once. Major events have their own timer. |
+| [Car radio](../crates/leonida-probe/src/engine.rs) | Station, current slot, entry hash or stream ID. A unique duration can resolve some remaining tracks. | The playing cue or the active song's lyric window. A late ID invalidates the previous match even when the player object is reused. |
+| [Ambient speech](../crates/leonida-probe/src/engine/npc.rs) | Match the active sound instance and its audio identifiers. Ignore ambiguous tracks. | Time the cue and project the speaker each frame. The nearby-pedestrian fallback can check line of sight when a native entity handle exists. The spatial grid alone cannot. |
+| [Dispatch](../crates/leonida-probe/src/engine/police.rs) | Match the scanner phrase and sound instance, then wait for playback to advance. Use duration to resolve shared IDs. | Audio progress selects the caption. A report updates [pursuit details](../crates/leonida-db/src/police_fsm.rs) once. Major events have their own timer. |
 
-At zero stars, Auto [checks scanner receivers](../crates/leonida-asi/src/probe/police/receiver.rs) in the vehicle and pedestrian pools. Mix bindings identify candidate paths. Each sound must have a current handle, an active owner and a running request. The foreground sound owner must match the vehicle identified through the player’s `CPed`. A missing player or vehicle pointer rules out foreground reception only. For a spatial receiver on a vehicle or another pedestrian, the nearest active listener must be within its configured range (`distance² ≤ max²`).
+At zero stars, Auto [checks scanner receivers](../crates/leonida-probe/src/engine/police/receiver.rs) in the vehicle and pedestrian pools. Mix bindings identify candidate paths. Each sound must have a current handle, an active owner and a running request. The foreground sound owner must match the vehicle identified through the player’s `CPed`. A missing player or vehicle pointer rules out foreground reception only. For a spatial receiver on a vehicle or another pedestrian, the nearest active listener must be within its configured range (`distance² ≤ max²`).
 
 ## Display rules
 
@@ -52,6 +52,6 @@ The [configuration watcher](../crates/leonida-core/src/config.rs) validates edit
 
 ## Verification
 
-[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/probe/police_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise 12 audio addresses (`anchors=12/25`). Live startup and [dispatch checks](police.en.md) cover the game itself.
+[Build instructions](../CONTRIBUTING.md) cover synthetic input and the standalone preview. [Pixel tests](../crates/leonida-asi/src/pixels_tests/pixels.rs) read back the Direct2D surface via WARP. [ASI integration tests](../scripts/smoke_asi.py) load the actual binary with two versions of a test ABI on a private Windows desktop. The fixtures exercise 12 audio addresses (`anchors=12/25`). Live startup and [dispatch checks](police.en.md) cover the game itself.
 
 [From playback to captions](m0-analysis.en.md) · [Dispatch and display checks](police.en.md) · [Release process](releasing.md) · [GameSub / LocalizationPlus and GameSub Overlay credits](../NOTICE.md#english)

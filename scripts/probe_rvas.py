@@ -705,7 +705,7 @@ def verify_scanner_layout(pe: PEBinary, scanner: int) -> int:
 
 
 def cmd_verify_all(pe: PEBinary) -> None:
-    source = Path(__file__).resolve().parents[1] / "crates/leonida-asi/src/anchors.rs"
+    source = Path(__file__).resolve().parents[1] / "crates/leonida-probe/src/anchors.rs"
     patterns = dict(re.findall(r'const (PAT_\w+): &str =\s*"([^"]+)"', source.read_text(encoding="utf-8")))
     missing = RUNTIME_AOBS.keys() ^ patterns.keys()
     if missing:

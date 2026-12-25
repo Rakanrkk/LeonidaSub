@@ -518,17 +518,24 @@ impl Session {
                 self.input_hwnd = Some(hwnd);
             }
         }
+        let probe = EnvironmentProbe::detect(vh.supports_pixel_textures());
+        let want_vicehook = (self.cfg.render.backend == RenderBackend::Vicehook
+            || (self.cfg.render.backend == RenderBackend::Auto
+                && resolve_auto_backend(&probe) == RenderBackend::Vicehook))
+            && vh.supports_pixel_textures();
+        if want_vicehook && self.overlay.is_some() {
+            OVERLAY_HWND_RAW.store(0, Ordering::Release);
+            self.overlay.take();
+        } else if !want_vicehook && self.vicehook_renderer.is_some() {
+            self.vicehook_renderer.take();
+        }
+
         if self.overlay.is_none()
             && self.vicehook_renderer.is_none()
             && (self.cfg.general.enabled || self.settings.open || self.preview)
             && Instant::now() >= self.next_overlay_retry_at
         {
-            let probe = EnvironmentProbe::detect(vh.supports_pixel_textures());
-            let prefer_vicehook = self.cfg.render.backend == RenderBackend::Vicehook
-                || (self.cfg.render.backend == RenderBackend::Auto
-                    && resolve_auto_backend(&probe) == RenderBackend::Vicehook);
-
-            if prefer_vicehook && vh.supports_pixel_textures() {
+            if want_vicehook {
                 if let Ok(vh_ref) = ViceHook::init() {
                     match VicehookRenderer::new(
                         VicehookBackendOps { vh: vh_ref },

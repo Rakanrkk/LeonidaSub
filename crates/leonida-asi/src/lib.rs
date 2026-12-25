@@ -6,11 +6,13 @@ mod lifetime;
 mod loader;
 #[cfg(test)]
 mod pixels_tests;
+mod updater;
 mod window;
 
 use crate::input::on_keyboard;
 use crate::lifetime::{retain_module, PauseWatch};
 use crate::loader::Loader;
+use crate::updater::{Updater, UpdaterEvent};
 use crate::window::{find_game_window, resolve_module_dir};
 use leonida_core::config::{ConfigWatcher, LeonidaConfig, RenderBackend};
 use leonida_core::controls::Chord;
@@ -132,6 +134,7 @@ struct Session {
     current_snap: HudSnapshot,
     engine: LiveProbeEngine,
     loader: Loader,
+    updater: Updater,
     pause_watch: Option<PauseWatch>,
     hidden_until: Option<Instant>,
     overlay: Option<OverlayHost>,
@@ -192,6 +195,7 @@ impl Session {
         }
         let mut loader = Loader::default();
         loader.request(&current_cfg, &asi_dir);
+        let updater = Updater::spawn_startup(asi_dir.clone(), current_cfg.general.auto_update);
         let pause_watch = PauseWatch::new()
             .map_err(|e| engine.logger.line(&format!("Pause watch unavailable: {e}")))
             .ok();
@@ -207,6 +211,7 @@ impl Session {
             current_snap: HudSnapshot::default(),
             engine,
             loader,
+            updater,
             pause_watch,
             hidden_until: None,
             overlay: None,
@@ -408,6 +413,11 @@ impl Session {
                         dump = true;
                         export_diag = true;
                     }
+                    Event::CheckUpdate => {
+                        self.diag_notice = Some((Message::UpdateChecking, false));
+                        self.updater
+                            .trigger_manual(self.asi_dir.clone(), self.cfg.general.auto_update);
+                    }
                     Event::Changed => changed = true,
                 }
             }
@@ -450,7 +460,61 @@ impl Session {
         dump
     }
 
+    fn poll_updater(&mut self, vh: &ViceHook) {
+        let events = self.updater.poll();
+        if events.is_empty() {
+            return;
+        }
+        let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+        for ev in events {
+            match ev {
+                UpdaterEvent::Updated { latest, .. } => {
+                    let ver = latest.as_deref().unwrap_or("?");
+                    self.engine
+                        .logger
+                        .line(&format!("Updater: updated to v{ver}"));
+                    self.diag_notice = Some((Message::UpdateApplied, false));
+                    self.current_snap.settings = None;
+                    vh.show_notification(&format!(
+                        "{} (v{ver})",
+                        locale.text(Message::UpdateApplied)
+                    ));
+                }
+                UpdaterEvent::UpdateAvailable { latest, .. } => {
+                    let ver = latest.as_deref().unwrap_or("?");
+                    self.engine
+                        .logger
+                        .line(&format!("Updater: update available v{ver}"));
+                    self.diag_notice = Some((Message::UpdateAvailable, false));
+                    self.current_snap.settings = None;
+                }
+                UpdaterEvent::UpToDate { manual } => {
+                    if manual {
+                        self.diag_notice = Some((Message::UpdateUpToDate, false));
+                        self.current_snap.settings = None;
+                    }
+                }
+                UpdaterEvent::Unavailable { manual } => {
+                    if manual {
+                        self.diag_notice = Some((Message::UpdateUnavailable, true));
+                        self.current_snap.settings = None;
+                    }
+                }
+                UpdaterEvent::Failed { error, manual } => {
+                    self.engine
+                        .logger
+                        .line(&format!("Updater: failed: {error}"));
+                    if manual {
+                        self.diag_notice = Some((Message::UpdateFailed, true));
+                        self.current_snap.settings = None;
+                    }
+                }
+            }
+        }
+    }
+
     fn tick(&mut self, vh: &ViceHook) {
+        self.poll_updater(vh);
         let engine = &mut self.engine;
         if let Some(overlay) = &self.overlay {
             OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
@@ -665,6 +729,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.updater.shutdown();
         if let Some(vh) = ViceHook::get() {
             if let Some(id) = self.input_owner_id.take() {
                 vh.input_owner_pop(id);

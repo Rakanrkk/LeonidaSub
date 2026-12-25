@@ -27,6 +27,8 @@ pub type KeyboardHandler = unsafe extern "C" fn(
 
 pub type ScriptMain = unsafe extern "C" fn();
 
+pub type VhPauseRowFn = unsafe extern "C" fn(id: c_int, ctx: *mut c_void);
+
 pub const VH_BLOCK_KEYBOARD: u32 = 1;
 pub const VH_BLOCK_PAD_NAV: u32 = 2;
 
@@ -90,6 +92,42 @@ pub struct ViceHookApi {
         unsafe extern "C" fn(model_key: u64, pos: Vector3, heading: f32, out: *mut Ped) -> Bool,
     >,
     pub give_weapon: Option<unsafe extern "C" fn(ped: Ped, weapon_key: u32) -> Bool>,
+    pub create_texture_from_pixels:
+        Option<unsafe extern "C" fn(bgra: *const u32, width: c_int, height: c_int) -> c_int>,
+    pub set_texture_pixels: Option<
+        unsafe extern "C" fn(texture: c_int, bgra: *const u32, width: c_int, height: c_int) -> Bool,
+    >,
+    pub release_texture: Option<unsafe extern "C" fn(texture: c_int)>,
+    pub draw_image_part: Option<
+        unsafe extern "C" fn(
+            texture: c_int,
+            sx: f32,
+            sy: f32,
+            sw: f32,
+            sh: f32,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            opacity: f32,
+        ),
+    >,
+    pub get_hook_build: Option<unsafe extern "C" fn(out: *mut c_char, cap: c_int) -> c_int>,
+    pub get_game_build_name: Option<unsafe extern "C" fn(out: *mut c_char, cap: c_int) -> c_int>,
+    pub input_owner_push:
+        Option<unsafe extern "C" fn(module: HMODULE, name: *const c_char, block: u32) -> c_int>,
+    pub input_owner_pop: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
+    pub hold_game_pad:
+        Option<unsafe extern "C" fn(module: HMODULE, owner: *const c_char, mask: u32) -> Bool>,
+    pub pause_row_add: Option<
+        unsafe extern "C" fn(
+            label: *const c_char,
+            text: *const c_char,
+            f: VhPauseRowFn,
+            ctx: *mut c_void,
+        ) -> c_int,
+    >,
+    pub pause_row_remove: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
 }
 
 static INSTANCE: OnceCell<ViceHook> = OnceCell::new();
@@ -183,6 +221,17 @@ impl ViceHook {
                 spawn_vehicle: resolve_opt(module, b"spawnVehicle\0"),
                 spawn_ped: resolve_opt(module, b"spawnPed\0"),
                 give_weapon: resolve_opt(module, b"giveWeapon\0"),
+                create_texture_from_pixels: resolve_opt(module, b"createTextureFromPixels\0"),
+                set_texture_pixels: resolve_opt(module, b"setTexturePixels\0"),
+                release_texture: resolve_opt(module, b"releaseTexture\0"),
+                draw_image_part: resolve_opt(module, b"drawImagePart\0"),
+                get_hook_build: resolve_opt(module, b"getHookBuild\0"),
+                get_game_build_name: resolve_opt(module, b"getGameBuildName\0"),
+                input_owner_push: resolve_opt(module, b"inputOwnerPush\0"),
+                input_owner_pop: resolve_opt(module, b"inputOwnerPop\0"),
+                hold_game_pad: resolve_opt(module, b"holdGamePad\0"),
+                pause_row_add: resolve_opt(module, b"pauseRowAdd\0"),
+                pause_row_remove: resolve_opt(module, b"pauseRowRemove\0"),
             };
 
             Ok(Self { module, api })
@@ -301,6 +350,155 @@ impl ViceHook {
         let n = (len as usize).min(buf.len() - 1);
         let s = String::from_utf8_lossy(&buf[..n]);
         Some(s.split('\0').next().unwrap_or("").to_owned())
+    }
+
+    #[inline]
+    pub fn supports_pixel_textures(&self) -> bool {
+        self.api.create_texture_from_pixels.is_some()
+            && self.api.set_texture_pixels.is_some()
+            && self.api.release_texture.is_some()
+    }
+
+    pub fn create_texture_from_pixels(&self, bgra: &[u32], width: i32, height: i32) -> Option<i32> {
+        let f = self.api.create_texture_from_pixels?;
+        if width <= 0
+            || height <= 0
+            || bgra.len() < (width as usize).saturating_mul(height as usize)
+        {
+            return None;
+        }
+        let id = unsafe { f(bgra.as_ptr(), width, height) };
+        (id >= 0).then_some(id)
+    }
+
+    pub fn set_texture_pixels(&self, texture: i32, bgra: &[u32], width: i32, height: i32) -> bool {
+        let Some(f) = self.api.set_texture_pixels else {
+            return false;
+        };
+        if texture < 0
+            || width <= 0
+            || height <= 0
+            || bgra.len() < (width as usize).saturating_mul(height as usize)
+        {
+            return false;
+        }
+        unsafe { f(texture, bgra.as_ptr(), width, height) != 0 }
+    }
+
+    pub fn release_texture(&self, texture: i32) {
+        if texture >= 0 {
+            if let Some(f) = self.api.release_texture {
+                unsafe { f(texture) };
+            }
+        }
+    }
+
+    #[inline]
+    pub fn draw_image(&self, texture: i32, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
+        if texture >= 0 && w > 0.0 && h > 0.0 && opacity > 0.0 {
+            unsafe { (self.api.draw_image)(texture, x, y, w, h, opacity) };
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_image_part(
+        &self,
+        texture: i32,
+        sx: f32,
+        sy: f32,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        opacity: f32,
+    ) -> bool {
+        let Some(f) = self.api.draw_image_part else {
+            return false;
+        };
+        if texture < 0 || w <= 0.0 || h <= 0.0 || opacity <= 0.0 {
+            return false;
+        }
+        unsafe { f(texture, sx, sy, sw, sh, x, y, w, h, opacity) };
+        true
+    }
+
+    pub fn hook_build(&self) -> Option<String> {
+        let f = self.api.get_hook_build?;
+        let mut buf = [0u8; 128];
+        let len = unsafe { f(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+        if len <= 0 {
+            return None;
+        }
+        let n = (len as usize).min(buf.len() - 1);
+        let s = String::from_utf8_lossy(&buf[..n]);
+        Some(s.split('\0').next().unwrap_or("").to_owned())
+    }
+
+    pub fn game_build_name(&self) -> Option<String> {
+        let f = self.api.get_game_build_name?;
+        let mut buf = [0u8; 128];
+        let len = unsafe { f(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+        if len <= 0 {
+            return None;
+        }
+        let n = (len as usize).min(buf.len() - 1);
+        let s = String::from_utf8_lossy(&buf[..n]);
+        Some(s.split('\0').next().unwrap_or("").to_owned())
+    }
+
+    pub fn get_pad_state(&self) -> Option<VhPad> {
+        let f = self.api.get_pad_state?;
+        let mut pad = VhPad::default();
+        (unsafe { f(&mut pad) } != 0).then_some(pad)
+    }
+
+    pub fn input_owner_push(&self, module: HMODULE, name: &str, block: u32) -> Option<i32> {
+        let f = self.api.input_owner_push?;
+        let cstr = CString::new(name).ok()?;
+        let id = unsafe { f(module, cstr.as_ptr(), block) };
+        (id > 0).then_some(id)
+    }
+
+    pub fn input_owner_pop(&self, id: i32) -> bool {
+        let Some(f) = self.api.input_owner_pop else {
+            return false;
+        };
+        id > 0 && unsafe { f(id) != 0 }
+    }
+
+    pub fn hold_game_pad(&self, module: HMODULE, owner: &str, mask: u32) -> bool {
+        let Some(f) = self.api.hold_game_pad else {
+            return false;
+        };
+        let Ok(cstr) = CString::new(owner) else {
+            return false;
+        };
+        unsafe { f(module, cstr.as_ptr(), mask) != 0 }
+    }
+
+    /// # Safety
+    /// `ctx` must remain valid for any callback invocation until `pause_row_remove` is called.
+    pub unsafe fn pause_row_add(
+        &self,
+        label: &str,
+        text: &str,
+        cb: VhPauseRowFn,
+        ctx: *mut c_void,
+    ) -> Option<i32> {
+        let f = self.api.pause_row_add?;
+        let c_label = CString::new(label).ok()?;
+        let c_text = CString::new(text).ok()?;
+        let id = f(c_label.as_ptr(), c_text.as_ptr(), cb, ctx);
+        (id > 0).then_some(id)
+    }
+
+    pub fn pause_row_remove(&self, id: i32) -> bool {
+        let Some(f) = self.api.pause_row_remove else {
+            return false;
+        };
+        id > 0 && unsafe { f(id) != 0 }
     }
 }
 

@@ -11,6 +11,7 @@ pub mod police;
 pub mod radio;
 mod settings;
 pub mod text;
+pub mod vicehook_backend;
 
 pub use hdr::{compute_white_scale, resolve_paper_white_nits, srgb_to_linear, DisplayColorInfo};
 pub use host::{OverlayHost, OverlayHostOptions, OverlayInitReport};
@@ -21,4 +22,8 @@ pub use inline::{
 pub use overhead::{
     compute_overhead_font_px, solve_overhead_layout, OverheadAnimator, OverheadBoxInput,
     PlacedOverheadBox, ScreenRect,
+};
+pub use vicehook_backend::{
+    backend_fallback_chain, resolve_auto_backend, EnvironmentProbe, VicehookRenderer,
+    VicehookTextureOps,
 };

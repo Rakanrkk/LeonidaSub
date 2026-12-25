@@ -791,4 +791,29 @@ mod tests {
         let mid = anim.resolved_captions()[0].screen_x;
         assert!(mid > 0.333 && mid < 0.36);
     }
+
+    #[test]
+    fn bilingual_empty_translation_deduplicates_to_single_source_line() {
+        assert_eq!(
+            select_overhead_lines("Hands up!", "", ChannelDisplayMode::Bilingual),
+            ("Hands up!", None)
+        );
+        assert_eq!(
+            select_overhead_lines("Hands up!", "   ", ChannelDisplayMode::Bilingual),
+            ("Hands up!", None)
+        );
+        assert_eq!(
+            select_overhead_lines("Hands up!", "Hands up!", ChannelDisplayMode::Bilingual),
+            ("Hands up!", None)
+        );
+        assert_eq!(
+            crate::lyrics::select_lyric_lines(
+                "Vice City nights",
+                "",
+                ChannelDisplayMode::Bilingual,
+                true
+            ),
+            ("Vice City nights", None)
+        );
+    }
 }

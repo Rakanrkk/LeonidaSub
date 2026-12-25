@@ -35,7 +35,7 @@ struct Ink {
     police_x: Option<(usize, usize)>,
     panel_y: Option<(usize, usize)>,
     tab_text: [Option<(usize, usize)>; 5],
-    panel_rows: [usize; 8],
+    panel_rows: [usize; 12],
 }
 
 fn include(bounds: &mut Option<(usize, usize)>, start: usize, end: usize) {
@@ -206,8 +206,13 @@ fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
                         }
                         assert!((width - 620. * scale).abs() <= 2.);
                     }
+                    let (row_h, first_y) = if view.rows.len() > 8 {
+                        ((448.0 / view.rows.len() as f32).floor().max(38.0), 164.0)
+                    } else {
+                        (56.0, 171.0)
+                    };
                     for (i, count) in ink.panel_rows.iter_mut().take(view.rows.len()).enumerate() {
-                        if (py - 171. - i as f32 * 56.).abs() < 20. {
+                        if (py - first_y - i as f32 * row_h).abs() < (row_h * 0.36) {
                             *count += row[left..w / 2].iter().filter(|p| p[1] > 130).count();
                         }
                     }
@@ -405,11 +410,46 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
                     ink.nontransparent > (w * h / 8) as usize && ink.radio > 300,
                     "{ink:?}"
                 );
-                if n <= 8 {
-                    assert_eq!(ink.dialogue, 0, "{ink:?}");
-                }
+                assert_eq!(ink.dialogue, 0, "{ink:?}");
             }
             assert_eq!(render(&HudSnapshot::default(), &cfg, "")?.nontransparent, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_15_locales_settings_pages_fit_above_native_dialogue() -> Result<()> {
+    use leonida_core::{controls::Chord, i18n::Locale, panel::Settings};
+    use std::collections::BTreeMap;
+    let languages = BTreeMap::from([
+        ("music", "en".into()),
+        ("radio", "en".into()),
+        ("npc", "en".into()),
+        ("police", "en".into()),
+    ]);
+    let render = offscreen_hud(1280, 720)?;
+    for locale in Locale::ALL {
+        let mut cfg = settings();
+        cfg.general.ui_language = locale.bcp47().into();
+        cfg.general.enabled = false;
+        let mut panel = Settings::default();
+        for keys in [&[0xdc][..], &[0x23], &[0x23], &[0x23], &[0x23]] {
+            for &vk in keys {
+                panel.input(Chord { vk, mods: 0 }, &mut cfg, &[]);
+            }
+            let snap = HudSnapshot {
+                settings: Some(panel.view(&cfg, "en", &languages)),
+                ..Default::default()
+            };
+            let n = snap.settings.as_ref().unwrap().rows.len();
+            let ink = render(&snap, &cfg, "")?;
+            assert_eq!(ink.dialogue, 0, "locale={} {ink:?}", locale.bcp47());
+            assert!(
+                ink.panel_rows[..n].iter().all(|count| *count > 30),
+                "locale={} {ink:?}",
+                locale.bcp47()
+            );
         }
     }
     Ok(())

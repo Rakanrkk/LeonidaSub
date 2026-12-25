@@ -28,18 +28,73 @@ pub fn solid_brush(ctx: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Result<ID2D
 }
 
 const NATIVE_FONT_FALLBACKS: &[&str] = &[
+    "Noto Sans CJK SC",
     "Noto Sans SC",
     "Source Han Sans SC",
     "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+    "Noto Sans Thai",
+    "Leelawadee UI",
+    "Noto Sans",
     "Segoe UI",
 ];
 
 const UI_FONT_FALLBACKS: &[&str] = &[
     "Source Han Sans SC",
+    "Noto Sans CJK SC",
     "Noto Sans SC",
     "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+    "Noto Sans Thai",
+    "Leelawadee UI",
+    "Noto Sans",
     "Segoe UI",
 ];
+
+pub fn locale_font_candidates(locale: leonida_core::i18n::Locale) -> &'static [&'static str] {
+    use leonida_core::i18n::Locale;
+    match locale {
+        Locale::ZhHant => &[
+            "Noto Sans CJK TC",
+            "Microsoft JhengHei UI",
+            "Source Han Sans TC",
+            "Noto Sans CJK SC",
+            "Microsoft YaHei UI",
+            "Segoe UI",
+        ],
+        Locale::Ja => &[
+            "Noto Sans CJK JP",
+            "Yu Gothic UI",
+            "Meiryo UI",
+            "Noto Sans CJK SC",
+            "Segoe UI",
+        ],
+        Locale::Ko => &[
+            "Noto Sans CJK KR",
+            "Malgun Gothic",
+            "Noto Sans CJK SC",
+            "Segoe UI",
+        ],
+        Locale::Th => &[
+            "Noto Sans Thai",
+            "Leelawadee UI",
+            "Tahoma",
+            "Noto Sans",
+            "Segoe UI",
+        ],
+        Locale::ZhHans => NATIVE_FONT_FALLBACKS,
+        _ => &[
+            "Noto Sans",
+            "Segoe UI",
+            "Noto Sans CJK SC",
+            "Microsoft YaHei UI",
+        ],
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
@@ -125,8 +180,36 @@ impl TextEngine {
         wrap: bool,
         use_custom_collection: bool,
     ) -> Result<IDWriteTextFormat> {
+        self.create_format_for_locale(
+            family,
+            size_px,
+            weight,
+            italic,
+            align,
+            wrap,
+            use_custom_collection,
+            "en-US",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_format_for_locale(
+        &self,
+        family: &str,
+        size_px: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        italic: bool,
+        align: TextAlign,
+        wrap: bool,
+        use_custom_collection: bool,
+        locale_bcp47: &str,
+    ) -> Result<IDWriteTextFormat> {
         let family_h = HSTRING::from(family);
-        let locale_h = HSTRING::from("zh-CN");
+        let locale_h = HSTRING::from(if locale_bcp47.trim().is_empty() {
+            "en-US"
+        } else {
+            locale_bcp47
+        });
         let style: DWRITE_FONT_STYLE = if italic {
             DWRITE_FONT_STYLE_ITALIC
         } else {
@@ -168,6 +251,10 @@ impl TextEngine {
         Ok(format)
     }
 
+    pub fn family_for_locale(&self, locale: leonida_core::i18n::Locale) -> String {
+        pick_installed_font(&self.dwrite, locale_font_candidates(locale))
+    }
+
     pub fn create_layout(
         &self,
         text: &str,
@@ -184,14 +271,18 @@ impl TextEngine {
         Ok(layout)
     }
 
-    /// Measure a text layout's tight bounding box `(width, height)`.
     pub fn measure_layout(layout: &IDWriteTextLayout) -> (f32, f32) {
         let mut metrics = Default::default();
         if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
-            (
-                metrics.widthIncludingTrailingWhitespace.max(metrics.width),
-                metrics.height,
-            )
+            let mut w = metrics.widthIncludingTrailingWhitespace.max(metrics.width);
+            let mut h = metrics.height;
+            if let Ok(overhang) = unsafe { layout.GetOverhangMetrics() } {
+                let extra_x = overhang.left.max(0.0) + overhang.right.max(0.0);
+                let extra_y = overhang.top.max(0.0) + overhang.bottom.max(0.0);
+                w += extra_x;
+                h += extra_y;
+            }
+            (w, h)
         } else {
             (0.0, 0.0)
         }

@@ -5,6 +5,7 @@ use crate::overhead::select_overhead_lines as select_caption_lines;
 use crate::text::{TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, OverlayAnchor, PoliceLayoutConfig};
+use leonida_core::i18n::{Locale, Message};
 use leonida_core::snapshot::{ClothingSnapshot, PoliceHudState, PoliceVisualState};
 use leonida_core::{HudSnapshot, LeonidaConfig};
 use paint::Painter;
@@ -80,6 +81,7 @@ fn display_seconds(age: f32) -> u32 {
 
 pub(crate) struct PoliceView<'a> {
     state: &'a PoliceHudState,
+    locale: Locale,
     anchor: OverlayAnchor,
     times: ReportTimes,
     card_alpha: f32,
@@ -90,7 +92,8 @@ pub(crate) struct PoliceView<'a> {
 
 impl<'a> PoliceView<'a> {
     pub(crate) fn from_hud(snap: &'a HudSnapshot, cfg: &LeonidaConfig) -> Self {
-        let mut view = Self::new(&snap.police, &cfg.police, cfg.render.opacity);
+        let locale = Locale::resolve(&cfg.general.ui_language, "en");
+        let mut view = Self::new_with_locale(&snap.police, &cfg.police, cfg.render.opacity, locale);
         if crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, cfg.render.opacity) {
             view.anchor = match view.anchor {
                 OverlayAnchor::TopRight | OverlayAnchor::BelowWanted => OverlayAnchor::TopLeft,
@@ -100,7 +103,17 @@ impl<'a> PoliceView<'a> {
         }
         view
     }
+    #[cfg(test)]
     pub(crate) fn new(state: &'a PoliceHudState, cfg: &PoliceLayoutConfig, opacity: f32) -> Self {
+        Self::new_with_locale(state, cfg, opacity, Locale::ZhHans)
+    }
+
+    pub(crate) fn new_with_locale(
+        state: &'a PoliceHudState,
+        cfg: &PoliceLayoutConfig,
+        opacity: f32,
+        locale: Locale,
+    ) -> Self {
         let enabled = state.visible && cfg.display != ChannelDisplayMode::Off;
         let alpha = |show: bool, a: f32| {
             let value = (a * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -117,6 +130,7 @@ impl<'a> PoliceView<'a> {
         );
         Self {
             state,
+            locale,
             anchor: cfg.anchor,
             times: ReportTimes::new(state, cfg),
             card_alpha: alpha(
@@ -136,6 +150,10 @@ impl<'a> PoliceView<'a> {
             ),
             caption,
         }
+    }
+
+    pub(crate) fn locale(&self) -> Locale {
+        self.locale
     }
 
     pub(crate) fn visible(&self) -> bool {
@@ -269,9 +287,10 @@ struct Fonts<'a> {
 }
 
 impl<'a> Fonts<'a> {
-    fn new(text: &'a TextEngine) -> Result<Self> {
+    fn new(text: &'a TextEngine, locale: Locale) -> Result<Self> {
+        let bcp47 = locale.bcp47();
         let ui = |size, weight| {
-            text.create_format(
+            text.create_format_for_locale(
                 text.ui_family(),
                 size,
                 weight,
@@ -279,6 +298,7 @@ impl<'a> Fonts<'a> {
                 TextAlign::Left,
                 true,
                 false,
+                bcp47,
             )
         };
         Ok(Self {
@@ -390,11 +410,12 @@ impl Panel {
     fn report_row(
         &mut self,
         fonts: &Fonts,
+        locale: Locale,
         icon: Icon,
         value: &str,
         age: Option<u32>,
     ) -> Result<()> {
-        let suffix = age.map(age_text);
+        let suffix = age.map(|s| age_text(s, locale));
         self.row(fonts, icon, value, suffix.as_deref().map(|s| (s, SUBTLE)))
     }
 
@@ -477,12 +498,16 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
     panel.height = 10.0;
     if let Some(seconds) = times.header {
         let available = width - CONTENT - PAD;
-        let age = fonts.label(&age_text(seconds), &fonts.meta, available * 0.43)?;
+        let age = fonts.label(
+            &age_text(seconds, view.locale),
+            &fonts.meta,
+            available * 0.43,
+        )?;
         let age_w = age.width + 18.0;
         let headline = if state.has_sighting() {
-            status_headline(state)
+            status_headline(state, view.locale)
         } else {
-            "上次通报"
+            last_report_label(view.locale)
         };
         let title = fonts.label(headline, &fonts.heading, available - age_w)?;
         if compact {
@@ -518,11 +543,12 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
             } else {
                 (Icon::Motion, times.motion)
             };
-            panel.report_row(fonts, icon, &location, age)?;
+            panel.report_row(fonts, view.locale, icon, &location, age)?;
             if times.separate_motion {
                 panel.height += 4.0;
                 panel.report_row(
                     fonts,
+                    view.locale,
                     Icon::Motion,
                     mobility.unwrap_or_default().trim(),
                     times.motion,
@@ -533,7 +559,7 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
             if !location.is_empty() {
                 panel.height += 4.0;
             }
-            panel.report_row(fonts, Icon::Track, tracker, times.tracker)?;
+            panel.report_row(fonts, view.locale, Icon::Track, tracker, times.tracker)?;
         }
         if !state.threat_tags.is_empty() {
             if !location.is_empty() || !tracker.is_empty() {
@@ -551,8 +577,10 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
             if i > 0 {
                 panel.height += 7.0;
             }
-            let single =
-                state.suspects.len() == 1 && suspect.label == "嫌疑人" && !count.is_empty();
+            let single = state.suspects.len() == 1
+                && (suspect.label == "嫌疑人"
+                    || suspect.label == view.locale.text(Message::TagSuspect))
+                && !count.is_empty();
             let label = if single { count } else { &suspect.label };
             let title = join_fields([Some(label), Some(&suspect.appearance)]);
             let total = (!single && i == 0 && !count.is_empty()).then_some((count, SUBTLE));
@@ -574,7 +602,7 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
                 Some(unit.stage_label.as_str()),
                 unit.direction.as_deref(),
             ]);
-            let age = age_text(display_seconds(unit.age_sec));
+            let age = age_text(display_seconds(unit.age_sec), view.locale);
             let (icon, rgb) = if unit.remaining_sec <= 0.0 {
                 (Icon::Clock, SUBTLE)
             } else if unit.is_urgent {
@@ -700,7 +728,7 @@ pub(crate) fn draw_tactical_board(
     if view.card_alpha == 0.0 && view.event_alpha == 0.0 {
         return Ok(());
     }
-    let fonts = Fonts::new(text)?;
+    let fonts = Fonts::new(text, view.locale)?;
     let desired = (width / 1920.0).min(height / 1080.0) * ui_scale.clamp(0.5, 2.5);
     let mut stack = panels(view, &fonts, WIDTH, elapsed_sec)?;
     let mut placement = Placement::new(
@@ -737,22 +765,89 @@ pub(crate) fn draw_tactical_board(
     })
 }
 
-fn status_headline(state: &PoliceHudState) -> &str {
+fn status_headline(state: &PoliceHudState, locale: Locale) -> &str {
     if !state.visual_headline.trim().is_empty() {
         return state.visual_headline.trim();
     }
     match state.visual_state {
-        PoliceVisualState::VisualConfirmed => "确认目击",
-        PoliceVisualState::VisualLost => "失去目视",
+        PoliceVisualState::VisualConfirmed => locale.text(Message::PoliceSightConfirmed),
+        PoliceVisualState::VisualLost => locale.text(Message::PoliceSightLost),
         PoliceVisualState::Searching | PoliceVisualState::None => "",
     }
 }
 
-fn age_text(seconds: u32) -> String {
+fn last_report_label(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Last report",
+        Locale::ZhHans => "上次通报",
+        Locale::ZhHant => "上次通報",
+        Locale::Ja => "最終通報",
+        Locale::Ko => "마지막 보고",
+        Locale::Ru => "Последний отчёт",
+        Locale::Fr => "Dernier rapport",
+        Locale::De => "Letzte Meldung",
+        Locale::It => "Ultimo rapporto",
+        Locale::Pl => "Ostatni raport",
+        Locale::PtBr => "Último relato",
+        Locale::Es | Locale::Es419 => "Último informe",
+        Locale::Th => "รายงานล่าสุด",
+        Locale::Tr => "Son rapor",
+    }
+}
+
+fn age_text(seconds: u32, locale: Locale) -> String {
     match seconds {
-        0 => "刚刚".to_owned(),
-        1..=59 => format!("{seconds} 秒前"),
-        _ => format!("{} 分钟前", seconds / 60),
+        0 => match locale {
+            Locale::En => "Just now",
+            Locale::ZhHans => "刚刚",
+            Locale::ZhHant => "剛剛",
+            Locale::Ja => "たった今",
+            Locale::Ko => "방금",
+            Locale::Ru => "Только что",
+            Locale::Fr => "À l'instant",
+            Locale::De => "Gerade eben",
+            Locale::It => "Adesso",
+            Locale::Pl => "Przed chwilą",
+            Locale::PtBr => "Agora",
+            Locale::Es | Locale::Es419 => "Ahora",
+            Locale::Th => "เมื่อสักครู่",
+            Locale::Tr => "Az önce",
+        }
+        .to_owned(),
+        1..=59 => match locale {
+            Locale::ZhHans | Locale::ZhHant => format!("{seconds} 秒前"),
+            Locale::Ja => format!("{seconds}秒前"),
+            Locale::Ko => format!("{seconds}초 전"),
+            Locale::Ru => format!("{seconds} с назад"),
+            Locale::Fr => format!("il y a {seconds} s"),
+            Locale::De => format!("vor {seconds} s"),
+            Locale::It => format!("{seconds} s fa"),
+            Locale::Pl => format!("{seconds} s temu"),
+            Locale::PtBr => format!("há {seconds} s"),
+            Locale::Es | Locale::Es419 => format!("hace {seconds} s"),
+            Locale::Th => format!("{seconds} วินาทีที่แล้ว"),
+            Locale::Tr => format!("{seconds} sn önce"),
+            Locale::En => format!("{seconds}s ago"),
+        },
+        _ => {
+            let mins = seconds / 60;
+            match locale {
+                Locale::ZhHans => format!("{mins} 分钟前"),
+                Locale::ZhHant => format!("{mins} 分鐘前"),
+                Locale::Ja => format!("{mins}分前"),
+                Locale::Ko => format!("{mins}분 전"),
+                Locale::Ru => format!("{mins} мин назад"),
+                Locale::Fr => format!("il y a {mins} min"),
+                Locale::De => format!("vor {mins} Min."),
+                Locale::It => format!("{mins} min fa"),
+                Locale::Pl => format!("{mins} min temu"),
+                Locale::PtBr => format!("há {mins} min"),
+                Locale::Es | Locale::Es419 => format!("hace {mins} min"),
+                Locale::Th => format!("{mins} นาทีที่แล้ว"),
+                Locale::Tr => format!("{mins} dk önce"),
+                Locale::En => format!("{mins}m ago"),
+            }
+        }
     }
 }
 
@@ -783,7 +878,7 @@ mod tests {
     fn check_report_wrapping(family: Option<&str>) -> Result<()> {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         let text = TextEngine::new(None, None, family)?;
-        let fonts = Fonts::new(&text)?;
+        let fonts = Fonts::new(&text, Locale::ZhHans)?;
         let line_lengths = |layout: IDWriteTextLayout| -> Result<Vec<(u32, u32)>> {
             let mut metrics = Default::default();
             unsafe {
@@ -859,11 +954,15 @@ mod tests {
         assert!(!PoliceView::new(&state, &cfg, 1.0).visible());
         state.visual_state = PoliceVisualState::Searching;
         assert!(!PoliceView::new(&state, &cfg, 1.0).visible());
-        let status_age = |s: &PoliceHudState| ReportTimes::new(s, &cfg).header.map(age_text);
+        let status_age = |s: &PoliceHudState| {
+            ReportTimes::new(s, &cfg)
+                .header
+                .map(|sec| age_text(sec, Locale::ZhHans))
+        };
         assert_eq!(status_age(&state), None);
         state.suspects_count_label = Some("2 名嫌疑人".into());
         assert!(PoliceView::new(&state, &cfg, 1.0).visible());
-        assert_eq!(status_headline(&state), "");
+        assert_eq!(status_headline(&state, Locale::ZhHans), "");
         state.visual_state = PoliceVisualState::VisualConfirmed;
         assert_eq!(status_age(&state).as_deref(), Some("刚刚"));
         state.visual_age_sec = 2.5;

@@ -1,13 +1,12 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible,
+    EnumWindows, GetClassNameW, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, GW_OWNER,
 };
 
 /// Resolve the directory containing this `.asi` module (fallback: current exe dir).
@@ -30,16 +29,15 @@ struct EnumState {
     pid: u32,
     best_hwnd: usize,
     best_area: i64,
-    best_is_sga: bool,
+    best_priority: u8,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let state = &mut *(lparam.0 as *mut EnumState);
-    if !IsWindowVisible(hwnd).as_bool() {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return BOOL(1);
     }
 
-    // Skip our own overlay window classes and console windows
     let mut is_sga = false;
     let mut cls = [0u16; 128];
     let cls_len = GetClassNameW(hwnd, &mut cls) as usize;
@@ -61,50 +59,39 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
+    let unowned = GetWindow(hwnd, GW_OWNER).map_or(true, |owner| owner.0.is_null());
+    let priority = match (is_sga, unowned) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    };
+
     let mut rect = RECT::default();
     if GetClientRect(hwnd, &mut rect).is_ok() {
         let w = (rect.right - rect.left) as i64;
         let h = (rect.bottom - rect.top) as i64;
         let area = w.saturating_mul(h);
         if w >= 320 && h >= 200 {
-            let better = if is_sga && !state.best_is_sga {
-                true
-            } else if is_sga == state.best_is_sga {
-                area > state.best_area
-            } else {
-                false
-            };
+            let better = priority > state.best_priority
+                || (priority == state.best_priority && area > state.best_area);
             if better {
                 state.best_area = area;
                 state.best_hwnd = hwnd.0 as usize;
-                state.best_is_sga = is_sga;
+                state.best_priority = priority;
             }
         }
     }
     BOOL(1)
 }
 
-/// Find the largest visible top-level window belonging to the current game process.
 pub fn find_game_window() -> Option<usize> {
     let pid = unsafe { GetCurrentProcessId() };
-    if let Ok(hwnd) = unsafe { FindWindowW(windows::core::w!("sgaWindowClass"), PCWSTR::null()) } {
-        let mut window_pid = 0;
-        let same_process = unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut window_pid)) != 0 && window_pid == pid
-        };
-        if same_process
-            && unsafe { IsWindowVisible(hwnd).as_bool() }
-            && !unsafe { IsIconic(hwnd).as_bool() }
-            && drawable(hwnd)
-        {
-            return Some(hwnd.0 as usize);
-        }
-    }
     let mut state = EnumState {
         pid,
         best_hwnd: 0,
         best_area: 0,
-        best_is_sga: false,
+        best_priority: 0,
     };
     unsafe {
         let _ = EnumWindows(
@@ -114,12 +101,4 @@ pub fn find_game_window() -> Option<usize> {
     }
     let hwnd = state.best_hwnd;
     (hwnd != 0 && !unsafe { IsIconic(HWND(hwnd as *mut _)).as_bool() }).then_some(hwnd)
-}
-
-fn drawable(hwnd: HWND) -> bool {
-    let mut rect = RECT::default();
-    if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
-        return false;
-    }
-    rect.right - rect.left >= 320 && rect.bottom - rect.top >= 200
 }

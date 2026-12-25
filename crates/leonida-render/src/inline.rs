@@ -556,6 +556,7 @@ impl InlineOverlay {
 
         let init_report = OverlayInitReport {
             backend: leonida_core::config::RenderBackend::Dcomp,
+            fallbacks: Vec::new(),
             display_info: renderer.display_info(),
             os_sdr_white_nits: renderer.os_sdr_white_nits(),
             width: (rect.right - rect.left).max(1) as u32,

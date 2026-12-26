@@ -159,6 +159,7 @@ pub struct Settings {
     page: usize,
     row: usize,
     capturing: bool,
+    using_pad: bool,
     notice: Option<M>,
 }
 
@@ -298,6 +299,15 @@ fn is_gamepad_nav(vk: u32) -> bool {
 }
 
 impl Settings {
+    pub fn toggle_by_pad(&mut self) {
+        if self.open {
+            self.dismiss();
+        } else {
+            self.open = true;
+            self.using_pad = true;
+        }
+    }
+
     pub fn dismiss(&mut self) {
         *self = Self::default();
     }
@@ -312,6 +322,7 @@ impl Settings {
 
     pub fn input(&mut self, key: Chord, cfg: &mut LeonidaConfig, installed: &[String]) -> Event {
         self.notice = None;
+        self.using_pad = is_gamepad_nav(key.vk);
         if self.capturing {
             if (key.vk == 0xbd || key.vk == VK_GAMEPAD_B) && key.mods == 0 {
                 self.capturing = false;
@@ -444,23 +455,32 @@ impl Settings {
             if self.item() != Binding(Action::Panel) {
                 hints.push(("=", t(M::Clear)));
             }
-            hints.push(("−", t(M::Cancel)));
+            hints.push((if self.using_pad { "B" } else { "−" }, t(M::Cancel)));
         } else {
-            hints.push(("End", t(M::Page)));
-            hints.push(("PgUp / PgDn", t(M::Move)));
+            let (page, select, confirm, adjust) = if self.using_pad {
+                ("LB / RB", "↑ / ↓", "A", "← / →")
+            } else {
+                ("End", "PgUp / PgDn", "=", "− / =")
+            };
+            hints.push((page, t(M::Page)));
+            hints.push((select, t(M::Move)));
             hints.push(
                 if matches!(
                     self.item(),
                     Binding(_) | Reset | Restore(_) | EditLayout | ExportDiag | CheckUpdate
                 ) {
-                    ("=", t(M::Assign))
+                    (confirm, t(M::Assign))
                 } else {
-                    ("− / =", t(M::Change))
+                    (adjust, t(M::Change))
                 },
             );
         }
         PanelView {
-            close_key: cfg.hotkeys.chord(Action::Panel).label(),
+            close_key: if self.using_pad {
+                "B".into()
+            } else {
+                cfg.hotkeys.chord(Action::Panel).label()
+            },
             tabs: TABS.map(t),
             page: self.page,
             rows,

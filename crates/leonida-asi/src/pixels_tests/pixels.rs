@@ -359,7 +359,13 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
         ("npc", "zh-Hans".into()),
         ("police", "zh-Hans".into()),
     ]);
-    for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+    for (w, h) in [
+        (1024, 768),
+        (1280, 720),
+        (1920, 1080),
+        (3440, 1440),
+        (3840, 2160),
+    ] {
         let render = offscreen_hud(w, h)?;
         for locale in ["en", "zh-Hans"] {
             let mut cfg = settings();
@@ -411,7 +417,7 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
                     );
                     assert!((r - l) as f32 <= tab_width - 8. * scale, "{ink:?}");
                 }
-                if name == "advanced" && h >= 1080 {
+                if name == "layout" || (name == "advanced" && h >= 1080) {
                     for scale in [0.5, 2.5] {
                         let mut scaled = cfg.clone();
                         scaled.render.ui_scale = scale;

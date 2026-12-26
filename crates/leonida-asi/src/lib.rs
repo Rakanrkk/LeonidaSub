@@ -350,11 +350,7 @@ impl Session {
             buttons,
             self.cfg.hotkeys.panel_pad_mask,
         ) {
-            if self.settings.open {
-                self.settings.dismiss();
-            } else {
-                self.settings.open = true;
-            }
+            self.settings.toggle_by_pad();
             self.diag_notice = None;
             self.current_snap.settings = None;
             input::update(&self.cfg.hotkeys, self.settings.open);

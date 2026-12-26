@@ -742,11 +742,7 @@ impl PluginState {
             curr_xi,
             rt.config.hotkeys.panel_pad_mask,
         ) {
-            if rt.settings.open {
-                rt.settings.dismiss();
-            } else {
-                rt.settings.open = true;
-            }
+            rt.settings.toggle_by_pad();
             rt.panel_notice = None;
             let handle = self.host.handle();
             let raw = handle.raw();

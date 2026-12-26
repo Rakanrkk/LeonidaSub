@@ -259,6 +259,29 @@ fn distance_bounds_and_alt_conflicts_keep_the_panel_usable() {
 }
 
 #[test]
+fn layout_hints_follow_the_active_input_and_match_the_action() {
+    let mut cfg = LeonidaConfig::default();
+    let mut panel = Settings::default();
+    let languages = BTreeMap::new();
+    panel.toggle_by_pad();
+    assert_eq!(panel.view(&cfg, "en", &languages).close_key, "B");
+    press(&mut panel, &mut cfg, VK_GAMEPAD_LEFT_SHOULDER);
+    let view = panel.view(&cfg, "en", &languages);
+    assert_eq!(view.hints[2].0, "A");
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_DOWN);
+    assert_eq!(panel.view(&cfg, "en", &languages).hints[2].0, "← / →");
+    let x = cfg.radio.offset_x;
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_RIGHT);
+    assert!(cfg.radio.offset_x > x);
+    press(&mut panel, &mut cfg, 0xbd);
+    assert_eq!(cfg.radio.offset_x, x);
+    assert_eq!(panel.view(&cfg, "en", &languages).hints[2].0, "− / =");
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_UP);
+    assert_eq!(press(&mut panel, &mut cfg, VK_GAMEPAD_A), Event::EditLayout);
+    assert!(!panel.open);
+}
+
+#[test]
 fn gamepad_navigation_only_works_when_panel_is_open() {
     let mut cfg = LeonidaConfig::default();
     let mut panel = Settings::default();

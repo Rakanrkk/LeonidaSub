@@ -1,3 +1,4 @@
+pub mod caption_layout;
 pub mod config;
 pub mod controls;
 pub mod diag;

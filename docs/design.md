@@ -30,7 +30,7 @@ At zero stars, Auto [checks scanner receivers](../crates/leonida-probe/src/engin
 
 ## Display rules
 
-The [radio renderer](../crates/leonida-render/src/radio.rs) measures both channels with DirectWrite. It uses the same outlines, line spacing and speaker tint above and below the game's dialogue. Long captions wrap, then scale to the available height. At a reference height of 1080 pixels the plugin leaves rows 942 through 1009 untouched by both broadcasts. It does not read the game's dialogue text or its exact bounding rectangle.
+The [radio renderer](../crates/leonida-render/src/radio.rs) measures both channels with DirectWrite. It uses the same outlines, line spacing and speaker tint above and below the game's dialogue. Long captions wrap, then scale to the available height. The default layout keeps radio captions above 78% of the screen height and places dispatch below the dialogue area. Lyrics stay above the radio band. It does not read the game's dialogue text or its exact bounding rectangle.
 
 The [board](../crates/leonida-render/src/police.rs) measures each row before placement. Its left side starts below the top 15.5% of the screen. Right-side anchors start below 26%. The panel and event strip end by 69% of screen height, or 65.5% for `above_minimap`. A right-side board moves to the corresponding left edge while the [lyrics panel](../crates/leonida-render/src/lyrics.rs) is visible. These margins target the standard HUD. They are fixed proportions, so custom HUDs may need another anchor.
 

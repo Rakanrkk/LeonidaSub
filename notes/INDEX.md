@@ -4,6 +4,12 @@
 - [LeonidaSub v1.0.0 技术设计规格书](v1.0.0-design.md)
 - [全平台运行时、框架与多语种生态档案（2026-12-25）](ecosystem.md)
 
+## VIctoryBogdy 安装与对白避让
+
+[#15](https://github.com/Rakanrkk/LeonidaSub/issues/15#issuecomment-8082811489) 的日志中，插件已加载，25 个锚点全部解析，加载字幕库时找不到目录。预览使用内置样本，不能证明实际库可读。[启动器 2.5 源码](https://git.victorybogdy.com/victory-bogdy/victory-bogdy/src/tag/launcher-v2.5.0/launcher/src-tauri/src/lib.rs) 读取 `launcher/config.json`，优先查 `install_dir`，再查默认版本目录。安装器按 `selected` 排序，检测到多个版本时仍允许手选。`scripts/test_setup.py` 覆盖从菜单缓存迁移完整库，`scripts/test_vicehook_abi_matrix.py` 让游戏工作目录与插件目录不同，验证相对路径。
+
+[#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) 未附游戏画面或显示设置。默认布局采用路人字幕原有的屏高 78% 作为对白区上界。验收按各频道的实际输出范围检查长句、歌词和多人同屏，游戏自定义安全区仍需现场核对。
+
 ## 警频接收器
 
 `live_probe6.log` 的 1.0.2.1 现场样本中，玩家无星步行，未听见警频。11.069 秒时 `reports=0 playing=0`，前台计数已经非零。19.299、29.493、40.583 秒开始的三条通报（`241A122B`、`97A66C86`、`0FE1271A`）分别从 50、30、54 毫秒起播，旧版均显示了字幕。日志没有记录接收者、绑定数值或混音电平，无法回溯该时刻是哪一个对象持有绑定。

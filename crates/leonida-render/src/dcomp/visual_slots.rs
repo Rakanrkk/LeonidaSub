@@ -58,6 +58,7 @@ pub(super) struct LyricsHashes {
     pub(super) track: u64,
     pub(super) chrome: u64,
     pub(super) state: u64,
+    pub(super) offset: (f32, f32),
 }
 
 impl LyricsHashes {
@@ -84,10 +85,11 @@ impl LyricsHashes {
         cfg.music.right_margin_px.to_bits().hash(&mut hash);
         cfg.music.show_header_card.hash(&mut hash);
         window.lines.is_empty().hash(&mut hash);
+        cfg.music.background_opacity.to_bits().hash(&mut hash);
         let chrome = hash.finish();
 
-        cfg.music.offset_x.to_bits().hash(&mut hash);
-        cfg.music.offset_y.to_bits().hash(&mut hash);
+        cfg.music.font_scale.to_bits().hash(&mut hash);
+
         cfg.music.max_visible_lines.hash(&mut hash);
         (cfg.music.display as u8).hash(&mut hash);
         alpha.to_bits().hash(&mut hash);
@@ -102,6 +104,7 @@ impl LyricsHashes {
             track,
             chrome,
             state: hash.finish(),
+            offset: (cfg.music.offset_x, cfg.music.offset_y),
         }
     }
 }
@@ -115,6 +118,7 @@ pub(super) struct LyricsLineCacheKey {
     pub(super) is_active: bool,
     pub(super) white_scale_bits: u32,
     pub(super) panel_w_bits: u32,
+    pub(super) font_scale_bits: u32,
     pub(super) hud_scale_bits: u32,
 }
 
@@ -210,6 +214,7 @@ pub(super) struct LyricsVisualTree {
     pub(super) line_slots: Vec<LyricsLineSlot>,
     pub(super) visible: bool,
     pub(super) last_state_hash: u64,
+    pub(super) last_offset: (f32, f32),
     pub(super) last_active_index: Option<usize>,
     pub(super) last_active_change: Instant,
 }
@@ -252,6 +257,7 @@ impl LyricsVisualTree {
             line_slots,
             visible: false,
             last_state_hash: u64::MAX,
+            last_offset: (0.0, 0.0),
             last_active_index: None,
             last_active_change: Instant::now() - std::time::Duration::from_secs(5),
         })

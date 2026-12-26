@@ -1,4 +1,5 @@
 //! Shared layout for drawing, hit testing and dragging in preview mode.
+use crate::caption_layout::{RadioBand, ScreenRect, LYRICS_BOTTOM};
 use crate::config::{ChannelDisplayMode, LeonidaConfig, MusicLyricsConfig, RadioCaptionConfig};
 
 pub const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
@@ -18,13 +19,45 @@ impl Bounds {
         let scale = ((w / 1920.0).min(h / 1080.0) * ui_scale).max(1e-3);
         let width = (radio.max_width_px.max(160.0) * scale).min(w * 0.58);
         let left = (w - width) * 0.5;
+        let band = RadioBand::new(h, radio.bottom_margin_px);
         Self {
             left,
             right: left + width,
-            top: h * 0.70,
-            bottom: h - radio.bottom_margin_px.clamp(142.0, 238.0) * (h / 1080.0),
+            top: band.top,
+            bottom: band.baseline_bottom,
         }
         .shifted(w, h, radio.offset_x, radio.offset_y)
+    }
+
+    pub fn radio_clip_bottom(self, h: f32) -> f32 {
+        let band = RadioBand::new(h, 142.0);
+        (self.top + (band.clip_bottom - band.top)).min(h)
+    }
+
+    pub fn default_dispatch(w: f32, h: f32, ui_scale: f32, cfg: &LeonidaConfig) -> Self {
+        let scale = ((w / 1920.0).min(h / 1080.0) * ui_scale).max(1e-3);
+        let limit = if cfg.police.caption_max_width_px == 0.0 {
+            cfg.radio.max_width_px
+        } else {
+            cfg.police.caption_max_width_px
+        };
+        let width = (limit.max(160.0) * scale).min(w * 0.58);
+        let px = h / 1080.0;
+        Self {
+            left: (w - width) * 0.5,
+            right: (w + width) * 0.5,
+            top: h - 69.0 * px,
+            bottom: h - cfg.police.caption_bottom_margin_px.clamp(7.0, 32.0) * px,
+        }
+    }
+
+    pub fn dispatch(w: f32, h: f32, ui_scale: f32, cfg: &LeonidaConfig) -> Self {
+        Self::default_dispatch(w, h, ui_scale, cfg).shifted(
+            w,
+            h,
+            cfg.police.caption_offset_x,
+            cfg.police.caption_offset_y,
+        )
     }
 
     fn translation(self, w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
@@ -46,6 +79,17 @@ impl Bounds {
 
     fn contains(self, x: f32, y: f32) -> bool {
         (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
+    }
+}
+
+impl From<Bounds> for ScreenRect {
+    fn from(rect: Bounds) -> Self {
+        Self {
+            x: rect.left,
+            y: rect.top,
+            w: rect.right - rect.left,
+            h: rect.bottom - rect.top,
+        }
     }
 }
 
@@ -74,7 +118,7 @@ impl LyricsViewport {
     ) -> Self {
         // Match the right-side HUD lane above the radio caption band.
         let top = (h * 0.26).ceil();
-        let bottom = (h * 0.69).floor();
+        let bottom = (h * LYRICS_BOTTOM).floor();
         let room = (bottom - top).max(1.0);
         let header_pad = if header { 104.0 } else { 24.0 };
         let footer_pad = 24.0;
@@ -159,6 +203,7 @@ impl Pointer {
 enum Channel {
     Music,
     Radio,
+    Dispatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,6 +218,9 @@ impl Placement {
         match self.channel {
             Channel::Music => (cfg.music.offset_x, cfg.music.offset_y) = (self.x, self.y),
             Channel::Radio => (cfg.radio.offset_x, cfg.radio.offset_y) = (self.x, self.y),
+            Channel::Dispatch => {
+                (cfg.police.caption_offset_x, cfg.police.caption_offset_y) = (self.x, self.y)
+            }
         }
     }
 }
@@ -212,13 +260,11 @@ impl LayoutEditor {
         }
     }
 
-    pub fn update(
+    pub fn update_preview(
         &mut self,
         cfg: &LeonidaConfig,
         pointer: Pointer,
         size: (f32, f32),
-        music: Bounds,
-        radio: Bounds,
     ) -> Edit {
         let (w, h) = size;
         if !w.is_finite()
@@ -230,6 +276,40 @@ impl LayoutEditor {
         {
             return self.cancel();
         }
+        if self.drag.is_none() && self.buttons == Some((pointer.left, pointer.right)) {
+            return Edit::Idle;
+        }
+        let scale = cfg.render.ui_scale;
+        let music = MusicLyricsConfig {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            ..cfg.music.clone()
+        };
+        let radio = RadioCaptionConfig {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            ..cfg.radio.clone()
+        };
+        self.update(
+            cfg,
+            pointer,
+            size,
+            LyricsViewport::new(w, h, scale, &music, music.show_header_card, true).bounds(),
+            RadioViewport::new(w, h, scale, &radio),
+            Bounds::default_dispatch(w, h, scale, cfg),
+        )
+    }
+
+    fn update(
+        &mut self,
+        cfg: &LeonidaConfig,
+        pointer: Pointer,
+        size: (f32, f32),
+        music: Bounds,
+        radio: Bounds,
+        dispatch: Bounds,
+    ) -> Edit {
+        let (w, h) = size;
         let Some((left, right)) = self.buttons.replace((pointer.left, pointer.right)) else {
             return Edit::Idle;
         };
@@ -237,6 +317,7 @@ impl LayoutEditor {
             let original = match drag.channel {
                 Channel::Music => music,
                 Channel::Radio => radio,
+                Channel::Dispatch => dispatch,
             };
             let (dx, dy) = original.translation(
                 w,
@@ -278,6 +359,17 @@ impl LayoutEditor {
                 cfg.radio.offset_x,
                 cfg.radio.offset_y,
             ),
+            (
+                Channel::Dispatch,
+                dispatch,
+                if cfg.police.show_caption {
+                    cfg.police.display
+                } else {
+                    ChannelDisplayMode::Off
+                },
+                cfg.police.caption_offset_x,
+                cfg.police.caption_offset_y,
+            ),
         ];
         let hits = candidates
             .into_iter()
@@ -318,5 +410,121 @@ impl LayoutEditor {
         }
         self.drag = Some(drag);
         Edit::Idle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigWatcher;
+
+    fn cursor(x: f32, y: f32, left: bool) -> Pointer {
+        Pointer {
+            x,
+            y,
+            left,
+            right: false,
+        }
+    }
+
+    #[test]
+    fn legacy_config_keeps_comments_and_drag_survives_resize_and_reload() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("LeonidaSub.toml");
+        std::fs::write(
+            &path,
+            "[radio]\nbottom_margin_px=180.0 # custom\n[other]\nkeep=true\n",
+        )?;
+        let mut watcher = ConfigWatcher::new(path.clone());
+        let initial = watcher.reload()?;
+        let mut editor = LayoutEditor::default();
+        let size = (1920., 1080.);
+        editor.update_preview(&initial, cursor(0.5, 0.74, false), size);
+        editor.update_preview(&initial, cursor(0.5, 0.74, true), size);
+        let next = (3440., 1440.);
+        let Edit::Preview(change) = editor.update_preview(&initial, cursor(0.8, 0.14, true), next)
+        else {
+            panic!()
+        };
+        let mut cfg = initial.clone();
+        change.apply(&mut cfg);
+        assert_eq!(watcher.reload()?.radio.offset_y, 0.0);
+        let Edit::Save(change) = editor.update_preview(&initial, cursor(0.8, 0.14, false), next)
+        else {
+            panic!()
+        };
+        change.apply(&mut cfg);
+        watcher.persist(&initial, &cfg)?;
+        let disk = watcher.reload()?;
+        assert!((disk.radio.offset_y + 0.60).abs() < 1e-6);
+        assert_eq!(disk.music.offset_y, 0.0);
+        assert_eq!(disk.police.caption_offset_x, 0.0);
+        let text = std::fs::read_to_string(path)?;
+        assert!(text.contains("# custom") && text.contains("keep=true"));
+        Ok(())
+    }
+
+    #[test]
+    fn relocated_panels_stay_reachable_at_all_display_edges() {
+        let mut cfg = LeonidaConfig::default();
+        for (w, h) in [
+            (800., 600.),
+            (1280., 720.),
+            (1920., 1080.),
+            (3440., 1440.),
+            (3840., 2160.),
+        ] {
+            for scale in [0.5, 1., 2.5] {
+                for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                    cfg.music.offset_x = x;
+                    cfg.music.offset_y = y;
+                    cfg.radio.offset_x = x;
+                    cfg.radio.offset_y = y;
+                    cfg.police.caption_offset_x = x;
+                    cfg.police.caption_offset_y = y;
+                    for rect in [
+                        LyricsViewport::new(w, h, scale, &cfg.music, true, true).bounds(),
+                        Bounds::new(w, h, scale, &cfg.radio),
+                        Bounds::dispatch(w, h, scale, &cfg),
+                    ] {
+                        assert!(
+                            rect.left >= 0.0
+                                && rect.right <= w + 0.001
+                                && rect.top >= 0.0
+                                && rect.bottom <= h + 0.001,
+                            "{rect:?}"
+                        );
+                        assert!(rect.left < rect.right && rect.top < rect.bottom);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reentry_ignores_held_buttons_and_hidden_channels() {
+        let mut cfg = LeonidaConfig::default();
+        let mut editor = LayoutEditor::default();
+        let size = (1920., 1080.);
+        for p in [
+            cursor(0.5, 0.74, true),
+            cursor(0.2, 0.20, true),
+            cursor(0.2, 0.20, false),
+        ] {
+            assert_eq!(editor.update_preview(&cfg, p, size), Edit::Idle);
+        }
+        cfg.radio.display = ChannelDisplayMode::Off;
+        for p in [cursor(0.5, 0.74, true), cursor(0.2, 0.20, false)] {
+            assert_eq!(editor.update_preview(&cfg, p, size), Edit::Idle);
+        }
+        editor.update_preview(&cfg, cursor(0.8, 0.5, true), size);
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(f32::NAN, 0.5, false), size),
+            Edit::Cancel
+        );
+        assert_eq!(
+            editor.update_preview(&cfg, cursor(0.1, 0.1, false), size),
+            Edit::Idle
+        );
     }
 }

@@ -19,7 +19,7 @@ use leonida_core::controls::Chord;
 use leonida_core::diag::{format_diagnostic_report, DiagnosticReportInput};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::{Event, Settings};
-use leonida_core::placement::{Edit, LayoutEditor, LyricsViewport, RadioViewport};
+use leonida_core::placement::{Edit, LayoutEditor};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_probe::{LiveProbeEngine, ResolvedAnchors};
 use leonida_render::{
@@ -273,30 +273,15 @@ impl Session {
             Some((input::pointer(vh, target, size)?, size))
         });
         let cursor = sample.and_then(|(pointer, _)| pointer.cursor());
-        let edit = if let Some((pointer, (w, h))) = sample {
-            let scale = self.cfg.render.ui_scale;
-            let music = leonida_core::config::MusicLyricsConfig {
-                offset_x: 0.0,
-                offset_y: 0.0,
-                ..self.cfg.music.clone()
-            };
-            let radio = leonida_core::config::RadioCaptionConfig {
-                offset_x: 0.0,
-                offset_y: 0.0,
-                ..self.cfg.radio.clone()
-            };
-            let lyrics = LyricsViewport::new(w, h, scale, &music, music.show_header_card, true);
-            self.layout.update(
-                &self.cfg,
-                pointer,
-                (w, h),
-                lyrics.bounds(),
-                RadioViewport::new(w, h, scale, &radio),
-            )
+        let edit = if let Some((pointer, size)) = sample {
+            self.layout.update_preview(&self.cfg, pointer, size)
         } else {
             self.layout.cancel()
         };
         if cursor != self.current_snap.layout_cursor || edit != Edit::Idle {
+            if self.preview && cursor.is_some() != self.current_snap.layout_cursor.is_some() {
+                self.current_snap.probe_status = None;
+            }
             self.current_snap.layout_cursor = cursor;
             self.current_snap.revision = self.current_snap.revision.wrapping_add(1);
         }
@@ -312,6 +297,10 @@ impl Session {
                     Err(err) => {
                         *self.overlay_config.write() = self.cfg.clone();
                         self.config_error("save layout", err);
+                        let locale =
+                            Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+                        self.current_snap.probe_status =
+                            Some(locale.text(Message::SaveError).to_owned());
                     }
                 }
             }
@@ -804,10 +793,14 @@ impl Session {
         }
 
         if smoke_on && self.current_snap.probe_status.is_none() {
-            use leonida_core::i18n::{Locale, Message};
             let locale = Locale::resolve(&self.cfg.general.ui_language, input::system_locale());
+            let message = if self.current_snap.layout_cursor.is_some() {
+                Message::LayoutGuide
+            } else {
+                Message::Preview
+            };
             self.current_snap.probe_status =
-                Some(format!("LeonidaSub  ·  {}", locale.text(Message::Preview)));
+                Some(format!("LeonidaSub  ·  {}", locale.text(message)));
         }
         if self.settings.open && self.current_snap.settings.is_none() {
             let channels = self

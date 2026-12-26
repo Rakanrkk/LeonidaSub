@@ -979,8 +979,10 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
         radio.source.hash(&mut h);
         radio.translated.hash(&mut h);
     }
-    if show_radio || police.layers().2 {
+    if show_radio || (police.layers().2 && cfg.police.caption_max_width_px == 0.0) {
         cfg.radio.max_width_px.to_bits().hash(&mut h);
+    }
+    if show_radio || police.layers().2 {
         snap.native_subtitle_size
             .scale_factor()
             .to_bits()
@@ -988,6 +990,9 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
     }
     if police.layers().2 {
         cfg.police.caption_bottom_margin_px.to_bits().hash(&mut h);
+        cfg.police.caption_max_width_px.to_bits().hash(&mut h);
+        cfg.police.caption_offset_x.to_bits().hash(&mut h);
+        cfg.police.caption_offset_y.to_bits().hash(&mut h);
     }
     if police.visible() {
         police.hash(&mut h);
@@ -1088,8 +1093,20 @@ mod tests {
         cfg.police.display = ChannelDisplayMode::Bilingual;
         let bilingual = hash(&snap, &cfg).unwrap();
         assert_ne!(translated, bilingual);
+        cfg.police.caption_offset_x = 0.1;
+        let horizontal = hash(&snap, &cfg);
+        assert_ne!(Some(bilingual), horizontal);
+        cfg.police.caption_offset_y = -0.2;
+        let vertical = hash(&snap, &cfg);
+        assert_ne!(horizontal, vertical);
+        cfg.radio.max_width_px = 480.0;
+        assert_ne!(vertical, hash(&snap, &cfg));
+        cfg.police.caption_max_width_px = 750.0;
+        let own_width = hash(&snap, &cfg);
+        cfg.radio.max_width_px = 600.0;
+        assert_eq!(own_width, hash(&snap, &cfg));
         cfg.render.ui_scale = 1.5;
-        assert_ne!(hash(&snap, &cfg), Some(bilingual));
+        assert_ne!(hash(&snap, &cfg), own_width);
         cfg.render.opacity = 0.0;
         assert_eq!(hash(&snap, &cfg), None);
     }

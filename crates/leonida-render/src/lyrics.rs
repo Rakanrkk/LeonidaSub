@@ -282,6 +282,9 @@ pub fn draw_contrast_veil(
     rect: D2D_RECT_F,
     alpha: f32,
 ) -> Result<()> {
+    if alpha <= 0.0 {
+        return Ok(());
+    }
     let stops = [
         D2D1_GRADIENT_STOP {
             position: 0.0,

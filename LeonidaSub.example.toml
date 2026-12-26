@@ -58,7 +58,7 @@ show_header_card = false  # Show song and artist above the lyrics
 offset_x = 0.0
 offset_y = 0.0
 display = "target_only"
-bottom_margin_px = 142.0  # Rendered range 142–238
+bottom_margin_px = 142.0  # 142–238 raises the radio by up to 24 px above the dialogue area
 max_width_px = 920.0      # Shared by car and police radio
 
 [npc]

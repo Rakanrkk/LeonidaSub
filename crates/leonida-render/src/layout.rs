@@ -1,11 +1,40 @@
 //! Layout editing controls shared by the swapchain and compact texture renderers.
 
 use crate::hdr::DisplayColorInfo;
+use crate::lyrics::{header_visible, panel_visible, LyricsWindow};
 use crate::text::solid_brush;
 use anyhow::Result;
-use leonida_core::placement::Bounds;
+use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
+use leonida_core::{HudSnapshot, LeonidaConfig};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, D2D1_ELLIPSE, D2D1_ROUNDED_RECT};
+
+pub(crate) fn regions(
+    snap: &HudSnapshot,
+    cfg: &LeonidaConfig,
+    w: f32,
+    h: f32,
+    dispatch_visible: bool,
+) -> [Option<Bounds>; 3] {
+    let ui_scale = cfg.render.ui_scale.clamp(0.5, 2.5);
+    let opacity = cfg.render.opacity;
+    let radio = crate::radio::caption_visible(&snap.radio_caption, &cfg.radio, opacity)
+        .then(|| RadioViewport::new(w, h, ui_scale, &cfg.radio));
+    let lyrics = panel_visible(&snap.lyrics, &cfg.music, opacity).then(|| {
+        let window = LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines);
+        LyricsViewport::new(
+            w,
+            h,
+            ui_scale,
+            &cfg.music,
+            header_visible(&snap.lyrics, &cfg.music),
+            !window.lines.is_empty(),
+        )
+        .bounds()
+    });
+    let dispatch = dispatch_visible.then(|| Bounds::dispatch(w, h, ui_scale, cfg));
+    [radio, lyrics, dispatch]
+}
 
 pub(crate) fn scale(width: f32, height: f32) -> f32 {
     (width / 1920.0).min(height / 1080.0).max(0.75)

@@ -7,8 +7,8 @@ use crate::overhead::{
 use crate::police::PoliceView;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
-use leonida_core::config::RadioCaptionConfig;
-use leonida_core::placement::RadioViewport;
+use leonida_core::config::{LeonidaConfig, RadioCaptionConfig};
+use leonida_core::placement::{Bounds, RadioViewport};
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
 use windows::Win32::Graphics::Direct2D::{
     Common::D2D_RECT_F, ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_ALIASED,
@@ -46,12 +46,6 @@ pub fn sanitize_speaker_label<'a>(
     Some(raw)
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Position {
-    Radio,
-    Dispatch(f32),
-}
-
 struct Rows {
     main: IDWriteTextLayout,
     main_height: f32,
@@ -63,7 +57,8 @@ struct Line<'a> {
     lines: (&'a str, Option<&'a str>),
     speaker: Option<&'a str>,
     opacity: f32,
-    position: Position,
+    bounds: Bounds,
+    clip_bottom: f32,
 }
 
 pub(crate) struct Broadcasts<'a> {
@@ -74,7 +69,7 @@ pub(crate) struct Broadcasts<'a> {
     pub height: f32,
     pub ui_scale: f32,
     pub native_size: NativeSubtitleSize,
-    pub cfg: &'a RadioCaptionConfig,
+    pub cfg: &'a LeonidaConfig,
 }
 
 pub(crate) fn caption_visible(
@@ -102,22 +97,25 @@ impl Broadcasts<'_> {
         if !state.visible {
             return Ok(());
         }
+        let bounds = RadioViewport::new(self.width, self.height, self.ui_scale, &self.cfg.radio);
         self.draw(Line {
-            lines: select_caption_lines(&state.source, &state.translated, self.cfg.display),
+            lines: select_caption_lines(&state.source, &state.translated, self.cfg.radio.display),
             speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
             opacity: state.alpha * opacity,
-            position: Position::Radio,
+            bounds,
+            clip_bottom: bounds.radio_clip_bottom(self.height),
         })
     }
 
-    pub fn dispatch(&self, view: &PoliceView, margin: f32) -> Result<()> {
+    pub fn dispatch(&self, view: &PoliceView) -> Result<()> {
         let (lines, opacity) = view.speech();
         let speaker = dispatch_speaker(view.locale());
         self.draw(Line {
             lines,
             speaker: Some(speaker),
             opacity,
-            position: Position::Dispatch(margin),
+            bounds: Bounds::dispatch(self.width, self.height, self.ui_scale, self.cfg),
+            clip_bottom: self.height,
         })
     }
 
@@ -129,30 +127,13 @@ impl Broadcasts<'_> {
         }
         let reference = (self.width / 1920.0).min(self.height / 1080.0);
         let mut scale = (reference * self.ui_scale).max(1e-3);
-        let px = self.height / 1080.0;
-        let (left, max_w, start, end, clip_bottom) = match line.position {
-            Position::Radio => {
-                let rect = RadioViewport::new(self.width, self.height, self.ui_scale, self.cfg);
-                let dy = rect.top - self.height * 0.70;
-                (
-                    rect.left,
-                    rect.right - rect.left,
-                    rect.top,
-                    rect.bottom,
-                    (self.height * 942.0 / 1080.0 + dy).floor().min(self.height),
-                )
-            }
-            Position::Dispatch(margin) => {
-                let width = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
-                (
-                    (self.width - width) * 0.5,
-                    width,
-                    self.height - 69.0 * px,
-                    self.height - margin.clamp(7.0, 32.0) * px,
-                    self.height,
-                )
-            }
-        };
+        let Bounds {
+            left,
+            top: start,
+            right,
+            bottom: end,
+        } = line.bounds;
+        let max_w = right - left;
         let available = end - start;
         if available <= 1e-3 {
             return Ok(());
@@ -220,7 +201,7 @@ impl Broadcasts<'_> {
             left: 0.0,
             right: self.width,
             top: start.ceil(),
-            bottom: clip_bottom,
+            bottom: line.clip_bottom,
         };
         unsafe {
             self.ctx

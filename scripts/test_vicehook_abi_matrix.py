@@ -223,9 +223,13 @@ def child_vise():
         assert not hasattr(hook, absent), f"Unexpected export {absent} in vise profile"
     print("  [PASS] verified 0.21..0.33 symbols absent in ViceHook.dll", flush=True)
 
-    plugin = load()
-    log = Path("LeonidaSub.probe.log")
-    run_until(plugin, "DB ready & VicehookRenderer active", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: VicehookRenderer active" in log.read_text("utf-8"))
+    mods = Path.cwd()
+    game = mods / "game"
+    game.mkdir()
+    os.chdir(game)
+    plugin = load(mods / "LeonidaSub.asi")
+    log = mods / "LeonidaSub.probe.log"
+    run_until(plugin, "plugin-relative DB ready & VicehookRenderer active", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: VicehookRenderer active" in log.read_text("utf-8"))
     assert not ui.FindWindowW("LeonidaSubDCompOverlay", None), "DComp overlay window should not exist in vicehook backend"
 
     # Trigger vehicle dispatch -> caption + tactical card
@@ -322,18 +326,22 @@ def child_full():
 
     def offsets(section):
         data = tomllib.loads(cfg.read_text("utf-8")).get(section, {})
-        return data.get("offset_x", 0), data.get("offset_y", 0)
+        prefix = "caption_" if section == "police" else ""
+        return data.get(prefix + "offset_x", 0), data.get(prefix + "offset_y", 0)
 
     hook.hotkey(0x23)
     run_until(plugin, "preview owns mouse", lambda: full_stats()["live_owners"] == 1)
-    mouse(0.5, 0.8)
+    mouse(0.5, 0.74)
     before_drag = cfg.read_bytes()
-    mouse(0.5, 0.8, 1)
-    mouse(0.4, 0.6, 1)
+    mouse(0.5, 0.74, 1)
+    mouse(0.4, 0.54, 1)
     assert cfg.read_bytes() == before_drag
-    mouse(0.4, 0.6)
+    mouse(0.4, 0.54)
     assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("radio"), (-0.1, -0.2)))
     assert offsets("music") == (0, 0)
+    mouse(0.5, 0.96, 1)
+    mouse(0.6, 0.86)
+    assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("police"), (0.1, -0.1)))
     mouse(0.9, 0.45, 1)
     mouse(0.65, 0.35)
     assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("music"), (-0.25, -0.1)))
@@ -347,12 +355,28 @@ def child_full():
     mouse(0.65, 0.35)
     mouse(0.65, 0.35, 2)
     assert offsets("music") == (0, 0) and offsets("radio") != (0, 0)
-    mouse(0.4, 0.6)
-    mouse(0.4, 0.6, 2)
+    mouse(0.4, 0.54)
+    mouse(0.4, 0.54, 2)
     assert offsets("radio") == (0, 0)
+    assert offsets("police") != (0, 0)
+    mouse(0.6, 0.86)
+    mouse(0.6, 0.86, 2)
+    assert offsets("police") == (0, 0)
     hook.hotkey(0x23)
     run_until(plugin, "preview releases mouse", lambda: full_stats()["live_owners"] == 0)
     print("  [PASS] preview drag, independent save/reset and focus-loss cancellation", flush=True)
+
+    hook.hotkey(220)
+    step(plugin)
+    pad_tap(plugin, 0x0100)
+    pad_tap(plugin, 0x1000)
+    mouse(0.5, 0.74)
+    mouse(0.5, 0.74, 1)
+    mouse(0.5, 0.64)
+    assert abs(offsets("radio")[1] + 0.1) < 1e-5
+    mouse(0.5, 0.64, 2)
+    hook.hotkey(0x23)
+    run_until(plugin, "gamepad layout entry and exit", lambda: full_stats()["live_owners"] == 0)
 
     # 1. Open settings panel via hotkey -> inputOwnerPush + holdGamePad active
     hook.hotkey(220)
@@ -577,7 +601,9 @@ def main():
     for name, flags, use_def, render_cfg, extra_env in profiles:
         with tempfile.TemporaryDirectory(prefix=f"leonida-abi-{name}-") as tmp:
             work = Path(tmp)
-            db = smoke_asi.synthetic_pack(work / "db")
+            db = smoke_asi.synthetic_pack(work / "custom-library")
+            if name == "vise":
+                db = db.relative_to(work)
             shutil.copyfile(dll, work / "LeonidaSub.asi")
             (work / "LeonidaSub.toml").write_text(
                 f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n'

@@ -6,6 +6,12 @@
 
 The online EXE carries the same plugin and tools as the ZIP. When no complete library is available it reads eleven entries from [LocalizationPlus 2026.12.7](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7). The compressed data totals 172,583,973 bytes (164.6 MiB). Allow 3 GiB on the installation drive for the expanded library and up to 165 MiB in the Windows user profile for temporary downloads.
 
+### VIctoryBogdy
+
+Close the game and select the engine version you use in the launcher. Setup reads `%LOCALAPPDATA%\VIctoryBogdy\launcher\config.json` and checks the custom versions folder and the default `launcher\versions` folder. Confirm the path ends in the selected version’s `mods` folder, such as `v3.1.1\mods`. You can also browse to this folder directly.
+
+If you previously imported the mod ZIP in the launcher, disable that import, launch the game once and exit before running Setup. This lets the launcher finish removing its managed copy. Keep the old subtitle library until you have checked live captions. The menu and import folders under `VIctoryBogdy\mods` are caches. The game can show the built-in preview without loading a subtitle library. Check for `DB Ready` in the active version’s `mods\LeonidaSub.probe.log`.
+
 ### Slow or interrupted connections
 
 ZIP lookup, parallel transfers and the retry cache require Setup v0.2.0 or later.

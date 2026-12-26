@@ -5,14 +5,14 @@ use crate::lyrics::{
     LyricMeasureInput, LyricsWindow,
 };
 use crate::overhead::{
-    compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
+    compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
     OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::PoliceView;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor, RenderBackend};
-use leonida_core::placement::{LyricsViewport, RadioViewport};
+use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -338,6 +338,16 @@ fn align16(v: u32) -> u32 {
     v.max(1).div_ceil(16) * 16
 }
 
+// Keep texture dimensions stable when a drag reaches a screen edge.
+fn movable_subrect(bounds: Bounds, pad: f32) -> (f32, f32, u32, u32) {
+    (
+        (bounds.left - pad).round(),
+        (bounds.top - pad).round(),
+        (bounds.right - bounds.left + 2.0 * pad).round().max(1.0) as u32,
+        (bounds.bottom - bounds.top + 2.0 * pad).round().max(1.0) as u32,
+    )
+}
+
 fn clamp_subrect(
     sw: f32,
     sh: f32,
@@ -387,7 +397,7 @@ fn draw_lyrics_panel(
         right: viewport.veil_right,
         bottom: viewport.veil_bottom,
     };
-    draw_contrast_veil(ctx, display, veil_rect, alpha)?;
+    draw_contrast_veil(ctx, display, veil_rect, alpha * music.background_opacity)?;
     if show_header {
         draw_lyrics_header(
             ctx,
@@ -403,9 +413,9 @@ fn draw_lyrics_panel(
         )?;
     }
     if !window.lines.is_empty() {
-        let active_px = 28.0 * hud_scale;
-        let inactive_px = 22.0 * hud_scale;
-        let sub_px = 18.0 * hud_scale;
+        let active_px = 28.0 * hud_scale * music.font_scale;
+        let inactive_px = 22.0 * hud_scale * music.font_scale;
+        let sub_px = 18.0 * hud_scale * music.font_scale;
         let mut prepared = Vec::with_capacity(window.lines.len());
         let mut measured = Vec::with_capacity(window.lines.len());
         for line in window.lines {
@@ -813,7 +823,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 });
                 layouts.push((cap, alpha, layout));
             }
-            let placed = solve_overhead_layout(&inputs, sw, sh, 10.0 * hud_scale);
+            let placed = place_hud_overhead(&inputs, sw, sh, 10.0 * hud_scale, snap, cfg);
             for p_box in placed {
                 let Some((cap, alpha, layout)) = layouts
                     .iter()
@@ -902,8 +912,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             cfg.music.max_visible_lines.hash(&mut hasher);
             cfg.music.width_px.to_bits().hash(&mut hasher);
             cfg.music.right_margin_px.to_bits().hash(&mut hasher);
-            cfg.music.offset_x.to_bits().hash(&mut hasher);
-            cfg.music.offset_y.to_bits().hash(&mut hasher);
+            cfg.music.font_scale.to_bits().hash(&mut hasher);
+            cfg.music.background_opacity.to_bits().hash(&mut hasher);
             snap.layout_cursor.is_some().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
             cfg.render.outline.hash(&mut hasher);
@@ -926,20 +936,13 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 !window.lines.is_empty(),
             );
             let pad = 4.0 * layout::scale(sw, sh);
-            let (rx, ry, rw, rh) = clamp_subrect(
-                sw,
-                sh,
-                viewport.veil_left - pad,
-                viewport.veil_top - pad,
-                viewport.veil_right + pad,
-                viewport.veil_bottom + pad,
-            );
+            let (rx, ry, rw, rh) = movable_subrect(viewport.bounds(), pad);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
             if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
                 let text = unsafe { &*text_ptr };
                 unsafe {
-                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    ctx.SetTransform(&Matrix3x2::translation(-rx, -ry));
                 }
                 let res = draw_lyrics_panel(
                     ctx,
@@ -962,8 +965,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 active.insert(key);
                 self.ops.draw_image(
                     tex_id,
-                    rx as f32 / sw,
-                    ry as f32 / sh,
+                    rx / sw,
+                    ry / sh,
                     tw as f32 / sw,
                     th as f32 / sh,
                     1.0,
@@ -1049,8 +1052,6 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             hash_str(&mut hasher, &snap.radio_caption.translated);
             (cfg.radio.display as u8).hash(&mut hasher);
             cfg.radio.bottom_margin_px.to_bits().hash(&mut hasher);
-            cfg.radio.offset_x.to_bits().hash(&mut hasher);
-            cfg.radio.offset_y.to_bits().hash(&mut hasher);
             snap.layout_cursor.is_some().hash(&mut hasher);
             cfg.radio.max_width_px.to_bits().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
@@ -1065,20 +1066,13 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let px = sh / 1080.0;
             let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
             let viewport = RadioViewport::new(sw, sh, cfg.render.ui_scale, &cfg.radio);
-            let (rx, ry, rw, rh) = clamp_subrect(
-                sw,
-                sh,
-                viewport.left - pad,
-                viewport.top - pad,
-                viewport.right + pad,
-                viewport.bottom + pad,
-            );
+            let (rx, ry, rw, rh) = movable_subrect(viewport, pad);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
             if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
                 let text = unsafe { &*text_ptr };
                 unsafe {
-                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    ctx.SetTransform(&Matrix3x2::translation(-rx, -ry));
                 }
                 let broadcasts = crate::radio::Broadcasts {
                     ctx,
@@ -1088,7 +1082,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     height: sh,
                     ui_scale: cfg.render.ui_scale,
                     native_size: snap.native_subtitle_size,
-                    cfg: &cfg.radio,
+                    cfg,
                 };
                 let res = broadcasts.radio(&snap.radio_caption, opacity);
                 if snap.layout_cursor.is_some() {
@@ -1102,8 +1096,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 active.insert(key);
                 self.ops.draw_image(
                     tex_id,
-                    rx as f32 / sw,
-                    ry as f32 / sh,
+                    rx / sw,
+                    ry / sh,
                     tw as f32 / sw,
                     th as f32 / sh,
                     1.0,
@@ -1124,6 +1118,11 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 .to_bits()
                 .hash(&mut hasher);
             cfg.police.show_caption.hash(&mut hasher);
+            cfg.police.caption_max_width_px.to_bits().hash(&mut hasher);
+            if cfg.police.caption_max_width_px == 0.0 {
+                cfg.radio.max_width_px.to_bits().hash(&mut hasher);
+            }
+            snap.layout_cursor.is_some().hash(&mut hasher);
             cfg.render.ui_scale.to_bits().hash(&mut hasher);
             cfg.render.outline.hash(&mut hasher);
             snap.native_subtitle_size
@@ -1136,16 +1135,14 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let hash = hasher.finish();
             let px = sh / 1080.0;
             let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
-            let top = sh - 69.0 * px - pad;
-            let bottom = sh;
-            let (rx, ry, rw, rh) =
-                clamp_subrect(sw, sh, sw * 0.21 - pad, top, sw * 0.79 + pad, bottom);
+            let viewport = Bounds::dispatch(sw, sh, cfg.render.ui_scale, cfg);
+            let (rx, ry, rw, rh) = movable_subrect(viewport, pad);
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
             if let Some((tex_id, tw, th)) = self.sync_slot(key, hash, rw, rh, |ctx| {
                 let text = unsafe { &*text_ptr };
                 unsafe {
-                    ctx.SetTransform(&Matrix3x2::translation(-(rx as f32), -(ry as f32)));
+                    ctx.SetTransform(&Matrix3x2::translation(-rx, -ry));
                 }
                 let broadcasts = crate::radio::Broadcasts {
                     ctx,
@@ -1155,9 +1152,12 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                     height: sh,
                     ui_scale: cfg.render.ui_scale,
                     native_size: snap.native_subtitle_size,
-                    cfg: &cfg.radio,
+                    cfg,
                 };
-                let res = broadcasts.dispatch(&police_view, cfg.police.caption_bottom_margin_px);
+                let res = broadcasts.dispatch(&police_view);
+                if snap.layout_cursor.is_some() {
+                    layout::frame(ctx, &display, viewport, layout::scale(sw, sh))?;
+                }
                 unsafe {
                     ctx.SetTransform(&Matrix3x2::identity());
                 }
@@ -1166,8 +1166,8 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 active.insert(key);
                 self.ops.draw_image(
                     tex_id,
-                    rx as f32 / sw,
-                    ry as f32 / sh,
+                    rx / sw,
+                    ry / sh,
                     tw as f32 / sw,
                     th as f32 / sh,
                     1.0,
@@ -1512,7 +1512,9 @@ mod tests {
 
         snap.settings = Some(PanelView {
             page: 0,
-            tabs: ["Channels", "Style", "Dispatch", "Advanced", "Keys", "Layout"],
+            tabs: [
+                "Channels", "Style", "Dispatch", "Advanced", "Keys", "Layout",
+            ],
             rows: vec![Row {
                 label: "Language",
                 language: String::new(),
@@ -1719,12 +1721,12 @@ mod tests {
             &rgba,
             1920,
             400..1520,
-            (1080 * 70 / 100)..(1080 * 87 / 100),
+            (1080 * 70 / 100)..(1080 * 78 / 100),
             bg,
         );
         assert!(
             radio_px > 200,
-            "Car RadioCaption missing in 70%..87% H (got {radio_px} px)"
+            "Car RadioCaption missing in 70%..78% H (got {radio_px} px)"
         );
 
         let dispatch_px = count_nonbg_pixels(&rgba, 1920, 400..1520, (1080 * 93 / 100)..1080, bg);
@@ -1746,13 +1748,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn repositioned_captions_move_with_their_clip_and_leave_dispatch_untouched() -> Result<()> {
+    fn draggable_captions() -> HudSnapshot {
         use leonida_core::snapshot::LyricsLine;
-
-        let mut cfg = LeonidaConfig::default();
-        cfg.music.show_header_card = true;
-        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
         let mut snap = HudSnapshot {
             visible: true,
             ..Default::default()
@@ -1777,6 +1774,15 @@ mod tests {
             is_active: true,
             progress: 0.0,
         });
+        snap
+    }
+
+    #[test]
+    fn repositioned_captions_move_with_their_clip_and_leave_dispatch_untouched() -> Result<()> {
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.show_header_card = true;
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
+        let mut snap = draggable_captions();
         let bg = [0, 0, 0, 255];
         let pixels = |rgba: &[u8], x, y| count_nonbg_pixels(rgba, 1280, x, y, bg);
         let before = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.0, bg)?;
@@ -1826,7 +1832,9 @@ mod tests {
         })?;
         let ink = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
             inline
-                .chunks_exact(1280)
+                .as_chunks::<1280>()
+                .0
+                .iter()
                 .skip(y.start)
                 .take(y.len())
                 .flat_map(|row| &row[x.clone()])
@@ -1834,12 +1842,224 @@ mod tests {
                 .count()
         };
         assert!(ink(630..650, 62..82) > 20);
-        assert!(ink(805..985, 200..265) > 50);
+        assert!(ink(805..985, 160..200) > 50);
         assert!(ink(180..505, 120..335) > 50);
         assert_eq!(ink(0..1280, 500..660), 0);
         snap.layout_cursor = None;
         let restored = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.0, bg)?;
         assert!(moved == restored);
+        Ok(())
+    }
+
+    #[test]
+    fn dragging_all_three_channels_to_screen_edges_reuses_their_textures() -> Result<()> {
+        let mut cfg = LeonidaConfig::default();
+        let mut snap = draggable_captions();
+        let mut renderer = VicehookRenderer::new(MockOps::default(), 1920, 1080, &cfg)?;
+        for step in 0..=60 {
+            let t = step as f32 / 60.0;
+            snap.layout_cursor = Some((t, 1.0 - t));
+            cfg.radio.offset_x = t;
+            cfg.radio.offset_y = -t;
+            cfg.music.offset_x = -t;
+            cfg.music.offset_y = t;
+            cfg.police.caption_offset_x = -t;
+            cfg.police.caption_offset_y = -t;
+            renderer.render_frame(&snap, &cfg, 0.016)?;
+        }
+        assert_eq!(renderer.ops().creates, 4);
+        assert_eq!(renderer.ops().updates, 0);
+        assert_eq!(renderer.ops().draws, 61 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn dispatch_moves_and_resizes_independently_in_both_drawing_paths() -> Result<()> {
+        let mut cfg = LeonidaConfig::default();
+        let mut snap = draggable_captions();
+        snap.layout_cursor = Some((0.5, 0.1));
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
+        let bg = [0, 0, 0, 255];
+        let before = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.0, bg)?;
+        let old_width = renderer.slots[&SlotKey::PoliceCaption].width;
+        cfg.police.caption_offset_x = -0.25;
+        cfg.police.caption_offset_y = -0.5;
+        cfg.police.caption_max_width_px = 480.0;
+        let moved = renderer.render_and_composite_rgba(&snap, &cfg, 0.1, 0.0, bg)?;
+        assert!(renderer.slots[&SlotKey::PoliceCaption].width < old_width);
+        assert_eq!(count_nonbg_pixels(&moved, 1280, 0..1280, 670..720, bg), 0);
+        assert!(before[500 * 1280 * 4..650 * 1280 * 4] == moved[500 * 1280 * 4..650 * 1280 * 4]);
+        let inline = renderer.rasterize_slot(1280, 720, |ctx| {
+            crate::dcomp::draw_hud_layers(
+                ctx,
+                &renderer.text,
+                &renderer.display,
+                &snap,
+                &cfg,
+                1280.0,
+                720.0,
+                0.0,
+            )
+        })?;
+        for (x, y) in [
+            (220..420, 328..353),
+            (305..335, 313..324),
+            (158..163, 320..345),
+        ] {
+            assert!(count_nonbg_pixels(&moved, 1280, x.clone(), y.clone(), bg) > 12);
+            let x = x.start as usize..x.end as usize;
+            let y = y.start as usize..y.end as usize;
+            assert!(
+                inline.as_chunks::<1280>().0[y]
+                    .iter()
+                    .flat_map(|row| &row[x.clone()])
+                    .filter(|p| **p & 255 > 90)
+                    .count()
+                    > 12
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lyric_font_and_background_change_independently_in_both_drawing_paths() -> Result<()> {
+        let mut cfg = LeonidaConfig::default();
+        let snap = draggable_captions();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
+        let mut measure = |cfg: &LeonidaConfig| -> Result<_> {
+            renderer.render_frame(&snap, cfg, 0.016)?;
+            let inline = renderer.rasterize_slot(1280, 720, |ctx| {
+                crate::dcomp::draw_lyrics_inline(
+                    ctx,
+                    &renderer.text,
+                    &renderer.display,
+                    &snap,
+                    cfg,
+                    1280.0,
+                    720.0,
+                )
+            })?;
+            let tex = &renderer.ops().textures[&renderer.slots[&SlotKey::LyricsPanel].texture_id];
+            Ok([&tex.pixels, &inline].map(|pixels| {
+                (
+                    pixels.iter().filter(|p| **p >> 24 > 0).count(),
+                    pixels.iter().filter(|p| **p & 255 > 120).count(),
+                )
+            }))
+        };
+        let normal = measure(&cfg)?;
+        cfg.music.background_opacity = 0.0;
+        let transparent = measure(&cfg)?;
+        cfg.music.font_scale = 2.0;
+        let enlarged = measure(&cfg)?;
+        for i in 0..2 {
+            assert!(normal[i].0 > transparent[i].0 * 3);
+            assert_eq!(normal[i].1, transparent[i].1);
+            assert!(enlarged[i].1 > transparent[i].1 * 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_wrapped_captions_leave_multiline_story_area_clear() -> Result<()> {
+        use leonida_core::caption_layout::ScreenRect;
+        use leonida_core::{LyricsLine, NativeSubtitleSize};
+        let mut cfg = LeonidaConfig::default();
+        cfg.radio.display = ChannelDisplayMode::Bilingual;
+        cfg.music.show_header_card = true;
+        let mut snap = HudSnapshot {
+            visible: true,
+            native_subtitle_size: NativeSubtitleSize::Large,
+            ..Default::default()
+        };
+        snap.radio_caption.visible = true;
+        snap.radio_caption.alpha = 1.0;
+        snap.radio_caption.source = "There is a traffic delay on the causeway. ".repeat(4);
+        snap.radio_caption.translated = "海湾大桥前方有车辆缓行，请提前绕行。".repeat(4);
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.track_title = "Coast".into();
+        snap.lyrics.active_index = Some(0);
+        snap.lyrics.lines.push(LyricsLine {
+            index: 0,
+            start_sec: 0.0,
+            end_sec: 4.0,
+            source: "An extended bilingual line with wrapping. ".repeat(3),
+            translated: "测试一段跨行的双语字幕。".repeat(3),
+            is_active: true,
+            progress: 0.0,
+        });
+        for (entity_id, screen_x, screen_y) in [(1, 0.5, 0.76), (2, 0.92, 0.6)] {
+            snap.overhead_captions.push(OverheadCaption {
+                entity_id,
+                screen_x,
+                screen_y,
+                distance_m: 5.0,
+                distance_scale: 1.0,
+                alpha: 1.0,
+                source: "Look out!".into(),
+                translated: String::new(),
+            });
+        }
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
+        for (w, h, scale) in [
+            (1280, 720, 1.0),
+            (1920, 1080, 2.5),
+            (2560, 1080, 0.5),
+            (3840, 2160, 1.5),
+        ] {
+            renderer.resize(w, h);
+            cfg.render.ui_scale = scale;
+            renderer.ops_mut().clear_draws();
+            renderer.render_frame(&snap, &cfg, 0.2)?;
+            let bounds = |key| {
+                let id = renderer.slots[&key].texture_id;
+                let draw = renderer
+                    .ops()
+                    .draws
+                    .iter()
+                    .find(|draw| draw.texture_id == id)
+                    .unwrap();
+                let texture = &renderer.ops().textures[&id];
+                let mut x0 = texture.width;
+                let mut y0 = texture.height;
+                let (mut x1, mut y1) = (0, 0);
+                for (index, &pixel) in texture.pixels.iter().enumerate() {
+                    if pixel >> 24 == 0 {
+                        continue;
+                    }
+                    let x = index as u32 % texture.width;
+                    let y = index as u32 / texture.width;
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x + 1);
+                    y1 = y1.max(y + 1);
+                }
+                assert!(x1 > x0 && y1 > y0, "{key:?} is blank");
+                ScreenRect {
+                    x: (draw.x * w as f32).round() + x0 as f32,
+                    y: (draw.y * h as f32).round() + y0 as f32,
+                    w: (x1 - x0) as f32,
+                    h: (y1 - y0) as f32,
+                }
+            };
+            let radio = bounds(SlotKey::RadioCaption);
+            let lyrics = bounds(SlotKey::LyricsPanel);
+            assert!(
+                radio.y >= h as f32 * 0.70 && radio.y + radio.h <= h as f32 * 0.78,
+                "{radio:?}"
+            );
+            assert!(lyrics.y + lyrics.h < radio.y, "{lyrics:?} {radio:?}");
+            let heads = [bounds(SlotKey::Overhead(1)), bounds(SlotKey::Overhead(2))];
+            assert!(!heads[0].intersects(&heads[1], 0.0));
+            for head in heads {
+                assert!(head.y + head.h <= h as f32 * 0.78);
+                assert!(
+                    !head.intersects(&radio, 0.0) && !head.intersects(&lyrics, 0.0),
+                    "{head:?} {radio:?} {lyrics:?}"
+                );
+            }
+        }
         Ok(())
     }
 

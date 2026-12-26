@@ -700,14 +700,7 @@ impl Item {
             Count => (M::Count, cfg.npc.max_simultaneous.to_string()),
             Lines => (M::Lines, cfg.music.max_visible_lines.to_string()),
             SongInfo => (M::SongInfo, toggle(cfg.music.show_header_card)),
-            EditLayout => (
-                M::Preview,
-                if cfg!(windows) {
-                    t(M::DragPanels).into()
-                } else {
-                    "↗".into()
-                },
-            ),
+            EditLayout => (M::Preview, t(M::DragPanels).into()),
             RadioX => (M::RadioX, offset(cfg.radio.offset_x)),
             RadioY => (M::RadioY, offset(cfg.radio.offset_y)),
             RadioWidth => (M::RadioWidth, width(cfg.radio.max_width_px)),

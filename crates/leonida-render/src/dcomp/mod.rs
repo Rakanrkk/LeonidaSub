@@ -20,7 +20,7 @@ use crate::lyrics::{
     LYRICS_SCROLL_DURATION_SEC,
 };
 use crate::overhead::{
-    compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
+    compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
     OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::{draw_tactical_board, PoliceView};
@@ -28,7 +28,7 @@ use crate::radio::Broadcasts;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
-use leonida_core::placement::{LyricsViewport, RadioViewport, MAX_LYRICS_LINE_SURFACE_W};
+use leonida_core::placement::{LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
 use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -576,13 +576,20 @@ impl DCompRenderer {
                 )?,
             };
 
-            // Feed scaled footprint into the 2D overlap solver
+            // Reserve the full footprint while the GPU interpolates towards a smaller scale.
+            let footprint = self
+                .overhead_slots
+                .iter()
+                .find(|slot| slot.entity_id == Some(cap.entity_id) && slot.has_scale)
+                .map_or(target_scale, |slot| {
+                    target_scale.max(slot.current_displayed_scale(Instant::now()))
+                });
             box_inputs.push(OverheadBoxInput {
                 entity_id: cap.entity_id,
                 anchor_x: cap.screen_x * w,
                 anchor_y: cap.screen_y * h,
-                width: layout.width * target_scale,
-                height: layout.height * target_scale,
+                width: layout.width * footprint,
+                height: layout.height * footprint,
                 distance_m: cap.distance_m,
             });
 
@@ -595,7 +602,7 @@ impl DCompRenderer {
             });
         }
 
-        let placed = solve_overhead_layout(&box_inputs, w, h, 10.0 * hud_scale);
+        let placed = place_hud_overhead(&box_inputs, w, h, 10.0 * hud_scale, snapshot, cfg);
         let now = Instant::now();
         let interp_sec = (dt_sec as f64).clamp(0.018, 0.042);
 
@@ -910,6 +917,7 @@ impl DCompRenderer {
             track: track_hash,
             chrome: chrome_hash,
             state: state_hash,
+            offset,
         } = LyricsHashes::new(
             &snapshot.lyrics,
             &window,
@@ -919,7 +927,8 @@ impl DCompRenderer {
             panel_alpha,
         );
 
-        if self.lyrics_tree.visible && state_hash == self.lyrics_tree.last_state_hash {
+        let cached = self.lyrics_tree.visible && state_hash == self.lyrics_tree.last_state_hash;
+        if cached && self.lyrics_tree.last_offset == offset {
             return Ok(false);
         }
 
@@ -962,6 +971,21 @@ impl DCompRenderer {
             header,
             !window.lines.is_empty(),
         );
+
+        // Move cached chrome and scrolling text together.
+        unsafe {
+            self.lyrics_tree.chrome_visual.SetOffsetX2(veil_left)?;
+            self.lyrics_tree.chrome_visual.SetOffsetY2(veil_top)?;
+            self.lyrics_tree
+                .viewport_visual
+                .SetOffsetX2(panel_x - pad_x)?;
+            self.lyrics_tree.viewport_visual.SetOffsetY2(lyrics_y)?;
+            if cached {
+                self.dcomp_device.Commit()?;
+                self.lyrics_tree.last_offset = offset;
+                return Ok(true);
+            }
+        }
 
         // 1. Update chrome surface (soft right-anchored veil + song title/artist/divider) only when track/size changes
         let chrome_w = ((veil_right - veil_left).ceil() as u32).clamp(1, 2048);
@@ -1042,7 +1066,7 @@ impl DCompRenderer {
                     right: chrome_w as f32,
                     bottom: chrome_h as f32,
                 },
-                1.0,
+                cfg.music.background_opacity,
             );
             if header {
                 let local_panel_x = panel_x - veil_left;
@@ -1088,14 +1112,7 @@ impl DCompRenderer {
             self.lyrics_tree.chrome_cache_hash = chrome_hash;
         }
 
-        // Move cached chrome and scrolling text together.
         unsafe {
-            self.lyrics_tree.chrome_visual.SetOffsetX2(veil_left)?;
-            self.lyrics_tree.chrome_visual.SetOffsetY2(veil_top)?;
-            self.lyrics_tree
-                .viewport_visual
-                .SetOffsetX2(panel_x - pad_x)?;
-            self.lyrics_tree.viewport_visual.SetOffsetY2(lyrics_y)?;
             self.lyrics_tree.viewport_visual.SetClip2(&D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
@@ -1106,9 +1123,9 @@ impl DCompRenderer {
         }
 
         // 3. Measure visible window lines at real draw fonts and solve zero-overlap cumulative layout
-        let main_font_px = 30.0 * hud_scale;
-        let english_font_px = 25.0 * hud_scale;
-        let secondary_font_px = 20.0 * hud_scale;
+        let main_font_px = 30.0 * hud_scale * cfg.music.font_scale;
+        let english_font_px = 25.0 * hud_scale * cfg.music.font_scale;
+        let secondary_font_px = 20.0 * hud_scale * cfg.music.font_scale;
         let intra_gap = 6.0 * hud_scale;
         let text_w = (panel_w - 8.0 * hud_scale).max(1.0);
 
@@ -1203,6 +1220,7 @@ impl DCompRenderer {
                 white_scale_bits: self.display_info.white_scale.to_bits(),
                 panel_w_bits: panel_w.to_bits(),
                 hud_scale_bits: hud_scale.to_bits(),
+                font_scale_bits: cfg.music.font_scale.to_bits(),
             };
 
             measure_inputs.push(LyricMeasureInput {
@@ -1265,6 +1283,7 @@ impl DCompRenderer {
             let resized = slot.cache_key.is_some_and(|previous| {
                 previous.panel_w_bits != item.cache_key.panel_w_bits
                     || previous.hud_scale_bits != item.cache_key.hud_scale_bits
+                    || previous.font_scale_bits != item.cache_key.font_scale_bits
             });
             let needs_redraw = slot.cache_key != Some(item.cache_key)
                 || slot.surface.is_none()
@@ -1528,11 +1547,12 @@ impl DCompRenderer {
             slot.visible = true;
         }
 
-        self.lyrics_tree.visible = true;
-        self.lyrics_tree.last_state_hash = state_hash;
         unsafe {
             self.dcomp_device.Commit()?;
         }
+        self.lyrics_tree.visible = true;
+        self.lyrics_tree.last_state_hash = state_hash;
+        self.lyrics_tree.last_offset = offset;
         Ok(true)
     }
 
@@ -1804,7 +1824,7 @@ pub(crate) fn draw_lyrics_inline(
             right: veil_right,
             bottom: veil_bottom,
         },
-        panel_alpha,
+        panel_alpha * cfg.music.background_opacity,
     );
     if header {
         let _ = draw_lyrics_header(
@@ -1825,9 +1845,9 @@ pub(crate) fn draw_lyrics_inline(
         return Ok(());
     }
 
-    let main_font_px = 30.0 * hud_scale;
-    let english_font_px = 25.0 * hud_scale;
-    let secondary_font_px = 20.0 * hud_scale;
+    let main_font_px = 30.0 * hud_scale * cfg.music.font_scale;
+    let english_font_px = 25.0 * hud_scale * cfg.music.font_scale;
+    let secondary_font_px = 20.0 * hud_scale * cfg.music.font_scale;
     let intra_gap = 6.0 * hud_scale;
     let text_w = (panel_w - 8.0 * hud_scale).max(1.0);
 
@@ -2093,7 +2113,7 @@ pub(crate) fn draw_overhead_inline(
         return Ok(());
     }
 
-    let placed = solve_overhead_layout(&box_inputs, width, height, 10.0 * hud_scale);
+    let placed = place_hud_overhead(&box_inputs, width, height, 10.0 * hud_scale, snapshot, cfg);
     let mut prev_transform = Matrix3x2::identity();
     unsafe {
         ctx.GetTransform(&mut prev_transform);
@@ -2185,30 +2205,19 @@ pub fn draw_hud_layers(
         height,
         ui_scale,
         native_size: snap.native_subtitle_size,
-        cfg: &cfg.radio,
+        cfg,
     };
     let view = PoliceView::from_hud(snap, cfg);
     let radio = painter.radio(&snap.radio_caption, opacity);
-    let dispatch = painter.dispatch(&view, cfg.police.caption_bottom_margin_px);
+    let dispatch = painter.dispatch(&view);
     let board = draw_tactical_board(ctx, text, display, &view, width, height, ui_scale, elapsed);
     if let Some((x, y)) = snap.layout_cursor {
         let scale = layout::scale(width, height);
-        if panel_visible(&snap.lyrics, &cfg.music, opacity) {
-            let lyrics = LyricsViewport::new(
-                width,
-                height,
-                ui_scale,
-                &cfg.music,
-                header_visible(&snap.lyrics, &cfg.music),
-                !LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines)
-                    .lines
-                    .is_empty(),
-            );
-            layout::frame(ctx, display, lyrics.bounds(), scale)?;
-        }
-        if crate::radio::caption_visible(&snap.radio_caption, &cfg.radio, opacity) {
-            let caption = RadioViewport::new(width, height, ui_scale, &cfg.radio);
-            layout::frame(ctx, display, caption, scale)?;
+        for bounds in layout::regions(snap, cfg, width, height, view.layers().2)
+            .into_iter()
+            .flatten()
+        {
+            layout::frame(ctx, display, bounds, scale)?;
         }
         layout::cursor(ctx, display, x * width, y * height, scale)?;
     }
@@ -2255,7 +2264,8 @@ mod tests {
                 height: layout.height * MAX_DISTANCE_SCALE,
                 distance_m: 1.0,
             };
-            let boxes = solve_overhead_layout(&[input], screen_w, height, 10.0 * scale);
+            let boxes =
+                crate::overhead::solve_overhead_layout(&[input], screen_w, height, 10.0 * scale);
             assert_eq!(boxes.len(), 1);
             assert!(boxes[0].rect.y + boxes[0].rect.h < 0.45 * height);
             if size <= 52.0 {
@@ -2343,9 +2353,18 @@ mod tests {
         cfg.music.offset_x = -0.4;
         cfg.music.offset_y = 0.1;
         let dragged = key(&panel, &cfg, 1920);
-        assert_ne!(count.state, dragged.state);
+        assert_ne!(count.offset, dragged.offset);
+        assert_eq!(count.state, dragged.state);
         assert_eq!(count.chrome, dragged.chrome);
         assert_eq!(count.track, dragged.track);
+        cfg.music.font_scale = 1.5;
+        let enlarged = key(&panel, &cfg, 1920);
+        assert_ne!(dragged.state, enlarged.state);
+        assert_eq!(dragged.chrome, enlarged.chrome);
+        cfg.music.background_opacity = 0.0;
+        let transparent = key(&panel, &cfg, 1920);
+        assert_ne!(enlarged.chrome, transparent.chrome);
+        assert_eq!(enlarged.track, transparent.track);
         cfg.music.right_margin_px += 1.0;
         let moved = key(&panel, &cfg, 1920);
         cfg.music.width_px += 0.1;

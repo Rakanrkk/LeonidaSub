@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 1. [ViceHook](https://github.com/0x000NULL/vicehook)（または [VISE](https://github.com/letilav0/VISE)）をインストールしてゲームを終了し、[**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[SHA-256 とリリースノート](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）を実行します。
 2. インストーラーがランチャーと `mods/` フォルダを自動検出します（純粋な VISE 環境では `plugins/`）。字幕言語を選んで **Install** をクリックすると、既存のデータベースを再利用するか新規ダウンロード・検証（約 165 MiB ダウンロード、展開後約 3 GiB）を行い、選択したコミュニティ言語パックの取得とローカル `audio.rpf` のインデックス作成を実行します。
-3. ゲーム内で `End` キーを押すと 4 つの表示領域をプレビュー（再押下で終了）、`\` キーで 5 ページ・43 項目の設定パネルを開閉できます。
+3. ゲーム内で `End` キーを押すと 4 つの表示領域をプレビュー（再押下で終了）、`\` キーで 6 ページ・59 項目の設定パネルを開閉できます。
 
 > **オフライン・不安定回線での再利用**：接続が不安定な場合は、元のファイル名のまま上流の字幕 ZIP をインストーラーと同じフォルダに置いておけば、ローカルデータを再利用して不足分だけを取得します（[ガイド](../installer.md#slow-or-interrupted-connections)）。
 
@@ -190,7 +190,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 15 言語の UI とディスパッチカード
 
-全 5 ページ・43 項目の設定パネル、左上のディスパッチカード（目撃状況、移動手段、車両／服装の色、車種、脅威タグ、応援部隊、重大警告）、インストーラー、診断出力が 15 言語に対応しています（初期設定は OS 言語に追従、パネル先頭行で変更可能）：
+全 6 ページ・59 項目の設定パネル、左上のディスパッチカード（目撃状況、移動手段、車両／服装の色、車種、脅威タグ、応援部隊、重大警告）、インストーラー、診断出力が 15 言語に対応しています（初期設定は OS 言語に追従、パネル先頭行で変更可能）：
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 | キー / 入力 | 動作 |
 | --- | --- |
-| `\`（バックスラッシュ） | 5 ページの[ゲーム内設定パネル](../settings.md)を開閉（`End` でタブ切替、`PgUp` / `PgDn` で項目選択、`-` / `=` で調整・割り当て） |
+| `\`（バックスラッシュ） | 6 ページの[ゲーム内設定パネル](../settings.md)を開閉（`End` でタブ切替、`PgUp` / `PgDn` で項目選択、`-` / `=` で調整・割り当て） |
 | **コントローラー開閉・操作** | **`LB + RB + 方向パッド下`**（PS `L1 + R1 + ↓`、**Shortcuts → Gamepad open** でプリセット変更または無効化可能）でいつでもパネルを開閉できます。開いている間は `方向パッド上/下` で選択、`方向パッド左/右` で調整、`LB` / `RB` でタブ切替、`A`（×）で決定、`B`（○）で戻る／閉じる。パネルが閉じている間はゲーム入力に一切干渉しません |
 | **PengVIn メニュー** | ネイティブ Linux `PengVIn` では、**Settings → PengVIn → Mods → LeonidaSub** からも設定・キー割り当てが可能です |
-| `End` | 4 チャンネルのレイアウトプレビューを切り替え |
+| `End` | 4 チャンネルのレイアウトプレビューを切り替え · ドラッグで移動 · 右クリックでリセット |
 | `;`（セミコロン） | インストール済みの字幕言語を巡回（`en` 英語 SDH を含む） |
 | `Page Up` | すべての字幕を表示／非表示 |
 | `Page Down` | カーラジオ・歩行者・警察無線の翻訳単体表示とバイリンガル表示を切り替え |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## ドキュメント
 
-- [ゲーム内 5 ページ設定・構成リファレンス](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [ゲーム内 6 ページ設定・構成リファレンス](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [インストーラー・オフライン再利用・修復・アンインストールガイド](../installer.md)
 - [アーキテクチャ：オーディオ状態から表示まで](../design.md) · [简体中文](../design.zh-CN.md)
 - [4 チャンネル再生マッチング解析](../m0-analysis.en.md) · [简体中文](../m0-analysis.md)

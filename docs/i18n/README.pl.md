@@ -88,7 +88,7 @@ Napisy chowają się automatycznie podczas pauzy, przełączenia okna (Alt-Tab) 
 
 1. Zainstaluj [ViceHook](https://github.com/0x000NULL/vicehook) (lub [VISE](https://github.com/letilav0/VISE)), zamknij grę i uruchom [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 i opis wydania](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Instalator sam wykryje launchery i folder `mods/` (`plugins/` dla czystego VISE). Wybierz język napisów i kliknij **Install** — program ponownie użyje istniejącej bazy albo pobierze i zweryfikuje nową (~165 MiB do pobrania, ~3 GiB po rozpakowaniu), ściągnie wybrany pakiet językowy społeczności i zindeksuje lokalny plik `audio.rpf`.
-3. W grze naciśnij `End`, aby podejrzeć cztery strefy (ponowne naciśnięcie zamyka podgląd), oraz `\`, aby otworzyć 5-stronicowy panel ustawień (43 opcje).
+3. W grze naciśnij `End`, aby podejrzeć cztery strefy (ponowne naciśnięcie zamyka podgląd), oraz `\`, aby otworzyć 6-stronicowy panel ustawień (59 opcji).
 
 > **Offline i niestabilne łącze**: przy wolnym lub przerywanym połączeniu umieść oryginalne archiwa ZIP z napisami obok instalatora bez zmiany nazw — Setup użyje lokalnych danych i dociągnie wyłącznie brakujące fragmenty ([poradnik](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Docelowy plik wykonywalny gry: **Xbox Series `1.0.2.1`** (`game_scarlett_master.
 
 ### 15 języków interfejsu i karty dyspozytora
 
-Wszystkie 5 stron ustawień (43 opcje), karta dyspozytora w lewym górnym rogu (status obserwacji, środki transportu, kolory pojazdów i ubrań, klasy aut, tagi zagrożeń, wsparcie i ważne alerty), okna instalatora oraz diagnostyka obsługują 15 języków (domyślnie zgodny z językiem systemu, zmiana w pierwszym wierszu panelu):
+Wszystkie 6 stron ustawień (59 opcji), karta dyspozytora w lewym górnym rogu (status obserwacji, środki transportu, kolory pojazdów i ubrań, klasy aut, tagi zagrożeń, wsparcie i ważne alerty), okna instalatora oraz diagnostyka obsługują 15 języków (domyślnie zgodny z językiem systemu, zmiana w pierwszym wierszu panelu):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Tworzysz pakiet tłumaczenia dla innego języka? Uruchom lokalnie `leonidasub-pa
 
 | Klawisz / wejście | Akcja |
 | --- | --- |
-| `\` (Ukośnik wsteczny) | Otwórz lub zamknij 5-stronicowy [panel ustawień w grze](../settings.md) (`End` przełącza zakładki, `PgUp` / `PgDn` wybiera wiersze, `-` / `=` zmienia wartość lub przypisuje klawisz) |
+| `\` (Ukośnik wsteczny) | Otwórz lub zamknij 6-stronicowy [panel ustawień w grze](../settings.md) (`End` przełącza zakładki, `PgUp` / `PgDn` wybiera wiersze, `-` / `=` zmienia wartość lub przypisuje klawisz) |
 | **Otwieranie i nawigacja padem** | **`LB + RB + krzyżak w dół`** (PS `L1 + R1 + ↓`; ustawienie można zmienić lub wyłączyć w **Shortcuts → Gamepad open**) otwiera lub zamyka panel w dowolnym momencie; przy otwartym panelu `góra/dół` wybiera wiersze, `lewo/prawo` zmienia wartości, `LB` / `RB` przełącza zakładki, `A` (Krzyżyk) zatwierdza, a `B` (Kółko) cofa/zamyka; gdy panel jest zamknięty, wejście pada nie jest ruszane |
 | **Menu PengVIn** | Na natywnym Linuksie `PengVIn` opcje i skróty są też dostępne w **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Przełącz podgląd układu 4 kanałów |
+| `End` | Przełącz podgląd układu 4 kanałów · Przeciągnij · Prawy przycisk przywraca pozycję |
 | `;` (Średnik) | Przełączaj kolejno zainstalowane języki napisów (w tym angielski SDH `en`) |
 | `Page Up` | Pokaż lub ukryj wszystkie napisy |
 | `Page Down` | Przełącz radio, przechodniów i policję między samym tłumaczeniem a trybem dwujęzycznym |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## Dokumentacja
 
-- [5-stronicowe ustawienia w grze i opis konfiguracji](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [6-stronicowe ustawienia w grze i opis konfiguracji](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Poradnik instalatora, użycia offline, naprawy i usuwania](../installer.md)
 - [Architektura: od stanu audio do wyświetlenia](../design.md) · [简体中文](../design.zh-CN.md)
 - [Analiza dopasowywania odtwarzania w 4 kanałach](../m0-analysis.md) · [English](../m0-analysis.en.md)

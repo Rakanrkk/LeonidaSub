@@ -88,7 +88,7 @@ Les sous-titres se masquent automatiquement en pause, lors d'un Alt+Tab ou en ci
 
 1. Installez [ViceHook](https://github.com/0x000NULL/vicehook) (ou [VISE](https://github.com/letilav0/VISE)), fermez le jeu et lancez [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 et notes de version](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. L'installeur détecte automatiquement vos lanceurs et votre dossier `mods/` (`plugins/` pour VISE pur). Choisissez la langue des sous-titres et cliquez sur **Install** : il réutilise toute base existante ou en télécharge et vérifie une (~165 Mio téléchargés, ~3 Gio décompressés), récupère le pack communautaire sélectionné et indexe le `audio.rpf` local.
-3. En jeu, appuyez sur `End` pour prévisualiser les quatre zones (appuyez à nouveau pour fermer) et sur `\` pour ouvrir le panneau de paramètres à 5 onglets (43 options).
+3. En jeu, appuyez sur `End` pour prévisualiser les quatre zones (appuyez à nouveau pour fermer) et sur `\` pour ouvrir le panneau de paramètres à 6 onglets (59 options).
 
 > **Hors ligne et connexions instables** : sur une connexion instable, placez les ZIP de sous-titres amont à côté de l'installeur avec leurs noms d'origine ; il réutilisera les données locales et ne téléchargera que les segments manquants ([guide](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Exécutable cible du jeu : **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`
 
 ### 15 langues d'interface et de fiche de dispatch
 
-Les 5 onglets de paramètres (43 options), la fiche de dispatch en haut à gauche (repérage, mode de déplacement, couleurs véhicule/tenue, classes de véhicules, menaces, renforts et alertes majeures), l'installeur et les diagnostics gèrent 15 langues (langue du système par défaut, sélectionnable sur la première ligne du panneau) :
+Les 6 onglets de paramètres (59 options), la fiche de dispatch en haut à gauche (repérage, mode de déplacement, couleurs véhicule/tenue, classes de véhicules, menaces, renforts et alertes majeures), l'installeur et les diagnostics gèrent 15 langues (langue du système par défaut, sélectionnable sur la première ligne du panneau) :
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Vous créez un pack pour une autre langue ? Exécutez `leonidasub-pack verify-pa
 
 | Touche / Entrée | Action |
 | --- | --- |
-| `\` (Barre oblique inversée) | Ouvrir ou fermer le [panneau de paramètres en jeu](../settings.md) à 5 onglets (`End` change d'onglet, `PgUp` / `PgDn` sélectionnent une ligne, `-` / `=` ajustent ou réassignent) |
+| `\` (Barre oblique inversée) | Ouvrir ou fermer le [panneau de paramètres en jeu](../settings.md) à 6 onglets (`End` change d'onglet, `PgUp` / `PgDn` sélectionnent une ligne, `-` / `=` ajustent ou réassignent) |
 | **Ouverture et navigation manette** | **`LB + RB + croix directionnelle Bas`** (PS `L1 + R1 + ↓` ; modifiable ou désactivable dans **Shortcuts → Gamepad open**) ouvre ou ferme le panneau à tout moment ; une fois ouvert, `Haut/Bas` sélectionne la ligne, `Gauche/Droite` ajuste, `LB` / `RB` change d'onglet, `A` (Croix) valide et `B` (Rond) revient/ferme ; totalement inactif quand le panneau est fermé |
 | **Menu PengVIn** | Sous Linux natif `PengVIn`, les options et raccourcis sont aussi accessibles dans **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Basculer l'aperçu de disposition des 4 canaux |
+| `End` | Basculer l'aperçu de disposition des 4 canaux · Glisser pour déplacer · Clic droit pour réinitialiser |
 | `;` (Point-virgule) | Faire défiler les langues de sous-titres installées (dont `en` anglais SDH) |
 | `Page Up` | Afficher ou masquer tous les sous-titres |
 | `Page Down` | Basculer radio voiture, piétons et police entre langue cible seule et bilingue |
@@ -337,7 +337,7 @@ La `v0.2.8+` corrige la composition inter-adaptateurs bi-GPU et le délavage li�
 
 ## Documentation
 
-- [Guide complet des paramètres (5 onglets) et de la configuration](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [Guide complet des paramètres (6 onglets) et de la configuration](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Guide d'installation, réutilisation hors ligne, réparation et désinstallation](../installer.md)
 - [Architecture : de l'état audio à l'affichage](../design.md) · [简体中文](../design.zh-CN.md)
 - [Analyse de correspondance de lecture sur 4 canaux](../m0-analysis.md) · [English](../m0-analysis.en.md)

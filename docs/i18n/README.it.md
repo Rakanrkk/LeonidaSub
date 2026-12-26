@@ -88,7 +88,7 @@ I sottotitoli si nascondono automaticamente in pausa, con Alt+Tab o nei filmati,
 
 1. Installa [ViceHook](https://github.com/0x000NULL/vicehook) (o [VISE](https://github.com/letilav0/VISE)), chiudi il gioco e avvia [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 e note di rilascio](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Il setup rileva automaticamente i tuoi launcher e la cartella `mods/` (`plugins/` per VISE puro). Scegli la lingua dei sottotitoli e clicca su **Install**: riutilizza eventuali database esistenti o ne scarica e verifica uno (~165 MiB di download, ~3 GiB estratti), recupera il pacchetto lingua della community e indicizza il file locale `audio.rpf`.
-3. In gioco, premi `End` per vedere l'anteprima delle quattro aree (premi di nuovo per chiudere) e `\` per aprire il pannello impostazioni a 5 schede (43 opzioni).
+3. In gioco, premi `End` per vedere l'anteprima delle quattro aree (premi di nuovo per chiudere) e `\` per aprire il pannello impostazioni a 6 schede (59 opzioni).
 
 > **Offline e connessioni instabili**: su connessioni instabili, metti gli ZIP di sottotitoli upstream accanto al Setup con i loro nomi originali; verranno riutilizzati i dati locali e scaricate solo le parti mancanti ([guida](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Eseguibile target del gioco: **Xbox Series `1.0.2.1`** (`game_scarlett_master.ex
 
 ### 15 lingue per interfaccia e scheda di dispatch
 
-Tutte e 5 le schede delle impostazioni (43 opzioni), la scheda di dispatch in alto a sinistra (avvistamento, mobilità, colori veicolo/abbigliamento, classi di veicoli, tag minaccia, rinforzi e allerte principali), installer e diagnostica supportano 15 lingue (segue la lingua di sistema di base, oppure selezionabile nella prima riga del pannello):
+Tutte e 6 le schede delle impostazioni (59 opzioni), la scheda di dispatch in alto a sinistra (avvistamento, mobilità, colori veicolo/abbigliamento, classi di veicoli, tag minaccia, rinforzi e allerte principali), installer e diagnostica supportano 15 lingue (segue la lingua di sistema di base, oppure selezionabile nella prima riga del pannello):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Stai preparando una traduzione per un'altra lingua? Esegui `leonidasub-pack veri
 
 | Tasto / Input | Azione |
 | --- | --- |
-| `\` (Backslash) | Apri o chiudi il [pannello impostazioni in gioco](../settings.md) a 5 schede (`End` cambia scheda, `PgUp` / `PgDn` seleziona riga, `-` / `=` regola o assegna) |
+| `\` (Backslash) | Apri o chiudi il [pannello impostazioni in gioco](../settings.md) a 6 schede (`End` cambia scheda, `PgUp` / `PgDn` seleziona riga, `-` / `=` regola o assegna) |
 | **Apertura e navigazione controller** | **`LB + RB + Croce direzionale Giù`** (PS `L1 + R1 + ↓`; modificabile o disattivabile in **Shortcuts → Gamepad open**) apre o chiude il pannello in qualsiasi momento; quando è aperto, `Su/Giù` seleziona le righe, `Sinistra/Destra` regola, `LB` / `RB` cambia scheda, `A` (Croce) conferma e `B` (Cerchio) torna indietro/chiude; completamente disattivato da chiuso |
 | **Menu PengVIn** | Su Linux nativo `PengVIn`, opzioni e scorciatoie sono anche in **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Attiva/disattiva anteprima layout a 4 canali |
+| `End` | Attiva/disattiva anteprima layout a 4 canali · Trascina per spostare · Clic destro per ripristinare |
 | `;` (Punto e virgola) | Scorri le lingue sottotitoli installate (incluso `en` inglese SDH) |
 | `Page Up` | Mostra o nascondi tutti i sottotitoli |
 | `Page Down` | Alterna autoradio, passanti e polizia tra lingua selezionata e bilingue |
@@ -337,7 +337,7 @@ La `v0.2.8+` risolve la composizione cross-adapter dual-GPU e il dilavamento cau
 
 ## Documentazione
 
-- [Riferimento completo impostazioni (5 schede) e configurazione](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [Riferimento completo impostazioni (6 schede) e configurazione](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Guida installer, riutilizzo offline, riparazione e rimozione](../installer.md)
 - [Architettura: dallo stato audio alla visualizzazione](../design.md) · [简体中文](../design.zh-CN.md)
 - [Analisi corrispondenza riproduzione a 4 canali](../m0-analysis.md) · [English](../m0-analysis.en.md)

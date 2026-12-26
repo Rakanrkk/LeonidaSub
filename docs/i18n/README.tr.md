@@ -88,7 +88,7 @@ Altyazılar duraklatma ekranında, Alt-Tab yapıldığında ve ara sahnelerde ot
 
 1. [ViceHook](https://github.com/0x000NULL/vicehook) (veya [VISE](https://github.com/letilav0/VISE)) kurun, oyunu kapatın ve [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) dosyasını çalıştırın ([SHA-256 ve sürüm notları](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Kurulum başlatıcılarınızı ve `mods/` klasörünü otomatik bulur (saf VISE için `plugins/`). Altyazı dilinizi seçin ve **Install**'a tıklayın; mevcut veritabanını yeniden kullanır ya da indirip doğrular (~165 MiB indirme, açıldığında ~3 GiB), seçtiğiniz topluluk dil paketini çeker ve yerel `audio.rpf` dosyasını dizinler.
-3. Oyunda dört bölgeyi önizlemek için `End` tuşuna (kapatmak için tekrar), 5 sayfalık ayar panelini (43 seçenek) açmak için `\` tuşuna basın.
+3. Oyunda dört bölgeyi önizlemek için `End` tuşuna (kapatmak için tekrar), 6 sayfalık ayar panelini (59 seçenek) açmak için `\` tuşuna basın.
 
 > **Çevrimdışı ve Kararsız Bağlantı**: Bağlantınız kesiliyorsa kaynak altyazı ZIP dosyalarını orijinal adlarıyla kurulum dosyasının yanına bırakın; Setup yerel veriyi kullanıp yalnızca eksik aralıkları indirir ([rehber](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Hedef oyun yürütülebilir dosyası: **Xbox Series `1.0.2.1`** (`game_scarlett_
 
 ### 15 Arayüz ve Sevk Kartı Dili
 
-5 ayar sayfasının tamamı (43 seçenek), sol üstteki sevk kartı (görüş durumları, ulaşım biçimleri, araç/kıyafet renkleri, araç sınıfları, tehdit etiketleri, destek birimleri ve kritik uyarılar), kurulum pencereleri ve tanılama 15 dili destekler (varsayılan olarak işletim sistemi dilini izler, panelin ilk satırından değiştirilebilir):
+6 ayar sayfasının tamamı (59 seçenek), sol üstteki sevk kartı (görüş durumları, ulaşım biçimleri, araç/kıyafet renkleri, araç sınıfları, tehdit etiketleri, destek birimleri ve kritik uyarılar), kurulum pencereleri ve tanılama 15 dili destekler (varsayılan olarak işletim sistemi dilini izler, panelin ilk satırından değiştirilebilir):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Başka bir dil için çeviri paketi mi hazırlıyorsunuz? SQLite tablolarını, 
 
 | Tuş / Giriş | Eylem |
 | --- | --- |
-| `\` (Ters eğik çizgi) | 5 sayfalık [oyun içi ayar panelini](../settings.md) açar veya kapatır (`End` sekme değiştirir, `PgUp` / `PgDn` satır seçer, `-` / `=` ayarlar veya tuş atar) |
+| `\` (Ters eğik çizgi) | 6 sayfalık [oyun içi ayar panelini](../settings.md) açar veya kapatır (`End` sekme değiştirir, `PgUp` / `PgDn` satır seçer, `-` / `=` ayarlar veya tuş atar) |
 | **Kumanda ile Açma ve Gezinme** | **`LB + RB + Yön Tuşu Aşağı`** (PS `L1 + R1 + ↓`; **Shortcuts → Gamepad open** altından önayar değiştirilebilir veya kapatılabilir) paneli her an açıp kapatır; açıkken `Yukarı/Aşağı` satır seçer, `Sol/Sağ` ayar değiştirir, `LB` / `RB` sekme değiştirir, `A` (Çarpı) onaylar, `B` (Daire) geri döner/kapatır; kapalıyken kumanda girişine hiç dokunulmaz |
 | **PengVIn Menüsü** | Yerel Linux `PengVIn` üzerinde seçenekler ve tuş atamaları **Settings → PengVIn → Mods → LeonidaSub** altında da bulunur |
-| `End` | 4 kanallı yerleşim önizlemesini aç/kapat |
+| `End` | 4 kanallı yerleşim önizlemesini aç/kapat · Taşımak için sürükle · Sıfırlamak için sağ tıkla |
 | `;` (Noktalı virgül) | Kurulu altyazı dilleri arasında geçiş yap (`en` İngilizce SDH dahil) |
 | `Page Up` | Tüm altyazıları göster veya gizle |
 | `Page Down` | Araç radyosu, yayalar ve polisi yalnızca hedef dil ile çift dilli mod arasında değiştir |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## Belgeler
 
-- [Oyun İçi 5 Sayfalık Ayarlar ve Yapılandırma Başvurusu](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [Oyun İçi 6 Sayfalık Ayarlar ve Yapılandırma Başvurusu](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Kurulum, Çevrimdışı Yeniden Kullanım, Onarım ve Kaldırma Rehberi](../installer.md)
 - [Mimari: Ses Durumundan Sunuma](../design.md) · [简体中文](../design.zh-CN.md)
 - [4 Kanallı Oynatma Eşleştirme Analizi](../m0-analysis.md) · [English](../m0-analysis.en.md)

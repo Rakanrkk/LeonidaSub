@@ -88,7 +88,7 @@ Los subtítulos se ocultan automáticamente al pausar, cambiar de ventana o entr
 
 1. Instala [ViceHook](https://github.com/0x000NULL/vicehook) (o [VISE](https://github.com/letilav0/VISE)), cierra el juego y ejecuta [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 y notas de la versión](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. El instalador detecta tus launchers y la carpeta `mods/` automáticamente (`plugins/` para VISE puro). Elige el idioma de subtítulos y presiona **Instalar**: reutiliza cualquier base de datos existente o descarga y verifica una (~165 MiB de descarga, ~3 GiB descomprimida), descarga el paquete de idioma comunitario elegido e indexa tu `audio.rpf` local.
-3. En el juego, presiona `End` para previsualizar las cuatro zonas (vuelve a presionar para cerrar) y `\` para abrir el panel de configuración de 5 pestañas (43 opciones).
+3. En el juego, presiona `End` para previsualizar las cuatro zonas (vuelve a presionar para cerrar) y `\` para abrir el panel de configuración de 6 pestañas (59 opciones).
 
 > **Uso sin conexión e internet inestable**: Si tu conexión es inestable, coloca los ZIP de subtítulos originales junto al instalador con su nombre original; aprovechará los archivos locales y solo descargará las partes faltantes ([guía](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Ejecutable objetivo del juego: **Xbox Series `1.0.2.1`** (`game_scarlett_master.
 
 ### 15 idiomas de interfaz y tarjeta de despacho
 
-Las 5 pestañas de configuración (43 opciones), la tarjeta de despacho superior izquierda (avistamientos, medios de traslado, colores de vehículos y ropa, tipos de vehículos, etiquetas de amenaza, refuerzos y alertas graves), los cuadros del instalador y los diagnósticos están disponibles en 15 idiomas (siguen el idioma del sistema operativo por defecto o se eligen en la primera fila del panel):
+Las 6 pestañas de configuración (59 opciones), la tarjeta de despacho superior izquierda (avistamientos, medios de traslado, colores de vehículos y ropa, tipos de vehículos, etiquetas de amenaza, refuerzos y alertas graves), los cuadros del instalador y los diagnósticos están disponibles en 15 idiomas (siguen el idioma del sistema operativo por defecto o se eligen en la primera fila del panel):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Compatible con los paquetes de idioma `SPEC.md v1` de [GTAVI-LocalizationPlus-Tr
 
 | Tecla / Entrada | Acción |
 | --- | --- |
-| `\` (Barra invertida) | Abre o cierra el [panel de configuración de 5 pestañas](../settings.md) (`End` cambia pestaña, `PgUp` / `PgDn` selecciona fila, `-` / `=` ajusta o asigna) |
+| `\` (Barra invertida) | Abre o cierra el [panel de configuración de 6 pestañas](../settings.md) (`End` cambia pestaña, `PgUp` / `PgDn` selecciona fila, `-` / `=` ajusta o asigna) |
 | **Abrir y navegar con control** | **`LB + RB + Cruceta abajo`** (PS `L1 + R1 + ↓`; cámbialo o desactívalo en **Shortcuts → Gamepad open**) abre o cierra el panel en cualquier momento; abierto, `D-Pad ↑/↓` selecciona, `D-Pad ←/→` ajusta, `LB` / `RB` cambia pestaña, `A` (Cruz) confirma y `B` (Círculo) vuelve/cierra; queda totalmente desactivado cuando está cerrado |
 | **Menú PengVIn** | En Linux `PengVIn` nativo, las opciones y atajos también están en **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Activa o desactiva la vista previa de los 4 canales |
+| `End` | Activa o desactiva la vista previa de los 4 canales · Arrastra para mover · Clic derecho para restablecer |
 | `;` (Punto y coma) | Alterna entre los idiomas de subtítulos instalados (incluido `en` English SDH) |
 | `Page Up` | Muestra u oculta todos los subtítulos |
 | `Page Down` | Cambia radio del auto, peatones y policía entre solo idioma traducido y bilingüe |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## Documentación
 
-- [Referencia de las 5 pestañas de configuración](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [Referencia de las 6 pestañas de configuración](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Guía del instalador, uso sin conexión, reparación y desinstalación](../installer.md)
 - [Arquitectura: del estado de audio a la presentación](../design.md) · [简体中文](../design.zh-CN.md)
 - [Análisis de coincidencia de los 4 canales](../m0-analysis.md) · [English](../m0-analysis.en.md)

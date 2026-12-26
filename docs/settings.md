@@ -2,7 +2,7 @@
 
 English · [简体中文](settings.zh-CN.md)
 
-In v1.0.0, the in-game settings panel organizes 43 settings across 5 tabs (**Subtitles** 7, **Appearance** 8, **Police** 8, **Advanced** 11, **Shortcuts** 9), available in 15 UI languages across Windows (`\` or gamepad **`LB + RB + D-Pad Down`**) and native Linux `PengVIn` (`Settings → PengVIn → Mods → LeonidaSub`). [Upgrading from an earlier version](../README.md#install) keeps your existing `LeonidaSub.toml` settings.
+Open the six-tab settings panel with `\` or **LB + RB + D-Pad Down**. On native Linux, you can also use **Settings → PengVIn → Mods → LeonidaSub**. [Upgrading](../README.md#install) keeps your `LeonidaSub.toml` settings.
 
 ## Subtitles
 
@@ -42,9 +42,19 @@ With **Require Alt** enabled, hold Alt to use shortcuts, including the settings 
 
 With the panel closed, **PgUp** toggles visibility and the **semicolon** key changes subtitle language. **PgDn** switches translated and bilingual captions for car radio, pedestrians and police. It leaves lyrics, disabled channels and original-only text alone. **End** toggles the preview. **Pause** writes diagnostics.
 
-On [Shortcuts](assets/settings-en-shortcuts.png), select an action and press **=**. Hold Ctrl, Shift or Alt first if needed, then press the key. Press **−** to cancel or **=** again to clear the binding. Keep a key assigned to **Open settings**. If [Shortcut unavailable](assets/settings-en-conflict.png) appears, choose another key. The panel checks duplicate and reserved keys. Other mods may have custom bindings.
+On native Linux, rebind actions in PengVIn’s hotkey menu. For the ASI plugin, on [Shortcuts](assets/settings-en-shortcuts.png), select an action and press **=**. Hold Ctrl, Shift or Alt first if needed, then press the key. Press **−** to cancel or **=** again to clear the binding. Keep a key assigned to **Open settings**. If [Shortcut unavailable](assets/settings-en-conflict.png) appears, choose another key. The panel checks duplicate and reserved keys. Other mods may have custom bindings.
 
 Select **Restore defaults** and press **=** to reset all panel options and shortcuts. Settings available only in the file are preserved.
+
+## Layout
+
+![Layout settings](assets/settings-en-layout.png)
+
+Close settings and press **End**, or choose **Layout → Layout preview**. Drag the radio, lyrics or police dispatch frame with the left mouse button. Release to save its position. Right-click a frame to return it to its default position. Exit with **End**, **Esc** or the controller’s **B** button. Switching away from the game cancels an unfinished drag.
+
+- **Layout** controls radio and lyrics placement, width, lyrics text size and background opacity. **Police** controls dispatch position and width. By default, dispatch follows the radio width.
+- Position changes use a percentage of the screen dimensions. Negative values move left or up. If the pointer is unavailable, use **PgUp / PgDn** and **− / =**, or the D-pad. Use **LB / RB** to switch tabs.
+- Use a channel’s reset to restore its position and appearance. **Reset all layouts** restores all three channels without changing language, key bindings or subtitle data.
 
 ## Editing the file
 
@@ -54,4 +64,4 @@ Under `[police]`, `caption_trigger` takes precedence over the old `show_ambient_
 
 See the [configuration example](../LeonidaSub.example.toml). Under `[general]`, `ui_language` accepts `auto` or any of the 15 supported BCP-47 tags (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `ru`, `fr`, `de`, `it`, `pl`, `pt-BR`, `es`, `es-419`, `th`, `tr`). The separate `language` setting defaults to `zh-Hans`. On gamepad, **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`) toggles the panel by default; configure presets or disable it under **Shortcuts → Gamepad open**, or set `[hotkeys] panel_pad_mask` in `LeonidaSub.toml` (`0` disables). While the panel is open, gamepad `DPAD_UP/DOWN` picks a row, `DPAD_LEFT/RIGHT` adjusts it, `LB/RB` turns pages, `A` confirms, and `B` closes. If a previous binding already uses `\`, set `panel_vk` to a free Windows key code under `[hotkeys]`.
 
-The plugin checks the file about once a second. It keeps comments and unrelated settings when saving. If the file is invalid or changes during a save, check `LeonidaSub.probe.log` and correct the file before trying again. Reload the plugin after changing font families or files. To reopen a replaced subtitle database, assign **Reload files** or reload the plugin.
+The ASI plugin checks the file about once a second. The native PengVIn plugin reads it at startup. Both preserve comments and unrelated settings when saving. If the file is invalid or changes during a save, check `LeonidaSub.probe.log` and correct the file before trying again. Reload the plugin after changing font families or files. To reopen a replaced subtitle database, assign **Reload files** or reload the plugin.

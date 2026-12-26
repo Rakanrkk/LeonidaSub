@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.0.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.1)** fixes VIctoryBogdy installation and leaves more space for multiline dialogue. [Changelog](CHANGELOG.md#v101-2026-12-26)
+> **[v1.1.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.0)** lets you drag radio captions, lyrics and dispatch captions in the layout preview. [Layout controls](docs/settings.md#layout)
 
 QQ Group (中文交流群): [1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
@@ -92,7 +92,7 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
-3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (43 options).
+3. Press `End` in game. Drag an outlined region to move it, right-click to reset its position and press `End` again to exit. Open the six-tab settings panel with `\`.
 
 **VIctoryBogdy** — Choose the active version’s `mods` folder, such as `v3.1.1\mods`. If you imported the mod ZIP before, disable it in the launcher, start the game once and exit before using Setup. [Installation and recovery](docs/installer.md#victorybogdy)
 
@@ -192,7 +192,7 @@ Target game executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, P
 
 ### 15 UI & Dispatch Card Languages
 
-All 5 settings pages (43 options), the top-left dispatch card (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major alerts), installer dialogs, and diagnostics support 15 languages (following your OS language by default, or selectable in the first panel row):
+All six settings pages, the top-left dispatch card (sightings, mobility modes, vehicle/clothing colors, vehicle classes, threat tags, backup units, and major alerts), installer dialogs, and diagnostics support 15 languages (following your OS language by default, or selectable in the first panel row):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Building a translation pack for another language? Run `leonidasub-pack verify-pa
 
 | Key / Input | Action |
 | --- | --- |
-| `\` (Backslash) | Open or close the 5-page [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
+| `\` (Backslash) | Open or close the six-tab [in-game settings panel](docs/settings.md) (`End` switches tabs, `PgUp` / `PgDn` select rows, `-` / `=` adjust or bind) |
 | **Gamepad Open & Nav** | **`LB + RB + D-Pad Down`** (PS `L1 + R1 + ↓`, "bumpers + down/subtitles"; change preset or disable under **Shortcuts → Gamepad open**) opens or closes the settings panel anytime; while open, `D-Pad Up/Down` selects rows, `D-Pad Left/Right` adjusts, `LB` / `RB` switches tabs, `A` (Cross) confirms, and `B` (Circle) goes back/closes; completely untouched while closed |
 | **PengVIn Menu** | On native Linux `PengVIn`, options and keybinds are also available under **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Toggle 4-channel layout preview |
+| `End` | Open or close layout preview. Drag to move a frame and right-click to reset it. |
 | `;` (Semicolon) | Cycle installed subtitle languages (including `en` English SDH) |
 | `Page Up` | Show or hide all subtitles |
 | `Page Down` | Toggle car radio, pedestrians, and police between target-only and bilingual |
@@ -332,7 +332,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## Documentation
 
-- [In-Game 5-Page Settings & Configuration Reference](docs/settings.md) · [简体中文](docs/settings.zh-CN.md)
+- [In-Game Settings & Configuration Reference](docs/settings.md) · [简体中文](docs/settings.zh-CN.md)
 - [Installer, Offline Reuse, Repair & Removal Guide](docs/installer.md)
 - [Architecture: From Audio State to Presentation](docs/design.md) · [简体中文](docs/design.zh-CN.md)
 - [4-Channel Playback Matching Analysis](docs/m0-analysis.md) · [English](docs/m0-analysis.en.md)

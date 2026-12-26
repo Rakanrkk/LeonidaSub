@@ -88,7 +88,7 @@ Untertitel werden in Pausen, beim Alt-Tab oder in Zwischensequenzen automatisch 
 
 1. Installiere [ViceHook](https://github.com/0x000NULL/vicehook) (oder [VISE](https://github.com/letilav0/VISE)), schließe das Spiel und starte [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & Release Notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Das Setup erkennt deine Launcher und den `mods/`-Ordner automatisch (`plugins/` bei reinem VISE). Wähle deine Untertitelsprache und klicke auf **Install** — es übernimmt vorhandene Datenbanken oder lädt und prüft eine (~165 MiB Download, ~3 GiB entpackt), holt das gewählte Community-Sprachpaket und indiziert die lokale `audio.rpf`.
-3. Drücke im Spiel `End`, um alle vier Bereiche vorzuschauen (erneut drücken zum Schließen), und `\`, um das 5-seitige Einstellungsmenü (43 Optionen) zu öffnen.
+3. Drücke im Spiel `End`, um alle vier Bereiche vorzuschauen (erneut drücken zum Schließen), und `\`, um das 6-seitige Einstellungsmenü (59 Optionen) zu öffnen.
 
 > **Offline & instabile Verbindungen**: Lege bei schwacher Verbindung die Upstream-Untertitel-ZIPs mit ihren Originalnamen neben das Setup — lokale Daten werden wiederverwendet und nur fehlende Teile nachgeladen ([Anleitung](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Ziel-Executable: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`, PE-Zeits
 
 ### 15 UI- & Dispatch-Kartensprachen
 
-Alle 5 Einstellungsseiten (43 Optionen), die Dispatch-Karte oben links (Sichtstatus, Fortbewegungsart, Fahrzeug-/Kleidungsfarben, Fahrzeugklassen, Bedrohungstags, Verstärkung und Großalarme), Installer-Dialoge und Diagnosen unterstützen 15 Sprachen (folgt standardmäßig der OS-Sprache oder direkt in der ersten Menüzeile wählbar):
+Alle 6 Einstellungsseiten (59 Optionen), die Dispatch-Karte oben links (Sichtstatus, Fortbewegungsart, Fahrzeug-/Kleidungsfarben, Fahrzeugklassen, Bedrohungstags, Verstärkung und Großalarme), Installer-Dialoge und Diagnosen unterstützen 15 Sprachen (folgt standardmäßig der OS-Sprache oder direkt in der ersten Menüzeile wählbar):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Du erstellst ein eigenes Sprachpaket? Prüfe SQLite-Tabellen, `meta`-Schlüssel,
 
 | Taste / Eingabe | Aktion |
 | --- | --- |
-| `\` (Backslash) | Das 5-seitige [Einstellungsmenü im Spiel](../settings.md) öffnen oder schließen (`End` wechselt Tabs, `PgUp` / `PgDn` wählt Zeilen, `-` / `=` stellt Werte ein oder belegt Tasten) |
+| `\` (Backslash) | Das 6-seitige [Einstellungsmenü im Spiel](../settings.md) öffnen oder schließen (`End` wechselt Tabs, `PgUp` / `PgDn` wählt Zeilen, `-` / `=` stellt Werte ein oder belegt Tasten) |
 | **Gamepad-Steuerung** | **`LB + RB + Steuerkreuz unten`** (PS `L1 + R1 + ↓`; Preset unter **Shortcuts → Gamepad open** änderbar oder abschaltbar) öffnet/schließt das Menü jederzeit; im Menü wählt `Oben/Unten` Zeilen, `Links/Rechts` ändert Werte, `LB` / `RB` wechselt Tabs, `A` (Kreuz) bestätigt und `B` (Kreis) geht zurück/schließt; im geschlossenen Zustand komplett unberührt |
 | **PengVIn-Menü** | Unter nativem Linux `PengVIn` sind Optionen und Tasten auch unter **Settings → PengVIn → Mods → LeonidaSub** verfügbar |
-| `End` | Vorschau des 4-Kanal-Layouts umschalten |
+| `End` | Vorschau des 4-Kanal-Layouts umschalten · Ziehen zum Verschieben · Rechtsklick zum Zurücksetzen |
 | `;` (Semikolon) | Durch installierte Untertitelsprachen schalten (inkl. `en` Englisch SDH) |
 | `Page Up` | Alle Untertitel ein- oder ausblenden |
 | `Page Down` | Autoradio, Passanten und Polizei zwischen Zielsprache und zweisprachig umschalten |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## Dokumentation
 
-- [5-seitige Einstellungen & Konfigurationsreferenz](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [6-seitige Einstellungen & Konfigurationsreferenz](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Installer, Offline-Wiederverwendung, Reparatur & Deinstallation](../installer.md)
 - [Architektur: Vom Audiozustand zur Darstellung](../design.md) · [简体中文](../design.zh-CN.md)
 - [4-Kanal-Wiedergabe-Matching-Analyse](../m0-analysis.md) · [English](../m0-analysis.en.md)

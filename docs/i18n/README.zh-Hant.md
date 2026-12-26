@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 1. 安裝好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）並關閉遊戲，下載執行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[SHA-256 校驗值與發行說明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安裝程式會自動偵測本機啟動器與 `mods/` 資料夾（純 VISE 環境會指向 `plugins/`）。選擇字幕語言後點擊 **安裝**，安裝程式會優先複用本機既有的字幕資料庫；缺少時會自動分段下載並校驗（基準庫下載約 165 MiB，解壓縮後約佔 3 GiB），同時取得所選社群語言包並建立本地 `audio.rpf` 電台索引。
-3. 進入遊戲後按 `End` 可預覽四路字幕版面（再按一次關閉），按 `\` 開啟 5 頁設定面板（共 43 項）。
+3. 進入遊戲後按 `End` 可預覽四路字幕版面（再按一次關閉），按 `\` 開啟 6 頁設定面板（共 59 項）。
 
 > **離線與不穩定網路複用**：連線品質不佳時，可先將上游字幕 ZIP 保留原檔名放在安裝程式同資料夾，安裝程式會直接校驗複用本地檔案、只補齊缺少的區段（詳見[安裝指南](../installer.md#slow-or-interrupted-connections)）。
 
@@ -190,7 +190,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 15 種介面與警情卡語言
 
-全部 5 頁設定面板（43 項）、左上角警情卡（目擊狀態、移動方式、車輛與衣著顏色、車型分類、威脅標籤、增援單位與重大警報）、安裝程式對話框與診斷工具內建 15 種語言（預設跟隨作業系統語言，亦可於面板首行手動切換）：
+全部 6 頁設定面板（59 項）、左上角警情卡（目擊狀態、移動方式、車輛與衣著顏色、車型分類、威脅標籤、增援單位與重大警報）、安裝程式對話框與診斷工具內建 15 種語言（預設跟隨作業系統語言，亦可於面板首行手動切換）：
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 | 按鍵 / 輸入 | 功能 |
 | --- | --- |
-| `\`（反斜線） | 開啟或關閉 5 頁[遊戲內設定面板](../settings.zh-CN.md)（`End` 切換分頁、`PgUp` / `PgDn` 選擇項目、`-` / `=` 調整數值或綁定按鍵） |
+| `\`（反斜線） | 開啟或關閉 6 頁[遊戲內設定面板](../settings.zh-CN.md)（`End` 切換分頁、`PgUp` / `PgDn` 選擇項目、`-` / `=` 調整數值或綁定按鍵） |
 | **手把開啟與操作** | **`LB + RB + 方向鍵下`**（PS `L1 + R1 + ↓`，「雙肩鍵 + 下／字幕區」；可於 **快捷鍵 → 手把開關面板** 更換預設或停用）隨時開啟或關閉設定面板；開啟期間使用 `方向鍵上/下` 選擇、`方向鍵左/右` 調整、`LB` / `RB` 切換分頁、`A`（×）確認、`B`（○）返回或關閉；面板關閉時完全不攔截任何手把輸入 |
 | **PengVIn 選單整合** | 在 Linux 原生 `PengVIn` 環境下，亦可直接於 **Settings → PengVIn → Mods → LeonidaSub** 調整選項與熱鍵 |
-| `End` | 切換四路字幕版面預覽 |
+| `End` | 切換四路字幕版面預覽 · 左鍵拖曳 · 右鍵復位 |
 | `;`（分號） | 循環切換已安裝的字幕語言（含 `en` 英文 SDH） |
 | `Page Up` | 顯示或隱藏所有字幕 |
 | `Page Down` | 將車載電台、路人對話與警頻切換於「僅譯文」與「雙語」之間 |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## 說明文件
 
-- [遊戲內 5 頁設定與組態參考](../settings.zh-CN.md) · [English](../settings.md)
+- [遊戲內 6 頁設定與組態參考](../settings.zh-CN.md) · [English](../settings.md)
 - [安裝程式、離線複用、修復與移除指南](../installer.md)
 - [架構設計：從音訊狀態到畫面呈現](../design.zh-CN.md) · [English](../design.md)
 - [四路播放比對分析](../m0-analysis.md) · [English](../m0-analysis.en.md)

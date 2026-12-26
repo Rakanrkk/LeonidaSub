@@ -88,7 +88,7 @@ As legendas se ocultam automaticamente ao pausar, alternar de janela ou entrar e
 
 1. Instale o [ViceHook](https://github.com/0x000NULL/vicehook) (ou [VISE](https://github.com/letilav0/VISE)), feche o jogo e execute [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 e notas da versão](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. O instalador encontra seus launchers e a pasta `mods/` automaticamente (`plugins/` para VISE puro). Escolha o idioma das legendas e clique em **Instalar** — ele reaproveita qualquer banco de dados existente ou baixa e verifica um (~165 MiB de download, ~3 GiB descompactado), baixa o pacote de idioma da comunidade escolhido e indexa o `audio.rpf` local.
-3. No jogo, pressione `End` para pré-visualizar as quatro regiões (pressione novamente para fechar) e `\` para abrir o painel de configurações com 5 abas (43 opções).
+3. No jogo, pressione `End` para pré-visualizar as quatro regiões (pressione novamente para fechar) e `\` para abrir o painel de configurações com 6 abas (59 opções).
 
 > **Reaproveitamento offline e rede instável**: Em conexões instáveis, coloque os ZIPs de legendas do upstream ao lado do instalador com os nomes originais; ele reaproveita os dados locais e baixa apenas as partes faltantes ([guia](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Executável alvo do jogo: **Xbox Series `1.0.2.1`** (`game_scarlett_master.exe`,
 
 ### 15 idiomas de interface e cartão de despacho
 
-Todas as 5 abas de configurações (43 opções), o cartão de despacho no canto superior esquerdo (avistamentos, meios de locomoção, cores de veículos e roupas, categorias de veículos, marcações de ameaça, reforços e alertas graves), os diálogos do instalador e os diagnósticos suportam 15 idiomas (seguem o idioma do sistema operacional por padrão ou podem ser escolhidos na primeira linha do painel):
+Todas as 6 abas de configurações (59 opções), o cartão de despacho no canto superior esquerdo (avistamentos, meios de locomoção, cores de veículos e roupas, categorias de veículos, marcações de ameaça, reforços e alertas graves), os diálogos do instalador e os diagnósticos suportam 15 idiomas (seguem o idioma do sistema operacional por padrão ou podem ser escolhidos na primeira linha do painel):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Está criando um pacote de tradução para outro idioma? Rode `leonidasub-pack v
 
 | Tecla / Entrada | Ação |
 | --- | --- |
-| `\` (Barra invertida) | Abre ou fecha o [painel de configurações de 5 abas](../settings.md) (`End` troca de aba, `PgUp` / `PgDn` seleciona linhas, `-` / `=` ajusta ou vincula) |
+| `\` (Barra invertida) | Abre ou fecha o [painel de configurações de 6 abas](../settings.md) (`End` troca de aba, `PgUp` / `PgDn` seleciona linhas, `-` / `=` ajusta ou vincula) |
 | **Abrir e navegar com controle** | **`LB + RB + Direcional para baixo`** (PS `L1 + R1 + ↓`; troque o atalho ou desative em **Shortcuts → Gamepad open**) abre ou fecha o painel a qualquer momento; com ele aberto, `D-Pad ↑/↓` seleciona, `D-Pad ←/→` ajusta, `LB` / `RB` troca de aba, `A` (Cruz) confirma e `B` (Círculo) volta/fecha; fica totalmente inativo quando fechado |
 | **Menu PengVIn** | No Linux `PengVIn` nativo, as opções e atalhos também ficam em **Settings → PengVIn → Mods → LeonidaSub** |
-| `End` | Alterna a pré-visualização dos 4 canais |
+| `End` | Alterna a pré-visualização dos 4 canais · Arraste para mover · Clique direito para restaurar |
 | `;` (Ponto e vírgula) | Alterna entre os idiomas de legenda instalados (incluindo `en` English SDH) |
 | `Page Up` | Mostra ou oculta todas as legendas |
 | `Page Down` | Alterna rádio do carro, pedestres e polícia entre apenas idioma alvo e bilíngue |
@@ -337,7 +337,7 @@ A `v0.2.8+` corrige composição cross-adapter em notebooks com GPU dupla e perd
 
 ## Documentação
 
-- [Referência das 5 abas de configurações e configuração](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [Referência das 6 abas de configurações e configuração](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [Guia do instalador, uso offline, reparo e remoção](../installer.md)
 - [Arquitetura: do estado de áudio à exibição](../design.md) · [简体中文](../design.zh-CN.md)
 - [Análise de correspondência dos 4 canais](../m0-analysis.md) · [English](../m0-analysis.en.md)

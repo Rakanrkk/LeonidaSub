@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 1. [ViceHook](https://github.com/0x000NULL/vicehook)(또는 [VISE](https://github.com/letilav0/VISE))를 설치하고 게임을 종료한 뒤 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)([SHA-256 및 릴리스 노트](https://github.com/Rakanrkk/LeonidaSub/releases/latest))를 실행합니다.
 2. 설치 프로그램이 런처와 `mods/` 폴더를 자동으로 찾습니다(순수 VISE 환경은 `plugins/`). 자막 언어를 선택하고 **Install**을 누르면 기존 데이터베이스를 재사용하거나 새로 다운로드 및 검증(약 165 MiB 다운로드, 압축 해제 후 약 3 GiB)하고, 선택한 커뮤니티 언어 팩을 내려받은 뒤 로컬 `audio.rpf`를 인덱싱합니다.
-3. 게임에서 `End` 키를 눌러 4개 영역을 미리 보고(다시 누르면 닫힘), `\` 키를 눌러 5페이지 43개 옵션의 설정 패널을 엽니다.
+3. 게임에서 `End` 키를 눌러 4개 영역을 미리 보고(다시 누르면 닫힘), `\` 키를 눌러 6페이지 59개 옵션의 설정 패널을 엽니다.
 
 > **오프라인 및 불안정한 네트워크 재사용**: 연결이 불안정할 때는 원본 파일명 그대로 업스트림 자막 ZIP을 설치 프로그램 옆에 두면 로컬 데이터를 재사용하고 누락된 구간만 받습니다([가이드](../installer.md#slow-or-interrupted-connections)).
 
@@ -190,7 +190,7 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 ### 15개 UI 및 배차 카드 언어
 
-전체 5페이지 43개 설정, 좌측 상단 배차 카드(목격 상태, 이동 방식, 차량/복장 색상, 차종, 위협 태그, 지원 병력, 주요 경보), 설치 프로그램, 진단 출력이 15개 언어를 지원합니다(기본값은 OS 언어 따름, 패널 첫 행에서 직접 변경 가능):
+전체 6페이지 59개 설정, 좌측 상단 배차 카드(목격 상태, 이동 방식, 차량/복장 색상, 차종, 위협 태그, 지원 병력, 주요 경보), 설치 프로그램, 진단 출력이 15개 언어를 지원합니다(기본값은 OS 언어 따름, 패널 첫 행에서 직접 변경 가능):
 
 `English (en)` · `简体中文 (zh-Hans)` · `繁體中文 (zh-Hant)` · `日本語 (ja)` · `한국어 (ko)` · `Русский (ru)` · `Français (fr)` · `Deutsch (de)` · `Italiano (it)` · `Polski (pl)` · `Português - Brasil (pt-BR)` · `Español (es)` · `Español - Latinoamérica (es-419)` · `ไทย (th)` · `Türkçe (tr)`
 
@@ -230,10 +230,10 @@ Install or update LeonidaSub for my GTA VI setup by following https://raw.github
 
 | 키 / 입력 | 동작 |
 | --- | --- |
-| `\`(백슬래시) | 5페이지 [게임 내 설정 패널](../settings.md) 열기/닫기(`End` 탭 전환, `PgUp` / `PgDn` 항목 선택, `-` / `=` 조정 또는 바인딩) |
+| `\`(백슬래시) | 6페이지 [게임 내 설정 패널](../settings.md) 열기/닫기(`End` 탭 전환, `PgUp` / `PgDn` 항목 선택, `-` / `=` 조정 또는 바인딩) |
 | **컨트롤러 열기 및 탐색** | **`LB + RB + 방향키 아래`**(PS `L1 + R1 + ↓`, **Shortcuts → Gamepad open**에서 프리셋 변경/비활성화 가능)로 언제든 설정 패널을 열거나 닫습니다. 열려 있을 때 `방향키 위/아래` 선택, `방향키 좌/우` 조정, `LB` / `RB` 탭 전환, `A`(×) 확인, `B`(○) 뒤로/닫기이며 닫혀 있을 때는 게임 입력에 전혀 개입하지 않습니다 |
 | **PengVIn 메뉴** | 네이티브 Linux `PengVIn`에서는 **Settings → PengVIn → Mods → LeonidaSub**에서도 옵션 및 단축키를 바꿀 수 있습니다 |
-| `End` | 4채널 레이아웃 미리보기 전환 |
+| `End` | 4채널 레이아웃 미리보기 전환 · 드래그로 이동 · 우클릭으로 초기화 |
 | `;`(세미콜론) | 설치된 자막 언어 순환(`en` 영어 SDH 포함) |
 | `Page Up` | 모든 자막 표시/숨기기 |
 | `Page Down` | 차량 라디오·보행자·경찰 무전의 번역 단독/이중 언어 모드 전환 |
@@ -337,7 +337,7 @@ leonidasub-pack index-radio "D:\Games\Example\audio.rpf" "./LeonidaSub/db"
 
 ## 문서
 
-- [게임 내 5페이지 설정 및 구성 레퍼런스](../settings.md) · [简体中文](../settings.zh-CN.md)
+- [게임 내 6페이지 설정 및 구성 레퍼런스](../settings.md) · [简体中文](../settings.zh-CN.md)
 - [설치 프로그램, 오프라인 재사용, 복구 및 제거 가이드](../installer.md)
 - [아키텍처: 오디오 상태에서 화면 출력까지](../design.md) · [简体中文](../design.zh-CN.md)
 - [4채널 재생 매칭 분석](../m0-analysis.en.md) · [简体中文](../m0-analysis.md)

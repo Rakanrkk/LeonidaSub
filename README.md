@@ -32,7 +32,6 @@
 <img alt="i18n" src="https://img.shields.io/badge/i18n-15%20UI%20Languages%20%2B%20English%20SDH-6366f1?style=flat-square">
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square"></a>
 <a href="https://qm.qq.com/q/NOtXjDYGAM"><img alt="QQ 群 1141623969" src="https://img.shields.io/badge/QQ%E7%BE%A4-1141623969-12b7f5?style=flat-square"></a>
-<a href="https://qm.qq.com/q/NOtXjDYGAM"><img alt="QQ 群 1141623969" src="https://img.shields.io/badge/QQ%E7%BE%A4-1141623969-12b7f5?style=flat-square"></a>
 <br/>
 
 <a href="https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe"><b>Download Windows Installer</b></a> &nbsp;&middot;&nbsp;
@@ -50,8 +49,6 @@
 ---
 
 > **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** lets you drag radio captions, lyrics and dispatch captions in the layout preview. [Layout controls](docs/settings.md#layout)
-
-QQ Group (中文交流群): [1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 

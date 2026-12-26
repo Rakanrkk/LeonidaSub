@@ -324,6 +324,12 @@ def child_full():
         hook.set_mouse(c.c_float(x), c.c_float(y), c.c_uint32(buttons))
         step(plugin)
 
+    def resume_after_escape():
+        deadline = time.monotonic() + 0.45
+        while time.monotonic() < deadline:
+            step(plugin)
+            time.sleep(0.015)
+
     def offsets(section):
         data = tomllib.loads(cfg.read_text("utf-8")).get(section, {})
         prefix = "caption_" if section == "police" else ""
@@ -346,6 +352,13 @@ def child_full():
     mouse(0.65, 0.35)
     assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("music"), (-0.25, -0.1)))
     moved = cfg.read_bytes()
+    mouse(0.65, 0.35, 1)
+    mouse(0.35, 0.25, 1)
+    owner = hook.inputOwnerPush(0, b"Other menu", 0)
+    mouse(0.35, 0.25)
+    assert cfg.read_bytes() == moved
+    assert hook.inputOwnerPop(owner)
+    mouse(0.65, 0.35)
     mouse(0.65, 0.35, 1)
     mouse(0.35, 0.25, 1)
     hook.set_in_view(0)
@@ -375,8 +388,14 @@ def child_full():
     mouse(0.5, 0.64)
     assert abs(offsets("radio")[1] + 0.1) < 1e-5
     mouse(0.5, 0.64, 2)
-    hook.hotkey(0x23)
+    pad_tap(plugin, 0x2000)
     run_until(plugin, "gamepad layout entry and exit", lambda: full_stats()["live_owners"] == 0)
+    hook.hotkey(0x23)
+    run_until(plugin, "reopen layout before Esc", lambda: full_stats()["live_owners"] == 1)
+    hook.hotkey(0x1B)
+    run_until(plugin, "Esc releases mouse", lambda: full_stats()["live_owners"] == 0)
+    resume_after_escape()
+    assert full_stats()["live_owners"] == 0
 
     # 1. Open settings panel via hotkey -> inputOwnerPush + holdGamePad active
     hook.hotkey(220)
@@ -481,11 +500,7 @@ def child_full():
     run_until(plugin, "reopen panel via hotkey", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1)
     hook.hotkey(27)  # Esc
     run_until(plugin, "Esc closes panel & pops inputOwner", lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 0)
-    # Wait past the 300ms HIDE_ON_INTERRUPT cooldown triggered by Esc
-    t_wait = time.monotonic()
-    while time.monotonic() - t_wait < 0.45:
-        step(plugin)
-        time.sleep(0.015)
+    resume_after_escape()
 
     # 3b. Hotkey close
     hook.hotkey(220)

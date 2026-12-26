@@ -1337,6 +1337,8 @@ impl<O: VicehookTextureOps> Drop for VicehookRenderer<O> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::draggable_captions;
+    use leonida_core::caption_layout::ScreenRect;
     use leonida_core::snapshot::OverheadCaption;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
@@ -1748,35 +1750,6 @@ mod tests {
         Ok(())
     }
 
-    fn draggable_captions() -> HudSnapshot {
-        use leonida_core::snapshot::LyricsLine;
-        let mut snap = HudSnapshot {
-            visible: true,
-            ..Default::default()
-        };
-        snap.radio_caption.visible = true;
-        snap.radio_caption.alpha = 1.0;
-        snap.radio_caption.source = "Station".into();
-        snap.police.visible = true;
-        snap.police.caption_visible = true;
-        snap.police.caption_alpha = 1.0;
-        snap.police.caption_source = "Dispatch".into();
-        snap.lyrics.visible = true;
-        snap.lyrics.alpha = 1.0;
-        snap.lyrics.track_title = "Album".into();
-        snap.lyrics.active_index = Some(0);
-        snap.lyrics.lines.push(LyricsLine {
-            index: 0,
-            source: "Lyrics".into(),
-            translated: String::new(),
-            start_sec: 0.0,
-            end_sec: 3.0,
-            is_active: true,
-            progress: 0.0,
-        });
-        snap
-    }
-
     #[test]
     fn repositioned_captions_move_with_their_clip_and_leave_dispatch_untouched() -> Result<()> {
         let mut cfg = LeonidaConfig::default();
@@ -1960,9 +1933,81 @@ mod tests {
         Ok(())
     }
 
+    fn ink_bounds(renderer: &VicehookRenderer<OffscreenTextureOps>, key: SlotKey) -> ScreenRect {
+        let id = renderer.slots[&key].texture_id;
+        let draw = renderer
+            .ops()
+            .draws
+            .iter()
+            .find(|draw| draw.texture_id == id)
+            .unwrap();
+        let texture = &renderer.ops().textures[&id];
+        let mut x0 = texture.width;
+        let mut y0 = texture.height;
+        let (mut x1, mut y1) = (0, 0);
+        for (index, &pixel) in texture.pixels.iter().enumerate() {
+            if pixel >> 24 == 0 {
+                continue;
+            }
+            let x = index as u32 % texture.width;
+            let y = index as u32 / texture.width;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+        assert!(x1 > x0 && y1 > y0, "{key:?} is blank");
+        ScreenRect {
+            x: (draw.x * renderer.width as f32).round() + x0 as f32,
+            y: (draw.y * renderer.height as f32).round() + y0 as f32,
+            w: (x1 - x0) as f32,
+            h: (y1 - y0) as f32,
+        }
+    }
+
+    #[test]
+    fn overhead_avoids_the_actual_positions_of_all_three_dragged_panels() -> Result<()> {
+        let mut cfg = LeonidaConfig::default();
+        cfg.music.offset_x = -0.7;
+        cfg.radio.offset_x = 0.18;
+        cfg.radio.offset_y = -0.43;
+        cfg.police.caption_max_width_px = 500.0;
+        cfg.police.caption_offset_x = 0.26;
+        cfg.police.caption_offset_y = -0.38;
+        let mut snap = draggable_captions();
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1920, 1080, &cfg)?;
+        for (entity_id, screen_x, screen_y) in [(1, 0.16, 0.5), (2, 0.68, 0.34), (3, 0.76, 0.61)] {
+            snap.overhead_captions.push(OverheadCaption {
+                entity_id,
+                screen_x,
+                screen_y,
+                distance_m: 5.0,
+                distance_scale: 1.0,
+                alpha: 1.0,
+                source: "Look out!".into(),
+                translated: String::new(),
+            });
+        }
+        renderer.render_frame(&snap, &cfg, 0.2)?;
+        let panels = [
+            SlotKey::LyricsPanel,
+            SlotKey::RadioCaption,
+            SlotKey::PoliceCaption,
+        ]
+        .map(|key| ink_bounds(&renderer, key));
+        for (i, panel) in panels.iter().enumerate() {
+            let head = ink_bounds(&renderer, SlotKey::Overhead(i as u32 + 1));
+            assert!(
+                panels.iter().all(|r| !head.intersects(r, 0.0)),
+                "{head:?} {panels:?}"
+            );
+            assert!(head.y + head.h < panel.y, "{head:?} {panel:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn simultaneous_wrapped_captions_leave_multiline_story_area_clear() -> Result<()> {
-        use leonida_core::caption_layout::ScreenRect;
         use leonida_core::{LyricsLine, NativeSubtitleSize};
         let mut cfg = LeonidaConfig::default();
         cfg.radio.display = ChannelDisplayMode::Bilingual;
@@ -2012,37 +2057,7 @@ mod tests {
             cfg.render.ui_scale = scale;
             renderer.ops_mut().clear_draws();
             renderer.render_frame(&snap, &cfg, 0.2)?;
-            let bounds = |key| {
-                let id = renderer.slots[&key].texture_id;
-                let draw = renderer
-                    .ops()
-                    .draws
-                    .iter()
-                    .find(|draw| draw.texture_id == id)
-                    .unwrap();
-                let texture = &renderer.ops().textures[&id];
-                let mut x0 = texture.width;
-                let mut y0 = texture.height;
-                let (mut x1, mut y1) = (0, 0);
-                for (index, &pixel) in texture.pixels.iter().enumerate() {
-                    if pixel >> 24 == 0 {
-                        continue;
-                    }
-                    let x = index as u32 % texture.width;
-                    let y = index as u32 / texture.width;
-                    x0 = x0.min(x);
-                    y0 = y0.min(y);
-                    x1 = x1.max(x + 1);
-                    y1 = y1.max(y + 1);
-                }
-                assert!(x1 > x0 && y1 > y0, "{key:?} is blank");
-                ScreenRect {
-                    x: (draw.x * w as f32).round() + x0 as f32,
-                    y: (draw.y * h as f32).round() + y0 as f32,
-                    w: (x1 - x0) as f32,
-                    h: (y1 - y0) as f32,
-                }
-            };
+            let bounds = |key| ink_bounds(&renderer, key);
             let radio = bounds(SlotKey::RadioCaption);
             let lyrics = bounds(SlotKey::LyricsPanel);
             assert!(

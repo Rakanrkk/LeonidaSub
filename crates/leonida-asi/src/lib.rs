@@ -51,6 +51,7 @@ static SINGLETON_SEM_RAW: AtomicUsize = AtomicUsize::new(0);
 static IS_PRIMARY_INSTANCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
+static EXIT_PREVIEW: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 
 const XINPUT_PAD_NAV_MASK: u32 = 0x330F;
@@ -244,7 +245,7 @@ impl Session {
         } else {
             0
         };
-        if self.input_owner.map(|(_, old)| old) != Some(mask) {
+        if self.input_owner.map_or(0, |(_, old)| old) != mask {
             if let Some((id, _)) = self.input_owner.take() {
                 vh.input_owner_pop(id);
             }
@@ -256,22 +257,34 @@ impl Session {
         }
         if self.settings.open {
             vh.hold_game_pad(module, "LeonidaSub", XINPUT_PAD_NAV_MASK);
-        } else if mask != 0 && self.input_owner.is_none() {
-            unsafe { (vh.api().block_game_input)(mask) };
+        } else if editing && self.owns_input(vh) {
+            vh.hold_game_pad(module, "LeonidaSub", 0x2000);
+            if mask != 0 && self.input_owner.is_none() {
+                unsafe { (vh.api().block_game_input)(mask) };
+            }
         }
+    }
+
+    fn owns_input(&self, vh: &ViceHook) -> bool {
+        self.input_owner
+            .is_none_or(|(id, _)| vh.input_owner_is_top(id))
     }
 
     fn update_layout(&mut self, vh: &ViceHook, in_view: bool) {
         let editing = self.preview
             && !self.settings.open
             && in_view
+            && (self.overlay.is_some() || self.vicehook_renderer.is_some())
             && self.input_hwnd.is_some_and(input::accepts_input);
         self.sync_input_isolation(vh, editing);
-        let sample = self.input_hwnd.filter(|_| editing).and_then(|target| {
-            let (w, h) = window_client_size(target)?;
-            let size = (w as f32, h as f32);
-            Some((input::pointer(vh, target, size)?, size))
-        });
+        let sample = self
+            .input_hwnd
+            .filter(|_| editing && self.owns_input(vh))
+            .and_then(|target| {
+                let (w, h) = window_client_size(target)?;
+                let size = (w as f32, h as f32);
+                Some((input::pointer(vh, target, size)?, size))
+            });
         let cursor = sample.and_then(|(pointer, _)| pointer.cursor());
         let edit = if let Some((pointer, size)) = sample {
             self.layout.update_preview(&self.cfg, pointer, size)
@@ -303,6 +316,16 @@ impl Session {
                             Some(locale.text(Message::SaveError).to_owned());
                     }
                 }
+            }
+        }
+        if self.cfg.render.opacity <= 0.01 {
+            let opacity = if self.preview {
+                1.0
+            } else {
+                self.cfg.render.opacity
+            };
+            if self.overlay_config.read().render.opacity != opacity {
+                self.overlay_config.write().render.opacity = opacity;
             }
         }
     }
@@ -338,6 +361,9 @@ impl Session {
             return Vec::new();
         }
         if !self.settings.open {
+            if self.preview && buttons & !prev & 0x2000 != 0 && self.owns_input(vh) {
+                self.preview = false;
+            }
             return Vec::new();
         }
         let pressed = buttons & !prev;
@@ -621,6 +647,9 @@ impl Session {
                     draw.preview
                 ));
             }
+        }
+        if EXIT_PREVIEW.swap(false, Ordering::AcqRel) && !self.settings.open {
+            self.preview = false;
         }
         if HIDE_ON_INTERRUPT.swap(false, Ordering::AcqRel) {
             self.hidden_until = Some(Instant::now() + Duration::from_millis(300));

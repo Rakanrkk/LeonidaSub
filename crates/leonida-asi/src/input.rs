@@ -203,6 +203,9 @@ pub unsafe extern "C" fn on_keyboard(
         return;
     }
     if Chord::interrupts(vk, with_alt != 0) {
+        if vk == 0x1b {
+            crate::EXIT_PREVIEW.store(true, Ordering::Release);
+        }
         HIDE_ON_INTERRUPT.store(true, Ordering::Release);
         emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
         return;

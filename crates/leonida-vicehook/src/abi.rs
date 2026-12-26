@@ -133,6 +133,7 @@ pub struct ViceHookApi {
     pub input_owner_push:
         Option<unsafe extern "C" fn(module: HMODULE, name: *const c_char, block: u32) -> c_int>,
     pub input_owner_pop: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
+    pub input_owner_is_top: Option<unsafe extern "C" fn(id: c_int) -> Bool>,
     pub hold_game_pad:
         Option<unsafe extern "C" fn(module: HMODULE, owner: *const c_char, mask: u32) -> Bool>,
     pub pause_row_add: Option<
@@ -241,6 +242,7 @@ impl ViceHook {
                 get_game_build_name: resolve_opt(module, b"getGameBuildName\0"),
                 input_owner_push: resolve_opt(module, b"inputOwnerPush\0"),
                 input_owner_pop: resolve_opt(module, b"inputOwnerPop\0"),
+                input_owner_is_top: resolve_opt(module, b"inputOwnerIsTop\0"),
                 hold_game_pad: resolve_opt(module, b"holdGamePad\0"),
                 pause_row_add: resolve_opt(module, b"pauseRowAdd\0"),
                 pause_row_remove: resolve_opt(module, b"pauseRowRemove\0"),
@@ -480,6 +482,12 @@ impl ViceHook {
         let cstr = CString::new(name).ok()?;
         let id = unsafe { f(module, cstr.as_ptr(), block) };
         (id > 0).then_some(id)
+    }
+
+    pub fn input_owner_is_top(&self, id: i32) -> bool {
+        self.api
+            .input_owner_is_top
+            .is_none_or(|f| unsafe { f(id) != 0 })
     }
 
     pub fn input_owner_pop(&self, id: i32) -> bool {

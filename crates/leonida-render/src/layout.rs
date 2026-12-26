@@ -102,3 +102,33 @@ pub(crate) fn cursor(
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) fn draggable_captions() -> HudSnapshot {
+    use leonida_core::snapshot::LyricsLine;
+    let mut snap = HudSnapshot {
+        visible: true,
+        ..Default::default()
+    };
+    snap.radio_caption.visible = true;
+    snap.radio_caption.alpha = 1.0;
+    snap.radio_caption.source = "Station".into();
+    snap.police.visible = true;
+    snap.police.caption_visible = true;
+    snap.police.caption_alpha = 1.0;
+    snap.police.caption_source = "Dispatch".into();
+    snap.lyrics.visible = true;
+    snap.lyrics.alpha = 1.0;
+    snap.lyrics.track_title = "Album".into();
+    snap.lyrics.active_index = Some(0);
+    snap.lyrics.lines.push(LyricsLine {
+        index: 0,
+        source: "Lyrics".into(),
+        translated: String::new(),
+        start_sec: 0.0,
+        end_sec: 3.0,
+        is_active: true,
+        progress: 0.0,
+    });
+    snap
+}

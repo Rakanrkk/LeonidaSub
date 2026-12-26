@@ -475,6 +475,12 @@ pub unsafe extern "C" fn inputOwnerPush(module: usize, name: *const c_char, bloc
 
 #[cfg(profile_full)]
 #[no_mangle]
+pub extern "C" fn inputOwnerIsTop(id: c_int) -> c_int {
+    with_full(|s| i32::from(s.live_owners.keys().max() == Some(&id)))
+}
+
+#[cfg(profile_full)]
+#[no_mangle]
 pub extern "C" fn inputOwnerPop(id: c_int) -> c_int {
     with_full(|s| {
         s.owner_pop_calls += 1;

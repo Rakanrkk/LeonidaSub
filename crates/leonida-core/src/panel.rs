@@ -375,7 +375,6 @@ impl Settings {
                             return Event::Changed;
                         }
                         Binding(_) | ExportDiag | CheckUpdate | Reset | Restore(_) | EditLayout => {
-                            ()
                         }
                         RequireAlt => {
                             let mut keys = cfg.hotkeys.clone();

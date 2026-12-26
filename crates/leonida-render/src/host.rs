@@ -1248,6 +1248,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Windows desktop with DirectComposition"]
+    fn hidden_windows_render_live_layout_changes_on_all_overlay_backends() -> Result<()> {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        let mut snap = crate::layout::draggable_captions();
+        snap.layout_cursor = Some((0.5, 0.5));
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        }
+        for backend in [
+            RenderBackend::Dcomp,
+            RenderBackend::SingleSwapchain,
+            RenderBackend::Layered,
+        ] {
+            let (hwnd, module) = create_overlay_window(rect, 0, backend)?;
+            let rendered = (|| -> Result<()> {
+                let mut cfg = LeonidaConfig::default();
+                let mut renderer = OverlayRenderer::new(hwnd, rect, &cfg, true, backend)?;
+                for frame in 0..4 {
+                    match frame {
+                        1 => {
+                            cfg.music.offset_x = -0.45;
+                            cfg.radio.offset_y = -0.2;
+                            cfg.police.caption_offset_y = -0.6;
+                        }
+                        2 => {
+                            cfg.music.font_scale = 1.5;
+                            cfg.music.background_opacity = 0.0;
+                            cfg.police.caption_max_width_px = 480.0;
+                        }
+                        _ => {}
+                    }
+                    match &mut renderer {
+                        OverlayRenderer::DComp(r) => {
+                            if !r.is_single_swapchain() {
+                                assert_eq!(r.update_lyrics_only(&snap, &cfg)?, frame != 3);
+                            }
+                            r.render_hud_frame(&snap, &cfg, 0.016, 0.0)?;
+                        }
+                        OverlayRenderer::Layered(r) => {
+                            assert!(r.render_frame(hwnd, rect, &snap, &cfg, 0.016, 0.0)?);
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            destroy_overlay_window(hwnd, module);
+            rendered?;
+        }
+        unsafe {
+            CoUninitialize();
+        }
+        Ok(())
+    }
+
+    #[test]
     fn overlay_window_class_uses_system_def_window_proc_and_unregisters() {
         let self_module = self_module_handle().unwrap();
         let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) }.unwrap();

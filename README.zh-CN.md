@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.1.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.0)** 支持在预览中直接拖动电台、歌词和警频字幕。[布局设置](docs/settings.zh-CN.md#布局)
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** 支持在预览中直接拖动电台、歌词和警频字幕。[布局设置](docs/settings.zh-CN.md#布局)
 
 加入 LeonidaSub 官方 QQ 交流群：[1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
@@ -90,6 +90,8 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 
 ### Windows 图形安装器
 
+如果 Windows 提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe)。
+
 1. 装好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安装器会自动定位本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时拉取所选社区语言包并建立本地 `audio.rpf` 电台索引。
 3. 按 `End` 打开布局预览，左键拖动字幕框，右键恢复该框位置，再按 `End` 退出。按 `\` 打开六页设置面板。
@@ -99,6 +101,8 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 > **离线与弱网复用**：网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
 
 ### Linux / Steam Deck（原生 `PengVIn` 与 Wine / Proton）
+
+原生 Linux 工具和插件在 Ubuntu 24.04（glibc 2.39）上测试。若 v1.0.1 无法加载并提示缺少 `GLIBC_2.43`，请重新运行安装脚本直接升级。
 
 在终端执行一行命令即可（自动核对 `SHA256SUMS.txt` 并调用原生 Linux 安装工具，无需通过 Wine 运行安装器）：
 

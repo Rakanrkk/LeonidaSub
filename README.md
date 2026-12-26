@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.1.0](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.0)** lets you drag radio captions, lyrics and dispatch captions in the layout preview. [Layout controls](docs/settings.md#layout)
+> **[v1.1.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.1.1)** lets you drag radio captions, lyrics and dispatch captions in the layout preview. [Layout controls](docs/settings.md#layout)
 
 QQ Group (中文交流群): [1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
@@ -90,6 +90,8 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 
 ### Windows Installer
 
+If Windows reports that `VCRUNTIME140.dll` is missing, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe).
+
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
 3. Press `End` in game. Drag an outlined region to move it, right-click to reset its position and press `End` again to exit. Open the six-tab settings panel with `\`.
@@ -99,6 +101,8 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 > **Offline & Unstable-Network Reuse**: On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
 
 ### Linux / Steam Deck (Native `PengVIn` & Wine / Proton)
+
+The native Linux tools and plugin are tested on Ubuntu 24.04 (glibc 2.39). If v1.0.1 failed to load with a `GLIBC_2.43` error, rerun the installer to upgrade in place.
 
 Run one command in your terminal (verifies `SHA256SUMS.txt` and runs the native Linux installer—no Wine needed to run Setup):
 

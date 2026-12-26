@@ -1,14 +1,18 @@
 # Changelog · 更新记录
 
-## v1.1.0 (2026-12-26)
+## v1.1.1 (2026-12-26)
 
 ### 可自定义的字幕布局
+
+从 v1.0.1 直接升级即可，保留现有配置和字幕库。Linux 原生 PengVIn 插件已移除对 glibc 2.43 的依赖。若 v1.0.1 在 Ubuntu 24.04 无法加载，请按 [Linux 安装指南](README.zh-CN.md#linux--steam-deck原生-pengvin-与-wine--proton) 重新安装。
 
 - [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) 关闭设置后按 **End**，拖动电台、歌词或警频字幕框。松开左键保存，右键点击单个框让它归位。切出游戏会取消未完成的拖动。
 - 按 `\` 打开设置，在**布局**页用键盘或手柄微调电台和歌词位置、宽度、歌词字号和背景浓度。**警务**页可独立设置警频字幕位置和宽度。重置布局会保留语言、快捷键和字幕库。
 - 未移动过的字幕沿用默认避让区域。路人字幕会避开移动后的字幕框。[布局操作](docs/settings.zh-CN.md#布局)
 
 ### Custom subtitle layout
+
+Upgrade directly from v1.0.1 to keep your settings and subtitle library. The native Linux PengVIn plugin no longer requires glibc 2.43. If v1.0.1 failed to load on Ubuntu 24.04, rerun the installer using the [Linux instructions](README.md#linux--steam-deck-native-pengvin--wine--proton).
 
 - [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) With settings closed, press **End** and drag the radio, lyrics or dispatch frame. Release to save or right-click a frame to restore its position. Leaving the game window cancels an unfinished drag.
 - Open **Layout** in settings to fine-tune radio and lyrics placement, width, lyrics text size and background opacity with a keyboard or controller. **Police** has separate dispatch position and width controls. Layout resets preserve language, shortcuts and database settings.

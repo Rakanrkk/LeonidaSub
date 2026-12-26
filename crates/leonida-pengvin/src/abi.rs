@@ -31,6 +31,8 @@ pub const BLOCK_KEYBOARD: u32 = 1 << 0;
 pub const BLOCK_PAD_NAV: u32 = 1 << 1;
 pub const BLOCK_ALL_PAD: u32 = 1 << 2;
 pub const BLOCK_MOUSE: u32 = 1 << 3;
+pub const MOUSE_LEFT: u32 = 1 << 0;
+pub const MOUSE_RIGHT: u32 = 1 << 1;
 
 pub const MOD_CTRL: u8 = 1 << 0;
 pub const MOD_SHIFT: u8 = 1 << 1;
@@ -427,6 +429,14 @@ pub struct InputApi {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct InputMoreApi {
+    pub ctx: usize,
+    pub mouse_buttons: Option<unsafe extern "C" fn(ctx: usize) -> u32>,
+    pub remaining: OpaqueTable<3>,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryRegion {
     pub size: u32,
@@ -504,7 +514,7 @@ pub struct HostApi {
     pub regions: RegionsApi,
     pub detours: OpaqueTable<5>,
     pub code: OpaqueTable<7>,
-    pub input_more: OpaqueTable<5>,
+    pub input_more: InputMoreApi,
     pub pause_menu: OpaqueTable<3>,
     pub native_watch: OpaqueTable<3>,
     pub keyboard: OpaqueTable<4>,
@@ -760,6 +770,9 @@ mod tests {
         assert_eq!(size_of::<MemoryApi>(), 56);
         assert_eq!(size_of::<HooksApi>(), 64);
         assert_eq!(size_of::<InputApi>(), 72);
+        assert_eq!(size_of::<InputMoreApi>(), 40);
+        assert_eq!(offset_of!(InputMoreApi, mouse_buttons), 8);
+        assert_eq!(offset_of!(HostApi, input_more), 1392);
         assert_eq!(size_of::<RegionsApi>(), 16);
 
         assert_eq!(offset_of!(HostApi, abi_version), 0);

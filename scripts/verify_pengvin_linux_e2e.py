@@ -23,6 +23,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
@@ -149,6 +150,12 @@ typedef struct {
 } InputApi;
 
 typedef struct {
+    size_t ctx;
+    uint32_t (*mouse_buttons)(size_t);
+    size_t remaining[3];
+} InputMoreApi;
+
+typedef struct {
     uint32_t size;
     uint32_t owner;
     size_t base;
@@ -202,7 +209,7 @@ typedef struct {
     RegionsApi regions;
     size_t detours[5];
     size_t code[7];
-    size_t input_more[5];
+    InputMoreApi input_more;
     size_t pause_menu[3];
     size_t native_watch[3];
     size_t keyboard[4];
@@ -267,6 +274,7 @@ _Static_assert(sizeof(NativesApi) == 40, "NativesApi size");
 _Static_assert(sizeof(MemoryApi) == 56, "MemoryApi size");
 _Static_assert(sizeof(HooksApi) == 64, "HooksApi size");
 _Static_assert(sizeof(InputApi) == 72, "InputApi size");
+_Static_assert(offsetof(HostApi, input_more) == 1392, "HostApi.input_more offset");
 _Static_assert(offsetof(HostApi, mod_dir) == 704, "HostApi.mod_dir offset");
 _Static_assert(offsetof(HostApi, regions) == 1280, "HostApi.regions offset");
 _Static_assert(sizeof(HostApi) == 1728, "HostApi size");
@@ -405,13 +413,17 @@ static bool mext_unreg_obs(size_t c, uint64_t h) { (void)c; (void)h; return fals
 static bool mext_patch(size_t c, size_t a, const uint8_t *e, const uint8_t *n, size_t l) { (void)c; (void)a; (void)e; (void)n; (void)l; return false; }
 static void mext_output_size(size_t c, uint32_t *w, uint32_t *h) { (void)c; *w = 1920; *h = 1080; }
 
-static bool inp_focus(size_t c, bool a) { (void)c; (void)a; return true; }
-static void inp_block(size_t c, uint32_t m) { (void)c; (void)m; }
+static bool focus_held, cursor_visible;
+static uint32_t mouse_buttons, blocked;
+static float pointer_x = 960.0f, pointer_y = 800.0f;
+static bool inp_focus(size_t c, bool a) { (void)c; focus_held = a; return true; }
+static void inp_block(size_t c, uint32_t m) { (void)c; blocked = m; }
 static bool inp_key(uint8_t vk) { (void)vk; return false; }
 static bool inp_pad(uint32_t s, Pad *p) { (void)s; (void)p; return false; }
 static uint8_t inp_vendor(uint32_t s) { (void)s; return 0; }
-static bool inp_ptr(float *x, float *y) { (void)x; (void)y; return false; }
-static void inp_cursor(size_t c, bool v) { (void)c; (void)v; }
+static bool inp_ptr(float *x, float *y) { *x = pointer_x; *y = pointer_y; return true; }
+static uint32_t inp_buttons(size_t c) { (void)c; return mouse_buttons; }
+static void inp_cursor(size_t c, bool v) { (void)c; cursor_visible = v; }
 static bool inp_focused(void) { return true; }
 static bool reg_query(size_t c, size_t a, MemoryRegion *o) { (void)c; (void)a; (void)o; return false; }
 
@@ -558,6 +570,7 @@ int main(int argc, char **argv) {
     api.input.pad_state = inp_pad;
     api.input.pad_vendor = inp_vendor;
     api.input.pointer_pos = inp_ptr;
+    api.input_more.mouse_buttons = inp_buttons;
     api.input.set_cursor_visible = inp_cursor;
     api.input.window_focused = inp_focused;
     api.actions_ext.is_down = act_is_down;
@@ -574,7 +587,7 @@ int main(int argc, char **argv) {
     ModCallbacks cbs;
     memset(&cbs, 0, sizeof(cbs));
     cbs.size = (uint32_t)sizeof(ModCallbacks);
-    if (!entry(&api, &cbs) || cbs.user == 0 || !cbs.tick || !cbs.overlay || !cbs.shutdown) {
+    if (!entry(&api, &cbs) || cbs.user == 0 || !cbs.tick || !cbs.overlay || !cbs.on_key || !cbs.shutdown) {
         fprintf(stderr, "pengvin_mod_entry failed\n");
         return 12;
     }
@@ -631,6 +644,35 @@ int main(int argc, char **argv) {
         fprintf(stderr, "overlay rendered no canvas pixels (draws=%zu, pixels=%zu)\n", draws, pixels);
         return 15;
     }
+
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    if (!focus_held || !cursor_visible || !(blocked & (1 << 3))) {
+        fprintf(stderr, "layout preview failed to isolate mouse input\n");
+        return 22;
+    }
+    mouse_buttons = 1;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    pointer_x -= 192.0f;
+    pointer_y -= 108.0f;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    cbs.overlay(cbs.user, &ov);
+    mouse_buttons = 0;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    mouse_buttons = 1;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    pointer_y -= 108.0f;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    if (!cbs.on_key(cbs.user, 0x1b, true, 0, 0) || !cbs.on_key(cbs.user, 0x1b, false, 0, 0)) {
+        fprintf(stderr, "preview passed Escape to the game\n");
+        return 24;
+    }
+    mouse_buttons = 0;
+    cbs.tick(cbs.user, frame++, 0.016, true);
+    if (focus_held || cursor_visible) {
+        fprintf(stderr, "preview retained mouse input after exit\n");
+        return 23;
+    }
+    g_preview_action_cb(g_preview_action_user, g_preview_action_id);
 
     pthread_t ui_tid;
     if (pthread_create(&ui_tid, NULL, ui_config_thread, NULL) != 0) {
@@ -898,7 +940,8 @@ def run_e2e(archive: Path, sums: Path, install_sh: Path) -> None:
             encoding="utf-8",
         )
         # Ensure LeonidaSub.toml has NO db_dir set so case-sensitive LeonidaSub/db discovery is exercised.
-        cfg_path = mods / "LeonidaSub.toml"
+        cfg_candidates = [folder / "LeonidaSub.toml" for folder in (data_dir, mod_dir, mods)]
+        cfg_path = next((path for path in cfg_candidates if path.is_file()), cfg_candidates[0])
         if cfg_path.is_file():
             lines = [
                 ln
@@ -938,7 +981,10 @@ def run_e2e(archive: Path, sums: Path, install_sh: Path) -> None:
                 if time.monotonic() > deadline:
                     raise RuntimeError("Timed out waiting for ABI 1.8 host readiness")
                 time.sleep(0.05)
-            print("[PASS] Step B: dlopen + case-sensitive DB load + Overlay RGBA render + concurrent ru reload", flush=True)
+            cfg = tomllib.loads(cfg_path.read_text("utf-8"))
+            for key in ("offset_x", "offset_y"):
+                assert abs(cfg["radio"][key] + 0.1) < 1e-5, cfg["radio"]
+            print("[PASS] Step B: dlopen + case-sensitive DB load + RGBA render + drag save + concurrent ru reload", flush=True)
 
             # Step C: While libleonidasub_pengvin.so is STILL dlopen'd, run live leonidasub-pack update via loopback HTTP.
             next_archive, next_sums, expected_new_so_sha = build_next_release_archive(
@@ -975,6 +1021,7 @@ def run_e2e(archive: Path, sums: Path, install_sh: Path) -> None:
                 assert receipt.is_file(), "LeonidaSub.install.json missing after Linux update"
                 receipt_data = json.loads(receipt.read_text("utf-8"))
                 assert receipt_data.get("version") == "9.9.9", receipt_data
+                assert tomllib.loads(cfg_path.read_text("utf-8"))["radio"] == cfg["radio"]
 
                 # Immediate --auto run must throttle cleanly with pure JSON.
                 throttled = subprocess.run(

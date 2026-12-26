@@ -2,11 +2,11 @@
 
 use crate::abi::Overlay;
 use crate::raster::{OutlineStyle, StyledLine, TextAlign, TextRasterizer};
-use leonida_core::caption_layout::{
-    solve_overhead_around, OverheadBoxInput, RadioBand, ScreenRect, LYRICS_BOTTOM,
-};
+use leonida_core::caption_layout::{solve_overhead_around, OverheadBoxInput, ScreenRect};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor};
+use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::PanelView;
+use leonida_core::placement::{Bounds, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::{
     HudSnapshot, LyricsPanelState, PoliceHudState, PoliceVisualState, RadioCaptionState,
 };
@@ -21,6 +21,7 @@ const SLOT_LYRICS: u64 = 5;
 const SLOT_PANEL_HEADER: u64 = 6;
 const SLOT_PANEL_BODY: u64 = 7;
 const SLOT_PANEL_FOOTER: u64 = 8;
+const SLOT_LAYOUT_GUIDE: u64 = 9;
 const SLOT_OVERHEAD_BASE: u64 = 0x1000_0000;
 
 #[derive(Clone, Copy)]
@@ -230,11 +231,36 @@ impl PengvinHud {
         if cfg.general.enabled {
             let scale = (overlay.height / 1080.0).clamp(0.6, 2.5) * cfg.render.ui_scale;
             let radio = self.draw_radio(overlay, cfg, &snapshot.radio_caption, scale);
-            if snapshot.police.visible {
-                self.draw_police(overlay, cfg, &snapshot.police, scale);
+            let dispatch =
+                if snapshot.police.visible && cfg.police.display != ChannelDisplayMode::Off {
+                    self.draw_police(overlay, cfg, &snapshot.police, scale)
+                } else {
+                    None
+                };
+            let lyrics = self.draw_lyrics(overlay, cfg, &snapshot.lyrics);
+            self.draw_overhead(overlay, cfg, snapshot, scale, &[radio, lyrics, dispatch]);
+            if snapshot.layout_cursor.is_some() && panel.is_none() {
+                crate::layout::draw(overlay, cfg);
+                let locale = Locale::resolve(&cfg.general.ui_language, "en");
+                self.draw_label(
+                    overlay,
+                    SLOT_LAYOUT_GUIDE,
+                    StyledLine {
+                        text: locale.text(Message::LayoutGuide).into(),
+                        font_size: 18.0 * scale,
+                        line_height: 24.0 * scale,
+                        color: [192, 255, 235, 255],
+                        bold: true,
+                        align: TextAlign::Center,
+                    },
+                    ScreenRect {
+                        x: overlay.width * 0.28,
+                        y: overlay.height * 0.17,
+                        w: overlay.width * 0.44,
+                        h: overlay.height * 0.05,
+                    },
+                );
             }
-            let lyrics = self.draw_lyrics(overlay, cfg, &snapshot.lyrics, scale);
-            self.draw_overhead(overlay, cfg, snapshot, scale, &[radio, lyrics]);
         }
 
         if let Some(view) = panel {
@@ -346,14 +372,30 @@ impl PengvinHud {
             font_size,
             TextAlign::Center,
         );
-        let max_w = (overlay.width * 0.68).clamp(400.0, 1400.0);
-        let band = RadioBand::new(overlay.height, cfg.radio.bottom_margin_px);
-        let room = (band.baseline_bottom - band.top).max(1.0);
-        let slot = self.prepare(overlay, SLOT_RADIO, &lines, max_w, Some(room))?;
-        let (w, h) = slot.fit(max_w.min(overlay.width * 0.94), room);
+        let band = RadioViewport::new(
+            overlay.width,
+            overlay.height,
+            cfg.render.ui_scale,
+            &cfg.radio,
+        );
+        self.draw_caption(overlay, SLOT_RADIO, &lines, band, alpha)
+    }
+
+    fn draw_caption(
+        &mut self,
+        overlay: &Overlay,
+        key: u64,
+        lines: &[StyledLine],
+        band: Bounds,
+        alpha: f32,
+    ) -> Option<ScreenRect> {
+        let max_w = (band.right - band.left).max(1.0);
+        let room = (band.bottom - band.top).max(1.0);
+        let slot = self.prepare(overlay, key, lines, max_w, Some(room))?;
+        let (w, h) = slot.fit(max_w, room);
         let rect = ScreenRect {
-            x: (overlay.width - w) * 0.5,
-            y: band.baseline_bottom - h,
+            x: (band.left + band.right - w) * 0.5,
+            y: band.bottom - h,
             w,
             h,
         };
@@ -367,7 +409,8 @@ impl PengvinHud {
         cfg: &LeonidaConfig,
         police: &PoliceHudState,
         scale: f32,
-    ) {
+    ) -> Option<ScreenRect> {
+        let mut caption = None;
         if police.caption_visible && cfg.police.show_caption && police.caption_alpha > 0.01 {
             let font_size = (24.0 * scale).clamp(15.0, 52.0);
             let lines = build_bilingual_lines(
@@ -378,27 +421,15 @@ impl PengvinHud {
                 TextAlign::Center,
             );
             if !lines.is_empty() {
-                let max_w = (overlay.width * 0.64).clamp(380.0, 1300.0);
-                let px = overlay.height / 1080.0;
-                let top = (overlay.height - 69.0 * px).ceil();
-                let bottom =
-                    overlay.height - cfg.police.caption_bottom_margin_px.clamp(7.0, 32.0) * px;
-                let room = (bottom - top).max(1.0);
-                if let Some(slot) =
-                    self.prepare(overlay, SLOT_POLICE_CAPTION, &lines, max_w, Some(room))
-                {
-                    let (w, h) = slot.fit(max_w.min(overlay.width * 0.94), room);
-                    slot.draw(
-                        overlay,
-                        ScreenRect {
-                            x: (overlay.width - w) * 0.5,
-                            y: (bottom - h).max(top),
-                            w,
-                            h,
-                        },
-                        police.caption_alpha * cfg.render.opacity,
-                    );
-                }
+                let band =
+                    Bounds::dispatch(overlay.width, overlay.height, cfg.render.ui_scale, cfg);
+                caption = self.draw_caption(
+                    overlay,
+                    SLOT_POLICE_CAPTION,
+                    &lines,
+                    band,
+                    police.caption_alpha * cfg.render.opacity,
+                );
             }
         }
 
@@ -557,6 +588,7 @@ impl PengvinHud {
                 alpha,
             );
         }
+        caption
     }
 
     fn draw_lyrics(
@@ -564,24 +596,34 @@ impl PengvinHud {
         overlay: &Overlay,
         cfg: &LeonidaConfig,
         lyrics: &LyricsPanelState,
-        scale: f32,
     ) -> Option<ScreenRect> {
         let alpha = lyrics.alpha * cfg.render.opacity;
+        let header = cfg.music.show_header_card && !lyrics.track_title.is_empty();
         if !lyrics.visible
             || alpha <= 0.01
-            || lyrics.lines.is_empty()
+            || (lyrics.lines.is_empty() && !header)
             || cfg.music.display == ChannelDisplayMode::Off
         {
             return None;
         }
-        let scale = scale.min(overlay.height / 300.0).min(overlay.width / 440.0);
-        let w = (400.0 * scale)
-            .clamp(260.0, 620.0)
-            .min(overlay.width * 0.94);
+        let view = LyricsViewport::new(
+            overlay.width,
+            overlay.height,
+            cfg.render.ui_scale,
+            &cfg.music,
+            header,
+            !lyrics.lines.is_empty(),
+        );
+        let scale = view.hud_scale;
+        let text_scale = scale * cfg.music.font_scale;
         let mut lines = Vec::new();
-        if cfg.music.show_header_card && !lyrics.track_title.is_empty() {
+        if header {
             lines.push(StyledLine {
-                text: format!("{} — {}", lyrics.track_title, lyrics.artist),
+                text: if lyrics.artist.is_empty() {
+                    lyrics.track_title.clone()
+                } else {
+                    format!("{} — {}", lyrics.track_title, lyrics.artist)
+                },
                 font_size: 14.0 * scale,
                 line_height: 20.0 * scale,
                 color: [220, 200, 240, 255],
@@ -589,7 +631,20 @@ impl PengvinHud {
                 align: TextAlign::Left,
             });
         }
-        for line in lyrics.lines.iter().take(cfg.music.max_visible_lines.max(1)) {
+        let count = cfg.music.max_visible_lines.max(1).min(lyrics.lines.len());
+        let active = lyrics
+            .lines
+            .iter()
+            .position(|l| l.is_active)
+            .unwrap_or_else(|| {
+                lyrics
+                    .lines
+                    .partition_point(|line| line.start_sec <= lyrics.position_sec)
+            });
+        let start = active
+            .saturating_sub(count / 2)
+            .min(lyrics.lines.len() - count);
+        for line in &lyrics.lines[start..start + count] {
             let color = if line.is_active {
                 [255, 255, 255, 255]
             } else {
@@ -599,26 +654,21 @@ impl PengvinHud {
             if !text.is_empty() {
                 lines.push(StyledLine {
                     text,
-                    font_size: (if line.is_active { 17.0 } else { 14.0 }) * scale,
-                    line_height: 22.0 * scale,
+                    font_size: (if line.is_active { 17.0 } else { 14.0 }) * text_scale,
+                    line_height: 22.0 * text_scale,
                     color,
                     bold: line.is_active,
                     align: TextAlign::Left,
                 });
             }
         }
-        let text_width = (w - 36.0 * scale).max(1.0);
-        let slot = self.prepare(overlay, SLOT_LYRICS, &lines, text_width, None)?;
-        let bottom = (overlay.height * LYRICS_BOTTOM).floor();
-        let max_h = bottom - overlay.height * 0.26;
-        let h = (170.0 * scale)
-            .clamp(110.0, 280.0)
-            .max(slot.height as f32 + 36.0 * scale)
-            .min(max_h);
-        let x = (overlay.width - w - 24.0 * scale).max(0.0);
-        let y = bottom - h;
-        overlay.rect(x, y, w, h, [0.05, 0.06, 0.10, 0.72 * alpha], 10.0);
-        overlay.outline(x, y, w, h, [1.0, 1.0, 1.0, 0.18 * alpha], 10.0, 1.0);
+        let text_width = view.panel_w;
+        let ScreenRect { x, y, w, h } = view.bounds().into();
+        let text_height = (h - 36.0 * scale).max(1.0);
+        let slot = self.prepare(overlay, SLOT_LYRICS, &lines, text_width, Some(text_height))?;
+        let background = cfg.music.background_opacity * alpha;
+        overlay.rect(x, y, w, h, [0.05, 0.06, 0.10, 0.72 * background], 10.0);
+        overlay.outline(x, y, w, h, [1.0, 1.0, 1.0, 0.18 * background], 10.0, 1.0);
         // Equalizer bars motif.
         for i in 0..4 {
             let bh = (8.0 + ((i * 5 + 3) % 12) as f32) * scale;
@@ -627,23 +677,45 @@ impl PengvinHud {
                 y + 24.0 * scale - bh,
                 3.0 * scale,
                 bh,
-                [0.98, 0.45, 0.72, alpha],
+                [0.98, 0.45, 0.72, background],
                 1.0,
             );
         }
 
-        let (tw, th) = slot.fit(text_width, (h - 36.0 * scale).max(1.0));
+        let (tw, th) = slot.fit(text_width, text_height);
         slot.draw(
             overlay,
             ScreenRect {
-                x: x + 20.0 * scale,
-                y: y + 28.0 * scale,
+                x: view.panel_x,
+                y: y + (h - th) * 0.5 + 10.0 * scale,
                 w: tw,
                 h: th,
             },
             alpha,
         );
         Some(ScreenRect { x, y, w, h })
+    }
+
+    fn draw_label(&mut self, overlay: &Overlay, key: u64, line: StyledLine, area: ScreenRect) {
+        let centered = line.align == TextAlign::Center;
+        let Some(slot) = self.prepare(overlay, key, &[line], area.w * 2.0, None) else {
+            return;
+        };
+        let (w, h) = slot.fit(area.w, area.h);
+        slot.draw(
+            overlay,
+            ScreenRect {
+                x: if centered {
+                    area.x + (area.w - w) * 0.5
+                } else {
+                    area.x
+                },
+                y: area.y + (area.h - h) * 0.5,
+                w,
+                h,
+            },
+            1.0,
+        );
     }
 
     fn draw_settings_panel(&mut self, overlay: &Overlay, view: &PanelView) {
@@ -685,27 +757,24 @@ impl PengvinHud {
         );
 
         for (idx, tab) in view.tabs.iter().enumerate() {
-            let header = [StyledLine {
+            let header = StyledLine {
                 text: (*tab).into(),
                 font_size: 15.0 * scale,
-                line_height: 24.0 * scale,
+                line_height: 19.0 * scale,
                 color: [240, 245, 255, 255],
                 bold: true,
                 align: TextAlign::Center,
-            }];
-            let width = tab_w - 10.0 * scale;
-            self.cache.draw_text_block(
+            };
+            self.draw_label(
                 overlay,
-                &mut self.raster,
                 SLOT_PANEL_HEADER | ((idx as u64) << 32),
-                hash_lines(&header, width as u32),
-                &header,
-                width,
-                OutlineStyle::default(),
-                px + 14.0 * scale + (idx as f32 + 0.5) * tab_w,
-                py + 17.0 * scale - 6.0,
-                true,
-                1.0,
+                header,
+                ScreenRect {
+                    x: px + 19.0 * scale + idx as f32 * tab_w,
+                    y: py + 13.0 * scale,
+                    w: tab_w - 10.0 * scale,
+                    h: 32.0 * scale,
+                },
             );
         }
 
@@ -722,7 +791,7 @@ impl PengvinHud {
                     px + 14.0 * scale,
                     ry,
                     pw - 28.0 * scale,
-                    row_h - 4.0,
+                    row_h - 4.0 * scale,
                     [0.25, 0.52, 0.96, 0.28],
                     6.0,
                 );
@@ -755,17 +824,14 @@ impl PengvinHud {
                     0.0,
                 );
             }
-        }
-
-        // Body rows text.
-        let body_lines: Vec<StyledLine> = view
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(idx, r)| StyledLine {
-                text: format!("{}:  {}", r.label, r.value),
+            let label = StyledLine {
+                text: if row.value.is_empty() {
+                    row.label.into()
+                } else {
+                    format!("{}:  {}", row.label, row.value)
+                },
                 font_size: 16.0 * scale,
-                line_height: row_h,
+                line_height: 20.0 * scale,
                 color: if idx == view.selected {
                     [255, 255, 255, 255]
                 } else {
@@ -773,22 +839,19 @@ impl PengvinHud {
                 },
                 bold: idx == view.selected,
                 align: TextAlign::Left,
-            })
-            .collect();
-        let b_hash = hash_lines(&body_lines, (pw - 84.0 * scale) as u32);
-        self.cache.draw_text_block(
-            overlay,
-            &mut self.raster,
-            SLOT_PANEL_BODY,
-            b_hash,
-            &body_lines,
-            pw - 84.0 * scale,
-            OutlineStyle::default(),
-            px + 22.0 * scale,
-            rows_top - 6.0,
-            false,
-            1.0,
-        );
+            };
+            self.draw_label(
+                overlay,
+                SLOT_PANEL_BODY | ((idx as u64) << 32),
+                label,
+                ScreenRect {
+                    x: px + 22.0 * scale,
+                    y: ry - 2.0 * scale,
+                    w: pw - 84.0 * scale,
+                    h: row_h,
+                },
+            );
+        }
 
         // Footer hints.
         let hints_text = match view.notice {
@@ -801,7 +864,7 @@ impl PengvinHud {
                 .join("   "),
         };
         if !hints_text.is_empty() {
-            let footer_lines = vec![StyledLine {
+            let footer = StyledLine {
                 text: hints_text,
                 font_size: 13.0 * scale,
                 line_height: 20.0 * scale,
@@ -812,20 +875,17 @@ impl PengvinHud {
                 },
                 bold: false,
                 align: TextAlign::Left,
-            }];
-            let f_hash = hash_lines(&footer_lines, (pw - 32.0 * scale) as u32);
-            self.cache.draw_text_block(
+            };
+            self.draw_label(
                 overlay,
-                &mut self.raster,
                 SLOT_PANEL_FOOTER,
-                f_hash,
-                &footer_lines,
-                pw - 32.0 * scale,
-                OutlineStyle::default(),
-                px + 18.0 * scale,
-                py + ph - 34.0 * scale,
-                false,
-                1.0,
+                footer,
+                ScreenRect {
+                    x: px + 18.0 * scale,
+                    y: py + ph - 38.0 * scale,
+                    w: pw - 36.0 * scale,
+                    h: 32.0 * scale,
+                },
             );
         }
     }
@@ -1298,6 +1358,66 @@ pub(crate) mod test_overlay {
             let uploads = state.update_calls.load(Ordering::Relaxed);
             hud.render(&overlay, &cfg, &snap, None);
             assert_eq!(state.update_calls.load(Ordering::Relaxed), uploads);
+        }
+    }
+
+    #[test]
+    fn disabling_all_preview_channels_removes_cards_banners_and_drag_handles() {
+        let mut hud = PengvinHud::new();
+        let mut snapshot = HudSnapshot::default();
+        leonida_probe::engine::fill_smoke_preview_snapshot(&mut snapshot, Default::default());
+        snapshot.layout_cursor = Some((0.5, 0.5));
+        let state = MockOverlayState::default();
+        let overlay = make_mock_overlay(&state);
+        let mut cfg = LeonidaConfig::default();
+        hud.render(&overlay, &cfg, &snapshot, None);
+        assert!(hud.cache.slots.contains_key(&SLOT_POLICE_CARD));
+        assert!(hud.cache.slots.contains_key(&SLOT_POLICE_BANNER));
+        cfg.police.display = ChannelDisplayMode::Off;
+        cfg.radio.display = ChannelDisplayMode::Off;
+        cfg.music.display = ChannelDisplayMode::Off;
+        cfg.npc.display = ChannelDisplayMode::Off;
+        state.panels.lock().clear();
+        state.canvases.lock().clear();
+        hud.render(&overlay, &cfg, &snapshot, None);
+        assert!(state.panels.lock().is_empty());
+        assert_eq!(state.canvases.lock().len(), 1);
+        assert!(hud.cache.slots.contains_key(&SLOT_LAYOUT_GUIDE));
+    }
+
+    #[test]
+    fn localized_layout_rows_and_tabs_fit_the_panel() {
+        let mut hud = PengvinHud::new();
+        let state = MockOverlayState::default();
+        let mut overlay = make_mock_overlay(&state);
+        overlay.width = 1280.;
+        overlay.height = 720.;
+        let mut cfg = LeonidaConfig::default();
+        let mut settings = leonida_core::panel::Settings::default();
+        settings.open = true;
+        for vk in [0xc7, 0x21] {
+            settings.input(leonida_core::controls::Chord { vk, mods: 0 }, &mut cfg, &[]);
+        }
+        for locale in Locale::ALL {
+            cfg.general.ui_language = locale.bcp47().into();
+            let view = settings.view(&cfg, "en", &Default::default());
+            state.canvases.lock().clear();
+            state.panels.lock().clear();
+            hud.render(&overlay, &cfg, &HudSnapshot::default(), Some(&view));
+            let panel = state.panels.lock()[0];
+            let draws = state.canvases.lock();
+            assert_eq!(draws.len(), view.tabs.len() + view.rows.len() + 1);
+            for (index, (_, rect)) in draws.iter().enumerate() {
+                assert!(rect.x >= panel.x && rect.x + rect.w <= panel.x + panel.w);
+                assert!(rect.y >= panel.y && rect.y + rect.h <= panel.y + panel.h);
+                assert!(rect.h >= 14.0, "{locale:?} {index} {rect:?}");
+                for (_, other) in &draws[..index] {
+                    assert!(
+                        !rect.intersects(other, 0.0),
+                        "{locale:?} {rect:?} {other:?}"
+                    );
+                }
+            }
         }
     }
 

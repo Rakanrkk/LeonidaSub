@@ -3,6 +3,7 @@
 pub mod abi;
 pub mod host;
 pub mod hud;
+mod layout;
 pub mod raster;
 pub mod updater;
 
@@ -15,11 +16,12 @@ use abi::{
 };
 use host::PengvinHost;
 use hud::PengvinHud;
-use leonida_core::config::{AutoUpdateMode, ChannelDisplayMode, LeonidaConfig};
+use leonida_core::config::{AutoUpdateMode, ChannelDisplayMode, ConfigWatcher, LeonidaConfig};
 use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
 use leonida_core::diag::{format_diagnostic_report, ChannelHealth, DiagnosticReportInput};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::{Event as PanelEvent, PanelView, Settings};
+use leonida_core::placement::Edit;
 use leonida_core::snapshot::HudSnapshot;
 use leonida_db::SubtitleDatabase;
 use leonida_probe::{LiveProbeEngine, ProbeChannelHealth, ResolvedAnchors, RuntimeHost};
@@ -40,6 +42,7 @@ const AUTO_UPDATE_LABELS: [&str; 3] = ["Auto", "Notify Only", "Off"];
 #[derive(Default)]
 struct SharedRenderState {
     config: LeonidaConfig,
+    output_size: (f32, f32),
     snapshot: HudSnapshot,
     panel: Option<PanelView>,
 }
@@ -96,6 +99,8 @@ struct ConfigIds {
 
 struct PluginRuntime {
     config: LeonidaConfig,
+    saved: LeonidaConfig,
+    layout: layout::Editor,
     settings: Settings,
     panel_notice: Option<(Message, bool)>,
     preview_active: bool,
@@ -107,6 +112,8 @@ struct PluginRuntime {
     updater_task: Option<UpdaterTask>,
     auto_update_started: bool,
     last_pad_buttons: u32,
+    suppressed_pad: u32,
+    suppressed_keys: [bool; 256],
 }
 
 struct PluginState {
@@ -147,7 +154,13 @@ impl PluginState {
         let mods_dir = resolve_mods_dir(&plugin_dir);
         let cleanup_thread = spawn_cleanup_old_files(plugin_dir.clone(), mods_dir.clone());
         let config_path = resolve_config_path(&base_dir, &plugin_dir, &mods_dir);
-        let config = load_config(&config_path);
+        let config = LeonidaConfig::load_or_default(&config_path).unwrap_or_else(|err| {
+            handle.log(
+                LogLevel::Warn,
+                &format!("Loading LeonidaSub.toml failed: {err}"),
+            );
+            LeonidaConfig::default()
+        });
         let db_root = resolve_db_root(&config, &base_dir, &plugin_dir, &mods_dir);
         let installed_languages = discover_installed_languages(&db_root);
         let db = Arc::new(Mutex::new(None));
@@ -165,6 +178,7 @@ impl PluginState {
         );
         let render_state = Arc::new(Mutex::new(SharedRenderState {
             config: config.clone(),
+            output_size: (0., 0.),
             snapshot: HudSnapshot::default(),
             panel: None,
         }));
@@ -189,6 +203,8 @@ impl PluginState {
             action_ids: OnceLock::new(),
             config_ids: OnceLock::new(),
             runtime: Mutex::new(PluginRuntime {
+                saved: config.clone(),
+                layout: layout::Editor::default(),
                 config,
                 settings: Settings::default(),
                 panel_notice: None,
@@ -201,6 +217,8 @@ impl PluginState {
                 updater_task: None,
                 auto_update_started: false,
                 last_pad_buttons: 0,
+                suppressed_pad: 0,
+                suppressed_keys: [false; 256],
             }),
         }
     }
@@ -380,13 +398,25 @@ impl PluginState {
         });
     }
 
-    fn persist_config(&self, config: &LeonidaConfig) {
-        if let Ok(text) = toml::to_string_pretty(config) {
-            if let Some(parent) = self.config_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&self.config_path, text);
+    fn persist_config(&self, rt: &mut PluginRuntime) -> bool {
+        let result = LeonidaConfig::save_default_if_missing(&self.config_path).and_then(|_| {
+            ConfigWatcher::new(self.config_path.clone()).persist(&rt.saved, &rt.config)
+        });
+        if let Err(err) = result {
+            rt.config = rt.saved.clone();
+            rt.settings.save_failed();
+            let locale = Locale::resolve(&rt.config.general.ui_language, "en");
+            self.host
+                .handle()
+                .toast(locale.text(Message::SaveError), 3000);
+            self.host.handle().log(
+                LogLevel::Warn,
+                &format!("Saving LeonidaSub.toml failed: {err}"),
+            );
+            return false;
         }
+        rt.saved = rt.config.clone();
+        true
     }
 
     fn export_diagnostics(&self, rt: &PluginRuntime) {
@@ -543,8 +573,8 @@ impl PluginState {
         }
         self.poll_updater(&mut rt);
 
-        if changed {
-            self.persist_config(&rt.config);
+        if changed && !self.persist_config(&mut rt) {
+            language_changed = false;
         }
         if language_changed {
             self.reload_db(&mut rt);
@@ -565,7 +595,7 @@ impl PluginState {
             rt.anchors = Some(anchors);
         }
 
-        if rt.config.general.enabled && player_ready {
+        if (rt.config.general.enabled && player_ready) || rt.preview_active {
             let db_opt = self.db.lock().clone();
             let preview_active = rt.preview_active;
             let PluginRuntime {
@@ -574,7 +604,7 @@ impl PluginState {
                 snapshot,
                 ..
             } = &mut *rt;
-            if let Some(engine) = engine.as_mut() {
+            if let Some(engine) = engine.as_mut().filter(|_| player_ready) {
                 engine.tick(
                     &self.host,
                     db_opt.as_deref(),
@@ -598,7 +628,7 @@ impl PluginState {
             } else {
                 *snapshot = HudSnapshot::default();
             }
-        } else if !rt.config.general.enabled {
+        } else {
             rt.snapshot = HudSnapshot::default();
         }
 
@@ -619,15 +649,42 @@ impl PluginState {
             None
         };
 
+        let output_size = self.render_state.lock().output_size;
+        let editing = rt.preview_active && !rt.settings.open;
+        let mut draw_config = rt.config.clone();
+        let (cursor, edit) = rt.layout.update(
+            self.host.handle().raw(),
+            &draw_config,
+            output_size,
+            editing,
+            panel_view.is_some(),
+        );
+        rt.snapshot.layout_cursor = cursor;
+        match edit {
+            Edit::Preview(position) => position.apply(&mut draw_config),
+            Edit::Save(position) => {
+                position.apply(&mut rt.config);
+                self.persist_config(&mut rt);
+                draw_config = rt.config.clone();
+            }
+            Edit::Cancel | Edit::Idle => (),
+        }
+        if rt.preview_active {
+            draw_config.general.enabled = true;
+            if draw_config.render.opacity <= 0.01 {
+                draw_config.render.opacity = 1.0;
+            }
+        }
         let mut shared = self.render_state.lock();
-        shared.config = rt.config.clone();
+        shared.config = draw_config;
         shared.snapshot = rt.snapshot.clone();
         shared.panel = panel_view;
     }
 
     fn on_overlay(&self, overlay: &Overlay) {
         let (cfg, snapshot, panel) = {
-            let shared = self.render_state.lock();
+            let mut shared = self.render_state.lock();
+            shared.output_size = (overlay.width, overlay.height);
             (
                 shared.config.clone(),
                 shared.snapshot.clone(),
@@ -640,12 +697,19 @@ impl PluginState {
 
     fn on_key(&self, vk: u8, down: bool, modifiers: u8) -> bool {
         let mut rt = self.runtime.lock();
-        if !rt.settings.open {
-            return false;
-        }
+        let key = usize::from(vk);
         if !down {
-            return true;
+            return std::mem::take(&mut rt.suppressed_keys[key]) || rt.settings.open;
         }
+        if !rt.settings.open {
+            if rt.preview_active && vk == 0x1b && modifiers == 0 {
+                rt.preview_active = false;
+                rt.layout.release(self.host.handle().raw(), false);
+                rt.suppressed_keys[key] = true;
+            }
+            return rt.suppressed_keys[key];
+        }
+        rt.suppressed_keys[key] = true;
         rt.panel_notice = None;
         let prev_lang = rt.config.general.language.clone();
         let PluginRuntime {
@@ -668,6 +732,9 @@ impl PluginState {
         let mut rt = self.runtime.lock();
         let prev = rt.last_pad_buttons;
         rt.last_pad_buttons = pad.buttons;
+        let suppressed = rt.suppressed_pad;
+        rt.suppressed_pad &= pad.buttons;
+        let newly_pressed = pad.buttons & !prev;
         let prev_xi = map_pengvin_pad_to_xinput(prev);
         let curr_xi = map_pengvin_pad_to_xinput(pad.buttons);
         if leonida_core::controls::pad_chord_triggered(
@@ -684,12 +751,18 @@ impl PluginState {
             let handle = self.host.handle();
             let raw = handle.raw();
             (raw.input.focus)(raw.input.ctx, rt.settings.open);
+            rt.suppressed_pad = pad.buttons & PAD_NAV_MASK;
             return PAD_NAV_MASK;
         }
         if !rt.settings.open {
-            return 0;
+            if rt.preview_active && newly_pressed & PAD_B != 0 {
+                rt.preview_active = false;
+                rt.layout.release(self.host.handle().raw(), false);
+                rt.suppressed_pad |= PAD_B;
+            }
+            return suppressed | rt.suppressed_pad;
         }
-        let newly_pressed = pad.buttons & !prev;
+        rt.suppressed_pad = pad.buttons & PAD_NAV_MASK;
         let mapped_vk = if (newly_pressed & PAD_DPAD_UP) != 0 {
             Some(0xCBu32)
         } else if (newly_pressed & PAD_DPAD_DOWN) != 0 {
@@ -800,8 +873,7 @@ impl PluginState {
     fn apply_panel_event(&self, rt: &mut PluginRuntime, ev: PanelEvent, language_changed: bool) {
         match ev {
             PanelEvent::Changed => {
-                self.persist_config(&rt.config);
-                if language_changed {
+                if self.persist_config(rt) && language_changed {
                     self.reload_db(rt);
                 }
             }
@@ -820,13 +892,17 @@ impl PluginState {
 
     fn shutdown(&self) {
         self.stop_flag.store(true, Ordering::Release);
-        let (updater_task, cleanup_thread, loader_threads, config) = {
+        let (updater_task, cleanup_thread, loader_threads) = {
             let mut rt = self.runtime.lock();
+            rt.layout.release(self.host.handle().raw(), false);
+            if rt.settings.open {
+                let input = self.host.handle().raw().input;
+                (input.focus)(input.ctx, false);
+            }
             (
                 rt.updater_task.take(),
                 rt.cleanup_thread.take(),
                 std::mem::take(&mut rt.loader_threads),
-                rt.config.clone(),
             )
         };
         if let Some(task) = updater_task {
@@ -838,7 +914,6 @@ impl PluginState {
         for handle in loader_threads {
             let _ = handle.join();
         }
-        self.persist_config(&config);
     }
 }
 
@@ -947,13 +1022,6 @@ fn apply_pending_config_items(
         }
     }
     (changed, language_changed)
-}
-
-fn load_config(path: &Path) -> LeonidaConfig {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default()
 }
 
 fn map_pengvin_mods(modifiers: u8) -> u8 {
@@ -1302,6 +1370,11 @@ mod tests {
 
     #[test]
     fn pengvin_mod_entry_loads_mixed_case_db_handles_callbacks_and_draws_overlay() {
+        static POINTER: Mutex<(f32, f32, u32)> = Mutex::new((960., 800., 0));
+        static FOCUSED: AtomicBool = AtomicBool::new(true);
+        static CAPTURED: AtomicBool = AtomicBool::new(false);
+        static CURSOR: AtomicBool = AtomicBool::new(false);
+        static BLOCKED: AtomicU32 = AtomicU32::new(0);
         unsafe extern "C" fn log(_: usize, _: u8, _: Utf8) {}
         unsafe extern "C" fn toast(_: usize, _: Utf8, _: u32) {}
         unsafe extern "C" fn reg_action(ctx: usize, desc: *const ActionDesc) -> ActionId {
@@ -1519,10 +1592,13 @@ mod tests {
         unsafe extern "C" fn alloc_near_stub(_: *const u8, _: usize) -> usize {
             0
         }
-        extern "C" fn focus(_: usize, _: bool) -> bool {
+        extern "C" fn focus(_: usize, active: bool) -> bool {
+            CAPTURED.store(active, Ordering::Relaxed);
             true
         }
-        extern "C" fn block_title(_: usize, _: u32) {}
+        extern "C" fn block_title(_: usize, mask: u32) {
+            BLOCKED.store(mask, Ordering::Relaxed);
+        }
         extern "C" fn is_key_down(_: u8) -> bool {
             false
         }
@@ -1532,12 +1608,20 @@ mod tests {
         extern "C" fn pad_vendor(_: u32) -> u8 {
             0
         }
-        unsafe extern "C" fn pointer_pos(_: *mut f32, _: *mut f32) -> bool {
-            false
-        }
-        extern "C" fn set_cursor_visible(_: usize, _: bool) {}
-        extern "C" fn window_focused() -> bool {
+        unsafe extern "C" fn pointer_pos(x: *mut f32, y: *mut f32) -> bool {
+            let mouse = POINTER.lock();
+            *x = mouse.0;
+            *y = mouse.1;
             true
+        }
+        unsafe extern "C" fn mouse_buttons(_: usize) -> u32 {
+            POINTER.lock().2
+        }
+        extern "C" fn set_cursor_visible(_: usize, visible: bool) {
+            CURSOR.store(visible, Ordering::Relaxed);
+        }
+        extern "C" fn window_focused() -> bool {
+            FOCUSED.load(Ordering::Relaxed)
         }
         unsafe extern "C" fn is_down(_: usize, _: ActionId) -> bool {
             false
@@ -1608,7 +1692,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             data_dir.join("LeonidaSub.toml"),
-            "[general]\nauto_update = \"off\"\n",
+            "[general]\nauto_update = \"off\" # keep\n",
         )
         .unwrap();
 
@@ -1718,7 +1802,10 @@ mod tests {
             regions: RegionsApi::unsupported(0),
             detours: OpaqueTable::default(),
             code: OpaqueTable::default(),
-            input_more: OpaqueTable::default(),
+            input_more: InputMoreApi {
+                mouse_buttons: Some(mouse_buttons),
+                ..Default::default()
+            },
             pause_menu: OpaqueTable::default(),
             native_watch: OpaqueTable::default(),
             keyboard: OpaqueTable::default(),
@@ -1817,9 +1904,114 @@ mod tests {
             (cbs.tick.unwrap())(cbs.user, 7, 0.016, false);
         }
         assert!(state.runtime.lock().preview_active);
+        assert!(CURSOR.load(Ordering::Relaxed));
+        assert_eq!(BLOCKED.load(Ordering::Relaxed), BLOCK_MOUSE);
+        let config_path = data_dir.join("LeonidaSub.toml");
+        let initial = std::fs::read(&config_path).unwrap();
+        let mouse = |x, y, buttons| {
+            *POINTER.lock() = (x, y, buttons);
+            ov_state.panels.lock().clear();
+            unsafe {
+                (cbs.tick.unwrap())(cbs.user, 8, 0.016, false);
+                (cbs.overlay.unwrap())(cbs.user, &overlay);
+            }
+        };
+        mouse(960., 800., MOUSE_LEFT);
+        mouse(768., 584., MOUSE_LEFT);
+        assert_eq!(std::fs::read(&config_path).unwrap(), initial);
+        assert!((state.render_state.lock().config.radio.offset_x + 0.1).abs() < 1e-5);
+        mouse(768., 584., 0);
+        let saved = LeonidaConfig::load_or_default(&config_path).unwrap();
+        assert!((saved.radio.offset_y + 0.2).abs() < 1e-5);
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("# keep"));
+        mouse(1710., 480., MOUSE_LEFT);
+        let lyrics_left = |x: f32, y: f32| {
+            ov_state
+                .panels
+                .lock()
+                .iter()
+                .find(|p| (p.x..=p.x + p.w).contains(&x) && (p.y..=p.y + p.h).contains(&y))
+                .unwrap()
+                .x
+        };
+        let initial_x = lyrics_left(1710., 480.);
+        mouse(1230., 372., MOUSE_LEFT);
+        assert!((lyrics_left(1230., 372.) - initial_x + 480.).abs() < 1.);
+        FOCUSED.store(false, Ordering::Relaxed);
+        mouse(1230., 372., 0);
+        assert!(!CURSOR.load(Ordering::Relaxed));
+        assert!(!CAPTURED.load(Ordering::Relaxed));
+        assert_eq!(state.render_state.lock().config.music.offset_x, 0.);
+        FOCUSED.store(true, Ordering::Relaxed);
+        mouse(768., 584., 0);
+        mouse(768., 584., MOUSE_RIGHT);
+        assert_eq!(
+            LeonidaConfig::load_or_default(&config_path)
+                .unwrap()
+                .radio
+                .offset_y,
+            0.
+        );
+        mouse(960., 1040., 0);
+        mouse(960., 1040., MOUSE_LEFT);
+        mouse(768., 932., 0);
+        assert!(
+            (LeonidaConfig::load_or_default(&config_path)
+                .unwrap()
+                .police
+                .caption_offset_x
+                + 0.1)
+                .abs()
+                < 1e-5
+        );
+
+        unsafe {
+            panel_fn(panel_user, panel_id);
+            mouse(960., 800., 0);
+            assert!(!CURSOR.load(Ordering::Relaxed));
+            assert!(CAPTURED.load(Ordering::Relaxed));
+            (cbs.on_gamepad.unwrap())(cbs.user, 0, true, &mut lb_pad);
+            (cbs.on_key.unwrap())(cbs.user, 0xbb, true, 0, 0);
+        }
+        mouse(960., 800., 0);
+        assert!(state.render_state.lock().panel.is_none());
+        assert!(CURSOR.load(Ordering::Relaxed));
+        let before_cancel = std::fs::read(&config_path).unwrap();
+        let key = |vk, down| unsafe { (cbs.on_key.unwrap())(cbs.user, vk, down, 0, 0) };
+        assert!(key(0xbb, false));
+        mouse(960., 800., MOUSE_LEFT);
+        mouse(768., 584., MOUSE_LEFT);
+        assert!(key(0x1b, true));
+        assert!(key(0x1b, false));
+        assert!(!key(0x1b, true));
+        mouse(768., 584., 0);
+        assert!(!CURSOR.load(Ordering::Relaxed));
+        assert_eq!(state.render_state.lock().config.radio.offset_x, 0.);
+        assert_eq!(std::fs::read(&config_path).unwrap(), before_cancel);
+        unsafe { preview_fn(preview_user, preview_id) };
+        mouse(960., 800., 0);
+        mouse(960., 800., MOUSE_LEFT);
+        let external = "[general]\nauto_update = \"off\"\nenabled = false\n";
+        std::fs::write(&config_path, external).unwrap();
+        mouse(768., 584., 0);
+        assert_eq!(state.render_state.lock().config.radio.offset_x, 0.);
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), external);
+        unsafe { preview_fn(preview_user, preview_id) };
+        mouse(960., 800., 0);
+        assert!(!state.runtime.lock().preview_active);
+        assert!(!CAPTURED.load(Ordering::Relaxed));
+        assert!(!CURSOR.load(Ordering::Relaxed));
+        unsafe { preview_fn(preview_user, preview_id) };
+        mouse(960., 800., 0);
+        assert!(CURSOR.load(Ordering::Relaxed));
         unsafe {
             (cbs.shutdown.unwrap())(cbs.user);
         }
+        assert!(!CURSOR.load(Ordering::Relaxed));
+        assert!(!CAPTURED.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), external);
         assert!(
             ov_state.draw_calls.load(Ordering::Relaxed) > 0,
             "Expected non-zero canvas_draw calls for settings panel"
@@ -2207,7 +2399,7 @@ mod tests {
             regions: RegionsApi::unsupported(0),
             detours: OpaqueTable::default(),
             code: OpaqueTable::default(),
-            input_more: OpaqueTable::default(),
+            input_more: InputMoreApi::default(),
             pause_menu: OpaqueTable::default(),
             native_watch: OpaqueTable::default(),
             keyboard: OpaqueTable::default(),
@@ -2244,6 +2436,28 @@ mod tests {
         assert_eq!(state.on_gamepad(&chord), PAD_NAV_MASK);
         assert!(!state.runtime.lock().settings.open);
         assert!(!focus_active.load(Ordering::SeqCst));
+
+        let overlay_state = hud::test_overlay::MockOverlayState::default();
+        state.on_overlay(&hud::test_overlay::make_mock_overlay(&overlay_state));
+        state.runtime.lock().config.general.enabled = false;
+        state.runtime.lock().config.render.opacity = 0.;
+        state.pending.toggle_preview.store(true, Ordering::Release);
+        state.on_tick(1, 0.016, false);
+        assert!(state.render_state.lock().config.general.enabled);
+        assert!(!state.runtime.lock().config.general.enabled);
+        assert_eq!(state.render_state.lock().config.render.opacity, 1.);
+        assert_eq!(state.runtime.lock().config.render.opacity, 0.);
+        assert!(state.render_state.lock().snapshot.layout_cursor.is_none());
+        assert!(!focus_active.load(Ordering::SeqCst));
+        let back = Pad {
+            buttons: PAD_B,
+            ..Default::default()
+        };
+        assert_ne!(state.on_gamepad(&back) & PAD_B, 0);
+        assert!(!state.runtime.lock().preview_active);
+        assert_eq!(state.on_gamepad(&back), PAD_B);
+        assert_eq!(state.on_gamepad(&released), PAD_B);
+        assert_eq!(state.on_gamepad(&back), 0);
 
         state.shutdown();
         let _ = std::fs::remove_dir_all(&root);

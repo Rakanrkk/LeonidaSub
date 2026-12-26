@@ -7,10 +7,18 @@
 //!   native dialogue band and the center reticle zone.
 
 use crate::hdr::DisplayColorInfo;
+use crate::lyrics::{header_visible, panel_visible};
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
+use leonida_core::caption_layout::{
+    solve_overhead_around, LyricsViewport, RadioBand, RETICLE_TOP, SAFE_TOP,
+};
+pub use leonida_core::caption_layout::{
+    solve_overhead_layout, OverheadBoxInput, PlacedOverheadBox, ScreenRect,
+};
 use leonida_core::config::{ChannelDisplayMode, NpcOverheadConfig};
 use leonida_core::snapshot::{NativeSubtitleSize, OverheadCaption};
+use leonida_core::{HudSnapshot, LeonidaConfig};
 use std::collections::HashMap;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -18,40 +26,6 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
 /// Reference base font size (at 1080p) aligned with GTA VI native subtitle medium preset.
 pub const BASE_NATIVE_SUBTITLE_PX_1080P: f32 = 26.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenRect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl ScreenRect {
-    #[inline]
-    pub fn intersects(&self, other: &Self, pad: f32) -> bool {
-        self.x - pad < other.x + other.w
-            && self.x + self.w + pad > other.x
-            && self.y - pad < other.y + other.h
-            && self.y + self.h + pad > other.y
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct OverheadBoxInput {
-    pub entity_id: u32,
-    pub anchor_x: f32,
-    pub anchor_y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub distance_m: f32,
-}
-
-#[derive(Debug, Clone)]
-pub struct PlacedOverheadBox {
-    pub entity_id: u32,
-    pub rect: ScreenRect,
-}
 
 /// Deadzone in normalized screen coordinates (~0.75 px at 1080p, ~1.5 px at 4K) to suppress bone micro-jitter.
 const MICRO_JITTER_DEADZONE_SQ: f32 = (0.75 / 1920.0) * (0.75 / 1920.0);
@@ -237,8 +211,6 @@ pub fn compute_overhead_font_px(
     raw.max(12.0 * hud_scale.max(0.5))
 }
 
-const SAFE_TOP: f32 = 0.04;
-const RETICLE_TOP: f32 = 0.45;
 pub(crate) const MAX_DISTANCE_SCALE: f32 = 1.05;
 
 #[derive(Clone)]
@@ -312,94 +284,46 @@ impl OverheadLayout {
     }
 }
 
-/// Lightweight 2D vertical-avoidance layout solver for simultaneous overhead speakers.
-///
-/// - Sorts nearer speakers first so closer NPCs keep their exact head anchor.
-/// - Clamps inside screen safe margins and above the bottom native subtitle zone (`y <= 0.78 * H`).
-/// - Tries above the anchor, then below. Leaves out captions without a safe vertical opening.
-pub fn solve_overhead_layout(
+pub(crate) fn place_hud_overhead(
     inputs: &[OverheadBoxInput],
-    screen_w: f32,
-    screen_h: f32,
-    gap_px: f32,
+    w: f32,
+    h: f32,
+    gap: f32,
+    snap: &HudSnapshot,
+    cfg: &LeonidaConfig,
 ) -> Vec<PlacedOverheadBox> {
-    if inputs.is_empty() || screen_w <= 0.0 || screen_h <= 0.0 {
+    if inputs.is_empty() {
         return Vec::new();
     }
-
-    let mut order: Vec<usize> = (0..inputs.len()).collect();
-    order.sort_by(|&a, &b| {
-        inputs[a]
-            .distance_m
-            .partial_cmp(&inputs[b].distance_m)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| inputs[a].entity_id.cmp(&inputs[b].entity_id))
+    let opacity = cfg.render.opacity;
+    let caption = &snap.radio_caption;
+    let radio = (caption.visible
+        && caption.alpha * opacity > 0.01
+        && !select_overhead_lines(&caption.source, &caption.translated, cfg.radio.display)
+            .0
+            .is_empty())
+    .then(|| {
+        let scale = (w / 1920.0).min(h / 1080.0) * cfg.render.ui_scale;
+        let width = (cfg.radio.max_width_px.max(160.0) * scale).min(w * 0.58);
+        RadioBand::new(h, cfg.radio.bottom_margin_px).bounds(w, width)
     });
-
-    let safe_margin_x = screen_w * 0.03;
-    let safe_top = screen_h * SAFE_TOP;
-    let safe_bottom = screen_h * 0.78; // Reserve bottom 22% for GTA VI native story subtitles
-
-    // Center reticle exclusion zone
-    let reticle = ScreenRect {
-        x: screen_w * 0.44,
-        y: screen_h * RETICLE_TOP,
-        w: screen_w * 0.12,
-        h: screen_h * 0.10,
-    };
-
-    let mut placed: Vec<PlacedOverheadBox> = Vec::with_capacity(inputs.len());
-    let mut blocked = Vec::with_capacity(inputs.len() + 1);
-
-    for idx in order {
-        let item = &inputs[idx];
-        let x = (item.anchor_x - item.width * 0.5).clamp(
-            safe_margin_x,
-            (screen_w - safe_margin_x - item.width).max(safe_margin_x),
+    let lyrics = panel_visible(&snap.lyrics, &cfg.music, opacity).then(|| {
+        let view = LyricsViewport::new(
+            w,
+            h,
+            cfg.render.ui_scale,
+            &cfg.music,
+            header_visible(&snap.lyrics, &cfg.music),
+            !snap.lyrics.lines.is_empty(),
         );
-        let bottom = safe_bottom - item.height;
-        if bottom < safe_top {
-            continue;
+        ScreenRect {
+            x: view.veil_left,
+            y: view.veil_top,
+            w: w - view.veil_left,
+            h: view.veil_bottom - view.veil_top,
         }
-        let preferred = (item.anchor_y - item.height).clamp(safe_top, bottom);
-
-        // Each horizontally overlapping obstacle rules out an open interval of top edges.
-        blocked.clear();
-        for r in std::iter::once(&reticle).chain(placed.iter().map(|b| &b.rect)) {
-            if x - gap_px < r.x + r.w && x + item.width + gap_px > r.x {
-                blocked.push((r.y - item.height - gap_px, r.y + r.h + gap_px));
-            }
-        }
-        blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let mut y = preferred;
-        for &(lo, hi) in blocked.iter().rev() {
-            if lo < y && y < hi {
-                y = lo;
-            }
-        }
-        if y < safe_top {
-            y = preferred;
-            for &(lo, hi) in &blocked {
-                if lo < y && y < hi {
-                    y = hi;
-                }
-            }
-        }
-        if y > bottom {
-            continue;
-        }
-        placed.push(PlacedOverheadBox {
-            entity_id: item.entity_id,
-            rect: ScreenRect {
-                x,
-                y,
-                w: item.width,
-                h: item.height,
-            },
-        });
-    }
-
-    placed
+    });
+    solve_overhead_around(inputs, w, h, gap.max(5.0), &[radio, lyrics])
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -31,6 +31,7 @@ struct Ink {
     radio: usize,
     police: usize,
     dialogue: usize,
+    story_band_pixels: usize,
     radio_x: Option<(usize, usize)>,
     police_x: Option<(usize, usize)>,
     panel_y: Option<(usize, usize)>,
@@ -216,6 +217,9 @@ fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
                             *count += row[left..w / 2].iter().filter(|p| p[1] > 130).count();
                         }
                     }
+                }
+                if (h * 78 / 100..=ref_y(1009)).contains(&y) {
+                    ink.story_band_pixels += row.iter().filter(|p| p[3] != 0).count();
                 }
                 let activity = if right < w / 3 || left >= w * 2 / 3 {
                     if !in_board {
@@ -563,6 +567,7 @@ fn radio_and_dispatch_surround_dialogue_while_the_board_stays_clear_of_native_ba
         cfg.radio.display = ChannelDisplayMode::Bilingual;
         let dual = render(&snap, &cfg, "dispatch-dual")?;
         for ink in [&single, &dual] {
+            assert_eq!(ink.story_band_pixels, 0, "{ink:?}");
             assert_eq!(ink.board_text.len(), 2, "{ink:?}");
             assert!(ink.board_text.iter().all(|n| *n > 0));
             assert!(
@@ -702,7 +707,7 @@ fn long_bilingual_lines_leave_story_subtitles_unpainted() -> Result<()> {
         for scale in [0.5, 1.0, 2.5] {
             cfg.render.ui_scale = scale;
             let ink = render(&snap, &cfg, "")?;
-            assert_eq!(ink.dialogue, 0, "{w}x{h} at {scale}: {ink:?}");
+            assert_eq!(ink.story_band_pixels, 0, "{w}x{h} at {scale}: {ink:?}");
             assert!(ink.radio > 0 && ink.police > 0, "{ink:?}");
         }
     }

@@ -4,12 +4,13 @@ use crate::lyrics::{
     LyricMeasureInput, LyricsWindow,
 };
 use crate::overhead::{
-    compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
+    compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
     OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::PoliceView;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
+use leonida_core::caption_layout::{LyricsViewport, RadioBand};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, OverlayAnchor, RenderBackend};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
 use std::collections::{HashMap, HashSet};
@@ -371,42 +372,23 @@ fn draw_lyrics_panel(
     let show_header = header_visible(panel, music);
     let window = LyricsWindow::new(panel, music.max_visible_lines.max(1));
     let has_lines = !window.lines.is_empty();
-    let top = (sh * 0.26).ceil();
-    let bottom = (sh * 0.69).floor();
-    let room = (bottom - top).max(1.0);
-    let header_pad = if show_header { 104.0 } else { 24.0 };
-    let footer_pad = 24.0;
-    let desired = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale.clamp(0.5, 2.5);
-    let hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
-    let pad_x = (8.0 * hud_scale).ceil();
-    let max_panel_w = (sw * 0.33) - 2.0 * pad_x;
-    let panel_w = (music.width_px.max(280.0) * hud_scale)
-        .min(max_panel_w)
-        .max(1.0);
-    let margin =
-        (music.right_margin_px * hud_scale).clamp(pad_x, (sw * 0.33 - panel_w - pad_x).max(pad_x));
-    let panel_x = sw - margin - panel_w;
-    let header_h = if show_header {
-        (header_pad * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
-    } else {
-        header_pad * hud_scale
-    };
-    let lyrics_y = (sh * 0.32)
-        .min(bottom - (260.0 + footer_pad) * hud_scale)
-        .max(top + header_h);
-    let lyrics_h = if has_lines {
-        (sh * 0.34)
-            .max(260.0 * hud_scale)
-            .min(bottom - lyrics_y - footer_pad * hud_scale)
-            .max(1.0)
-    } else {
-        0.0
-    };
+    let LyricsViewport {
+        hud_scale,
+        pad_x,
+        panel_x,
+        panel_w,
+        lyrics_y,
+        lyrics_h,
+        veil_left,
+        veil_top,
+        veil_bottom,
+        ..
+    } = LyricsViewport::new(sw, sh, cfg.render.ui_scale, music, show_header, has_lines);
     let veil_rect = D2D_RECT_F {
-        left: (panel_x - 36.0 * hud_scale).max(0.0),
-        top: (lyrics_y - header_h).max(top),
+        left: veil_left,
+        top: veil_top,
         right: sw,
-        bottom: (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom),
+        bottom: veil_bottom,
     };
     draw_contrast_veil(ctx, display, veil_rect, alpha)?;
     if show_header {
@@ -834,7 +816,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 });
                 layouts.push((cap, alpha, layout));
             }
-            let placed = solve_overhead_layout(&inputs, sw, sh, 10.0 * hud_scale);
+            let placed = place_hud_overhead(&inputs, sw, sh, 10.0 * hud_scale, snap, cfg);
             for p_box in placed {
                 let Some((cap, alpha, layout)) = layouts
                     .iter()
@@ -935,26 +917,22 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 hash_str(&mut hasher, &line.translated);
             }
             let hash = hasher.finish();
-            let top = (sh * 0.26).ceil();
-            let bottom = (sh * 0.69).floor();
-            let room = (bottom - top).max(1.0);
-            let header_pad = if header_visible(&snap.lyrics, &cfg.music) {
-                104.0
-            } else {
-                24.0
-            };
-            let footer_pad = 24.0;
-            let desired = (sw / 1920.0).min(sh / 1080.0) * cfg.render.ui_scale.clamp(0.5, 2.5);
-            let lyrics_hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
-            let pad = (36.0 * lyrics_hud_scale.max(1.0))
-                .max(16.0 * (sw / 1920.0).min(sh / 1080.0).max(1.0));
+            let view = LyricsViewport::new(
+                sw,
+                sh,
+                cfg.render.ui_scale,
+                &cfg.music,
+                header_visible(&snap.lyrics, &cfg.music),
+                !window.lines.is_empty(),
+            );
+            let pad = (8.0 * view.hud_scale).max(4.0);
             let (rx, ry, rw, rh) = clamp_subrect(
                 sw,
                 sh,
-                sw * 0.67 - pad,
-                sh * 0.26 - pad,
+                view.veil_left - pad,
+                view.veil_top - pad,
                 sw,
-                sh * 0.69 + pad,
+                view.veil_bottom + pad,
             );
             let display = self.display;
             let text_ptr: *const TextEngine = &self.text;
@@ -1083,8 +1061,9 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             let hash = hasher.finish();
             let px = sh / 1080.0;
             let pad = 16.0 * (sw / 1920.0).min(px).max(1.0);
-            let top = sh * 0.70 - pad;
-            let bottom = (sh * 942.0 / 1080.0).floor() + pad;
+            let band = RadioBand::new(sh, cfg.radio.bottom_margin_px);
+            let top = band.top - pad;
+            let bottom = band.clip_bottom + pad;
             let (rx, ry, rw, rh) =
                 clamp_subrect(sw, sh, sw * 0.21 - pad, top, sw * 0.79 + pad, bottom);
             let display = self.display;
@@ -1704,12 +1683,12 @@ mod tests {
             &rgba,
             1920,
             400..1520,
-            (1080 * 70 / 100)..(1080 * 87 / 100),
+            (1080 * 70 / 100)..(1080 * 78 / 100),
             bg,
         );
         assert!(
             radio_px > 200,
-            "Car RadioCaption missing in 70%..87% H (got {radio_px} px)"
+            "Car RadioCaption missing in 70%..78% H (got {radio_px} px)"
         );
 
         let dispatch_px = count_nonbg_pixels(&rgba, 1920, 400..1520, (1080 * 93 / 100)..1080, bg);
@@ -1728,6 +1707,109 @@ mod tests {
             "TopRight PoliceCard missing at expected y≈0.26*H (got {card_right_px} px)"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_wrapped_captions_leave_multiline_story_area_clear() -> Result<()> {
+        use leonida_core::caption_layout::ScreenRect;
+        use leonida_core::{LyricsLine, NativeSubtitleSize};
+        let mut cfg = LeonidaConfig::default();
+        cfg.radio.display = ChannelDisplayMode::Bilingual;
+        cfg.music.show_header_card = true;
+        let mut snap = HudSnapshot {
+            visible: true,
+            native_subtitle_size: NativeSubtitleSize::Large,
+            ..Default::default()
+        };
+        snap.radio_caption.visible = true;
+        snap.radio_caption.alpha = 1.0;
+        snap.radio_caption.source = "There is a traffic delay on the causeway. ".repeat(4);
+        snap.radio_caption.translated = "海湾大桥前方有车辆缓行，请提前绕行。".repeat(4);
+        snap.lyrics.visible = true;
+        snap.lyrics.alpha = 1.0;
+        snap.lyrics.track_title = "Coast".into();
+        snap.lyrics.active_index = Some(0);
+        snap.lyrics.lines.push(LyricsLine {
+            index: 0,
+            start_sec: 0.0,
+            end_sec: 4.0,
+            source: "An extended bilingual line with wrapping. ".repeat(3),
+            translated: "测试一段跨行的双语字幕。".repeat(3),
+            is_active: true,
+            progress: 0.0,
+        });
+        for (entity_id, screen_x, screen_y) in [(1, 0.5, 0.76), (2, 0.92, 0.6)] {
+            snap.overhead_captions.push(OverheadCaption {
+                entity_id,
+                screen_x,
+                screen_y,
+                distance_m: 5.0,
+                distance_scale: 1.0,
+                alpha: 1.0,
+                source: "Look out!".into(),
+                translated: String::new(),
+            });
+        }
+        let mut renderer = VicehookRenderer::new(OffscreenTextureOps::default(), 1280, 720, &cfg)?;
+        for (w, h, scale) in [
+            (1280, 720, 1.0),
+            (1920, 1080, 2.5),
+            (2560, 1080, 0.5),
+            (3840, 2160, 1.5),
+        ] {
+            renderer.resize(w, h);
+            cfg.render.ui_scale = scale;
+            renderer.ops_mut().clear_draws();
+            renderer.render_frame(&snap, &cfg, 0.2)?;
+            let bounds = |key| {
+                let id = renderer.slots[&key].texture_id;
+                let draw = renderer
+                    .ops()
+                    .draws
+                    .iter()
+                    .find(|draw| draw.texture_id == id)
+                    .unwrap();
+                let texture = &renderer.ops().textures[&id];
+                let mut x0 = texture.width;
+                let mut y0 = texture.height;
+                let (mut x1, mut y1) = (0, 0);
+                for (index, &pixel) in texture.pixels.iter().enumerate() {
+                    if pixel >> 24 == 0 {
+                        continue;
+                    }
+                    let x = index as u32 % texture.width;
+                    let y = index as u32 / texture.width;
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x + 1);
+                    y1 = y1.max(y + 1);
+                }
+                assert!(x1 > x0 && y1 > y0, "{key:?} is blank");
+                ScreenRect {
+                    x: (draw.x * w as f32).round() + x0 as f32,
+                    y: (draw.y * h as f32).round() + y0 as f32,
+                    w: (x1 - x0) as f32,
+                    h: (y1 - y0) as f32,
+                }
+            };
+            let radio = bounds(SlotKey::RadioCaption);
+            let lyrics = bounds(SlotKey::LyricsPanel);
+            assert!(
+                radio.y >= h as f32 * 0.70 && radio.y + radio.h <= h as f32 * 0.78,
+                "{radio:?}"
+            );
+            assert!(lyrics.y + lyrics.h < radio.y, "{lyrics:?} {radio:?}");
+            let heads = [bounds(SlotKey::Overhead(1)), bounds(SlotKey::Overhead(2))];
+            assert!(!heads[0].intersects(&heads[1], 0.0));
+            for head in heads {
+                assert!(head.y + head.h <= h as f32 * 0.78);
+                assert!(
+                    !head.intersects(&radio, 0.0) && !head.intersects(&lyrics, 0.0),
+                    "{head:?} {radio:?} {lyrics:?}"
+                );
+            }
+        }
         Ok(())
     }
 

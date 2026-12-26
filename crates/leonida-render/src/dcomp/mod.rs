@@ -19,13 +19,14 @@ use crate::lyrics::{
     LYRICS_SCROLL_DURATION_SEC,
 };
 use crate::overhead::{
-    compute_overhead_font_px, select_overhead_lines, solve_overhead_layout, OverheadAnimator,
+    compute_overhead_font_px, place_hud_overhead, select_overhead_lines, OverheadAnimator,
     OverheadBoxInput, OverheadLayout, MAX_DISTANCE_SCALE,
 };
 use crate::police::{draw_tactical_board, PoliceView};
 use crate::radio::Broadcasts;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
+use leonida_core::caption_layout::{LyricsViewport, MAX_LYRICS_LINE_SURFACE_W};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
 use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
@@ -574,13 +575,20 @@ impl DCompRenderer {
                 )?,
             };
 
-            // Feed scaled footprint into the 2D overlap solver
+            // Reserve the full footprint while the GPU interpolates towards a smaller scale.
+            let footprint = self
+                .overhead_slots
+                .iter()
+                .find(|slot| slot.entity_id == Some(cap.entity_id) && slot.has_scale)
+                .map_or(target_scale, |slot| {
+                    target_scale.max(slot.current_displayed_scale(Instant::now()))
+                });
             box_inputs.push(OverheadBoxInput {
                 entity_id: cap.entity_id,
                 anchor_x: cap.screen_x * w,
                 anchor_y: cap.screen_y * h,
-                width: layout.width * target_scale,
-                height: layout.height * target_scale,
+                width: layout.width * footprint,
+                height: layout.height * footprint,
                 distance_m: cap.distance_m,
             });
 
@@ -593,7 +601,7 @@ impl DCompRenderer {
             });
         }
 
-        let placed = solve_overhead_layout(&box_inputs, w, h, 10.0 * hud_scale);
+        let placed = place_hud_overhead(&box_inputs, w, h, 10.0 * hud_scale, snapshot, cfg);
         let now = Instant::now();
         let interp_sec = (dt_sec as f64).clamp(0.018, 0.042);
 
@@ -2089,7 +2097,7 @@ pub(crate) fn draw_overhead_inline(
         return Ok(());
     }
 
-    let placed = solve_overhead_layout(&box_inputs, width, height, 10.0 * hud_scale);
+    let placed = place_hud_overhead(&box_inputs, width, height, 10.0 * hud_scale, snapshot, cfg);
     let mut prev_transform = Matrix3x2::identity();
     unsafe {
         ctx.GetTransform(&mut prev_transform);
@@ -2230,7 +2238,8 @@ mod tests {
                 height: layout.height * MAX_DISTANCE_SCALE,
                 distance_m: 1.0,
             };
-            let boxes = solve_overhead_layout(&[input], screen_w, height, 10.0 * scale);
+            let boxes =
+                crate::overhead::solve_overhead_layout(&[input], screen_w, height, 10.0 * scale);
             assert_eq!(boxes.len(), 1);
             assert!(boxes[0].rect.y + boxes[0].rect.h < 0.45 * height);
             if size <= 52.0 {

@@ -7,6 +7,7 @@ use crate::overhead::{
 use crate::police::PoliceView;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
+use leonida_core::caption_layout::{dialogue_top, RadioBand};
 use leonida_core::config::RadioCaptionConfig;
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
 use windows::Win32::Graphics::Direct2D::{
@@ -57,7 +58,8 @@ impl Position {
         let px = height / 1080.0;
         match self {
             Self::AboveDialogue(margin) => {
-                (height * 0.70, height - margin.clamp(142.0, 238.0) * px)
+                let band = RadioBand::new(height, margin);
+                (band.top, band.baseline_bottom)
             }
             Self::BelowDialogue(margin) => {
                 (height - 69.0 * px, height - margin.clamp(7.0, 32.0) * px)
@@ -202,7 +204,7 @@ impl Broadcasts<'_> {
                 left: 0.0,
                 right: self.width,
                 top: start.ceil(),
-                bottom: (self.height * 942.0 / 1080.0).floor(),
+                bottom: dialogue_top(self.height),
             },
             Position::BelowDialogue(_) => D2D_RECT_F {
                 left: 0.0,

@@ -46,6 +46,8 @@ max_fps = 0
 offset_x = 0.0
 offset_y = 0.0
 display = "bilingual"
+font_scale = 1.0  # 0.5–2.0
+background_opacity = 1.0  # 0.0–1.0
 max_visible_lines = 5  # Includes the current lyric
 right_margin_px = 36.0
 width_px = 440.0
@@ -86,6 +88,9 @@ show_caption = true
 # This key overrides the older show_ambient_captions flag.
 caption_trigger = "auto"
 caption_bottom_margin_px = 12.0  # Rendered range 7–32
+caption_offset_x = 0.0
+caption_offset_y = 0.0
+caption_max_width_px = 0.0  # Zero follows the car radio width
 # The panel appears only for extra dispatch information. The game shows wanted stars.
 show_status_card = true
 show_major_event_banner = true

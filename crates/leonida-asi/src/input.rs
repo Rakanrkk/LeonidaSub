@@ -115,7 +115,7 @@ pub fn poll_xinput_buttons() -> Option<u16> {
     any_connected.then_some(merged)
 }
 
-fn accepts_input(target: usize) -> bool {
+pub fn accepts_input(target: usize) -> bool {
     let owner = HWND(target as *mut _);
     unsafe {
         let foreground = GetForegroundWindow();
@@ -158,9 +158,6 @@ pub fn pointer(vh: &ViceHook, target: usize, size: (f32, f32)) -> Option<Pointer
             left: mouse.buttons & 1 != 0,
             right: mouse.buttons & 2 != 0,
         });
-    }
-    if !accepts_input(target) {
-        return None;
     }
     let mut point = POINT::default();
     unsafe {

@@ -550,11 +550,14 @@ impl PengvinHud {
         if overlay.width < 16.0 || overlay.height < 16.0 || view.tabs.is_empty() {
             return;
         }
-        let scale = (overlay.height / 1080.0).clamp(0.7, 2.0);
-        let max_pw = (overlay.width * 0.86).max(1.0);
-        let pw = (640.0 * scale).clamp(440.0_f32.min(max_pw), max_pw);
-        let max_ph = (overlay.height * 0.84).max(1.0);
-        let ph = (480.0 * scale).clamp(320.0_f32.min(max_ph), max_ph);
+        let panel_width = 32.0 + 114.0 * view.tabs.len() as f32;
+        let panel_height = (112.0 + 34.0 * view.rows.len() as f32).max(480.0);
+        let scale = (overlay.height / 1080.0)
+            .clamp(0.7, 2.0)
+            .min(overlay.width * 0.86 / panel_width)
+            .min(overlay.height * 0.84 / panel_height);
+        let pw = panel_width * scale;
+        let ph = panel_height * scale;
         let px = (overlay.width - pw) * 0.5;
         let py = (overlay.height - ph) * 0.5;
 
@@ -567,7 +570,7 @@ impl PengvinHud {
         overlay.rect(
             tab_x,
             py + 14.0 * scale,
-            tab_w - 4.0,
+            tab_w - 4.0 * scale,
             30.0 * scale,
             [0.25, 0.52, 0.96, 0.38],
             6.0,
@@ -581,29 +584,30 @@ impl PengvinHud {
             1.0,
         );
 
-        // Header text.
-        let header_line = vec![StyledLine {
-            text: view.tabs.join("   |   "),
-            font_size: 16.0 * scale,
-            line_height: 24.0 * scale,
-            color: [240, 245, 255, 255],
-            bold: true,
-            align: TextAlign::Left,
-        }];
-        let h_hash = hash_lines(&header_line, (pw - 32.0 * scale) as u32);
-        self.cache.draw_text_block(
-            overlay,
-            &mut self.raster,
-            SLOT_PANEL_HEADER,
-            h_hash,
-            &header_line,
-            pw - 32.0 * scale,
-            OutlineStyle::default(),
-            px + 20.0 * scale,
-            py + 16.0 * scale,
-            false,
-            1.0,
-        );
+        for (idx, tab) in view.tabs.iter().enumerate() {
+            let header = [StyledLine {
+                text: (*tab).into(),
+                font_size: 15.0 * scale,
+                line_height: 24.0 * scale,
+                color: [240, 245, 255, 255],
+                bold: true,
+                align: TextAlign::Center,
+            }];
+            let width = tab_w - 10.0 * scale;
+            self.cache.draw_text_block(
+                overlay,
+                &mut self.raster,
+                SLOT_PANEL_HEADER | ((idx as u64) << 32),
+                hash_lines(&header, width as u32),
+                &header,
+                width,
+                OutlineStyle::default(),
+                px + 14.0 * scale + (idx as f32 + 0.5) * tab_w,
+                py + 17.0 * scale - 6.0,
+                true,
+                1.0,
+            );
+        }
 
         // Selected row highlight + toggle pills.
         let row_h = 34.0 * scale;
@@ -681,24 +685,31 @@ impl PengvinHud {
             pw - 84.0 * scale,
             OutlineStyle::default(),
             px + 22.0 * scale,
-            rows_top,
+            rows_top - 6.0,
             false,
             1.0,
         );
 
         // Footer hints.
-        let hints_text = view
-            .hints
-            .iter()
-            .map(|(k, v)| format!("[{k}] {v}"))
-            .collect::<Vec<_>>()
-            .join("   ");
+        let hints_text = match view.notice {
+            Some((message, _)) => message.to_owned(),
+            None => view
+                .hints
+                .iter()
+                .map(|(k, v)| format!("[{k}] {v}"))
+                .collect::<Vec<_>>()
+                .join("   "),
+        };
         if !hints_text.is_empty() {
             let footer_lines = vec![StyledLine {
                 text: hints_text,
                 font_size: 13.0 * scale,
                 line_height: 20.0 * scale,
-                color: [180, 190, 205, 230],
+                color: match view.notice {
+                    Some((_, true)) => [255, 180, 137, 255],
+                    Some((_, false)) => [112, 230, 206, 255],
+                    None => [180, 190, 205, 230],
+                },
                 bold: false,
                 align: TextAlign::Left,
             }];

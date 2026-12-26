@@ -744,7 +744,7 @@ def host(with_view: bool, quiet_seconds: int):
                 "Restoring controls replaced the player's database directory"
             )
         # The private desktop cannot own the foreground window.
-        for _ in range(4):
+        for _ in range(5):
             hook.hotkey(35)
         yield adjust("general", "hide_when_unfocused", False)
         yield (

@@ -142,6 +142,8 @@ impl Default for RenderConfig {
 #[serde(default)]
 pub struct MusicLyricsConfig {
     pub display: ChannelDisplayMode,
+    pub font_scale: f32,
+    pub background_opacity: f32,
     pub offset_x: f32,
     pub offset_y: f32,
     pub max_visible_lines: usize,
@@ -154,6 +156,8 @@ impl Default for MusicLyricsConfig {
     fn default() -> Self {
         Self {
             display: ChannelDisplayMode::Bilingual,
+            font_scale: 1.0,
+            background_opacity: 1.0,
             offset_x: 0.0,
             offset_y: 0.0,
             max_visible_lines: 5,
@@ -246,6 +250,9 @@ pub struct PoliceLayoutConfig {
     pub show_caption: bool,
     pub caption_trigger: PoliceCaptionTrigger,
     pub caption_bottom_margin_px: f32,
+    pub caption_offset_x: f32,
+    pub caption_offset_y: f32,
+    pub caption_max_width_px: f32,
     pub show_status_card: bool,
     pub show_major_event_banner: bool,
     pub keep_intel_until_clear: bool,
@@ -263,6 +270,9 @@ impl Default for PoliceLayoutConfig {
             show_caption: true,
             caption_trigger: PoliceCaptionTrigger::Auto,
             caption_bottom_margin_px: 12.0,
+            caption_offset_x: 0.0,
+            caption_offset_y: 0.0,
+            caption_max_width_px: 0.0,
             show_status_card: true,
             show_major_event_banner: true,
             keep_intel_until_clear: true,
@@ -423,6 +433,14 @@ impl LeonidaConfig {
             "render.opacity must be between 0 and 1"
         );
         ensure!(
+            (0.0..=1.0).contains(&self.music.background_opacity),
+            "music.background_opacity must be between 0 and 1"
+        );
+        ensure!(
+            (0.5..=2.0).contains(&self.music.font_scale),
+            "music.font_scale must be between 0.5 and 2"
+        );
+        ensure!(
             self.npc.head_z_offset_m.is_finite(),
             "npc.head_z_offset_m must be finite"
         );
@@ -439,6 +457,10 @@ impl LeonidaConfig {
         }
         for (name, value) in [
             ("music.right_margin_px", self.music.right_margin_px),
+            (
+                "police.caption_max_width_px",
+                self.police.caption_max_width_px,
+            ),
             ("radio.bottom_margin_px", self.radio.bottom_margin_px),
             ("npc.max_distance_m", self.npc.max_distance_m),
             ("npc.fade_start_distance_m", self.npc.fade_start_distance_m),
@@ -470,6 +492,8 @@ impl LeonidaConfig {
             ("music.offset_y", self.music.offset_y),
             ("radio.offset_x", self.radio.offset_x),
             ("radio.offset_y", self.radio.offset_y),
+            ("police.caption_offset_x", self.police.caption_offset_x),
+            ("police.caption_offset_y", self.police.caption_offset_y),
         ] {
             ensure!(
                 (-1.0..=1.0).contains(&value),

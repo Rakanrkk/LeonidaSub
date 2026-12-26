@@ -34,7 +34,7 @@ struct Ink {
     radio_x: Option<(usize, usize)>,
     police_x: Option<(usize, usize)>,
     panel_y: Option<(usize, usize)>,
-    tab_text: [Option<(usize, usize)>; 5],
+    tab_text: Vec<Option<(usize, usize)>>,
     panel_rows: [usize; 12],
 }
 
@@ -194,9 +194,11 @@ fn offscreen_hud(width: u32, height: u32) -> Result<Box<Draw<'static>>> {
                     let py = (y - start) as f32 / scale;
                     if (81.0..123.0).contains(&py) {
                         let width = (right - left + 1) as f32;
+                        ink.tab_text.resize(view.tabs.len(), None);
+                        let tab_width = 564. * scale / view.tabs.len() as f32;
                         for (i, bounds) in ink.tab_text.iter_mut().enumerate() {
-                            let center = w as f32 / 2. + (i as f32 - 2.) * 112.8 * scale;
-                            let half = 56.4 * scale;
+                            let center = w as f32 / 2. - 282. * scale + (i as f32 + 0.5) * tab_width;
+                            let half = tab_width * 0.5;
                             let x = (center - half).round() as usize;
                             let tab = &row[x..(center + half).round() as usize];
                             if let Some(a) = tab.iter().position(|p| p[1] > 115) {
@@ -367,6 +369,7 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
                 ("advanced", &[0x23]),
                 ("shortcuts", &[0x23, 0x22, 0x22, 0x22]),
                 ("conflict", &[0xbb, 0x21]),
+                ("layout", &[0x1b, 0x23]),
             ] {
                 for &vk in keys {
                     panel.input(Chord { vk, mods: 0 }, &mut cfg, &[]);
@@ -387,14 +390,17 @@ fn settings_pages_draw_without_subtitles_in_both_languages() -> Result<()> {
                         .all(|count| *count > 50),
                     "{ink:?}"
                 );
+                let tabs = snap.settings.as_ref().unwrap().tabs.len();
+                assert_eq!(ink.tab_text.len(), tabs);
+                let tab_width = 564. * scale / tabs as f32;
                 for (i, bounds) in ink.tab_text.iter().enumerate() {
                     let (l, r) = bounds.context("empty tab")?;
-                    let center = w as f32 / 2. + (i as f32 - 2.) * 112.8 * scale;
+                    let center = w as f32 / 2. - 282. * scale + (i as f32 + 0.5) * tab_width;
                     assert!(
                         ((l + r) as f32 * 0.5 - center).abs() < 4. * scale,
                         "{ink:?}"
                     );
-                    assert!((r - l) as f32 <= 104. * scale, "{ink:?}");
+                    assert!((r - l) as f32 <= tab_width - 8. * scale, "{ink:?}");
                 }
                 if name == "advanced" && h >= 1080 {
                     for scale in [0.5, 2.5] {
@@ -434,10 +440,11 @@ fn all_15_locales_settings_pages_fit_above_native_dialogue() -> Result<()> {
         cfg.general.ui_language = locale.bcp47().into();
         cfg.general.enabled = false;
         let mut panel = Settings::default();
-        for keys in [&[0xdc][..], &[0x23], &[0x23], &[0x23], &[0x23]] {
-            for &vk in keys {
-                panel.input(Chord { vk, mods: 0 }, &mut cfg, &[]);
-            }
+        let pages = panel.view(&cfg, "en", &languages).tabs.len();
+        for index in 0..pages {
+            let vk = if index == 0 { 0xdc } else { 0x23 };
+            panel.input(Chord { vk, mods: 0 }, &mut cfg, &[]);
+            assert_eq!(panel.view(&cfg, "en", &languages).page, index);
             let snap = HudSnapshot {
                 settings: Some(panel.view(&cfg, "en", &languages)),
                 ..Default::default()

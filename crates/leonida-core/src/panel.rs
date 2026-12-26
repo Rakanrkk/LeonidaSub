@@ -49,18 +49,57 @@ enum Item {
     GamepadPanel,
     Binding(Action),
     Reset,
+    EditLayout,
+    RadioX,
+    RadioY,
+    RadioWidth,
+    MusicX,
+    MusicY,
+    MusicWidth,
+    MusicFont,
+    MusicBackground,
+    CaptionX,
+    CaptionY,
+    CaptionWidth,
+    Restore(Layout),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Radio,
+    Music,
+    Caption,
+    All,
 }
 
 use Item::*;
 
-const TABS: [M; 5] = [M::Channels, M::Style, M::Dispatch, M::Advanced, M::Keys];
+const TABS: [M; 6] = [
+    M::Channels,
+    M::Style,
+    M::Dispatch,
+    M::Advanced,
+    M::Keys,
+    M::Layout,
+];
 const PAGES: [&[Item]; TABS.len()] = [
     &[Enabled, Interface, Language, Music, Radio, Npc, Police],
     &[
         Font, FollowSize, Scale, NpcScale, Outline, Opacity, Lines, SongInfo,
     ],
     &[
-        Caption, Trigger, Board, Banner, KeepIntel, Anchor, EventTime, IntelTime,
+        Caption,
+        Trigger,
+        Board,
+        Banner,
+        KeepIntel,
+        Anchor,
+        EventTime,
+        IntelTime,
+        CaptionX,
+        CaptionY,
+        CaptionWidth,
+        Restore(Layout::Caption),
     ],
     &[
         Backend,
@@ -86,6 +125,20 @@ const PAGES: [&[Item]; TABS.len()] = [
         Binding(Action::Dump),
         Reset,
     ],
+    &[
+        EditLayout,
+        RadioX,
+        RadioY,
+        RadioWidth,
+        Restore(Layout::Radio),
+        MusicX,
+        MusicY,
+        MusicWidth,
+        MusicFont,
+        MusicBackground,
+        Restore(Layout::Music),
+        Restore(Layout::All),
+    ],
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +146,7 @@ pub enum Event {
     None,
     Changed,
     Preview,
+    EditLayout,
     Reload,
     Dump,
     ExportDiag,
@@ -160,8 +214,32 @@ fn cycle_bilingual(config: &mut LeonidaConfig) {
     }
 }
 
+fn restore_layout(cfg: &mut LeonidaConfig, layout: Layout) {
+    if matches!(layout, Layout::Music | Layout::All) {
+        let defaults = crate::config::MusicLyricsConfig::default();
+        cfg.music.offset_x = defaults.offset_x;
+        cfg.music.offset_y = defaults.offset_y;
+        cfg.music.width_px = defaults.width_px;
+        cfg.music.font_scale = defaults.font_scale;
+        cfg.music.background_opacity = defaults.background_opacity;
+    }
+    if matches!(layout, Layout::Radio | Layout::All) {
+        let defaults = crate::config::RadioCaptionConfig::default();
+        cfg.radio.offset_x = defaults.offset_x;
+        cfg.radio.offset_y = defaults.offset_y;
+        cfg.radio.max_width_px = defaults.max_width_px;
+    }
+    if matches!(layout, Layout::Caption | Layout::All) {
+        let defaults = crate::config::PoliceLayoutConfig::default();
+        cfg.police.caption_offset_x = defaults.caption_offset_x;
+        cfg.police.caption_offset_y = defaults.caption_offset_y;
+        cfg.police.caption_max_width_px = defaults.caption_max_width_px;
+    }
+}
+
 fn reset(cfg: &mut LeonidaConfig) {
     let defaults = LeonidaConfig::default();
+    restore_layout(cfg, Layout::All);
     cfg.general.enabled = defaults.general.enabled;
     cfg.general.language = defaults.general.language;
     cfg.general.ui_language = defaults.general.ui_language;
@@ -274,6 +352,15 @@ impl Settings {
                     let forward = matches!(key.vk, 0xbb | VK_GAMEPAD_DPAD_RIGHT | VK_GAMEPAD_A);
                     match self.item() {
                         Binding(_) if forward => self.capturing = true,
+                        EditLayout if forward => {
+                            self.dismiss();
+                            return Event::EditLayout;
+                        }
+                        Restore(layout) if forward => {
+                            restore_layout(cfg, layout);
+                            self.notice = Some(M::Loaded);
+                            return Event::Changed;
+                        }
                         ExportDiag if forward => {
                             self.notice = Some(M::DiagSaved);
                             return Event::ExportDiag;
@@ -287,7 +374,9 @@ impl Settings {
                             self.notice = Some(M::Loaded);
                             return Event::Changed;
                         }
-                        Binding(_) | ExportDiag | CheckUpdate | Reset => (),
+                        Binding(_) | ExportDiag | CheckUpdate | Reset | Restore(_) | EditLayout => {
+                            ()
+                        }
                         RequireAlt => {
                             let mut keys = cfg.hotkeys.clone();
                             keys.require_alt = !keys.require_alt;
@@ -361,7 +450,10 @@ impl Settings {
             hints.push(("End", t(M::Page)));
             hints.push(("PgUp / PgDn", t(M::Move)));
             hints.push(
-                if TABS[self.page] == M::Keys && matches!(self.item(), Binding(_) | Reset) {
+                if matches!(
+                    self.item(),
+                    Binding(_) | Reset | Restore(_) | EditLayout | ExportDiag | CheckUpdate
+                ) {
                     ("=", t(M::Assign))
                 } else {
                     ("− / =", t(M::Change))
@@ -390,6 +482,8 @@ impl Item {
     fn adjust(self, cfg: &mut LeonidaConfig, installed: &[String], forward: bool) {
         let step = if forward { 1.0 } else { -1.0 };
         let scale = |value: f32| ((value * 10.).round() + step).clamp(5., 25.) / 10.;
+        let offset = |value: f32| ((value * 100.).round() + step).clamp(-100., 100.) / 100.;
+        let width = |value: f32, min: f32| (value.max(min) + step * 20.).max(min);
         let increment = |n: usize, limit| n.saturating_add_signed(step as isize).clamp(1, limit);
         let mode = |current: &mut Mode| {
             let values = [
@@ -432,6 +526,37 @@ impl Item {
                     ((cfg.render.opacity * 10.0).round() + step).clamp(0.0, 10.0) / 10.0
             }
             SongInfo => cfg.music.show_header_card = !cfg.music.show_header_card,
+            RadioX => cfg.radio.offset_x = offset(cfg.radio.offset_x),
+            RadioY => cfg.radio.offset_y = offset(cfg.radio.offset_y),
+            RadioWidth => cfg.radio.max_width_px = width(cfg.radio.max_width_px, 160.),
+            MusicX => cfg.music.offset_x = offset(cfg.music.offset_x).min(0.),
+            MusicY => cfg.music.offset_y = offset(cfg.music.offset_y),
+            MusicWidth => cfg.music.width_px = width(cfg.music.width_px, 280.),
+            MusicFont => {
+                cfg.music.font_scale =
+                    ((cfg.music.font_scale * 20.).round() + step).clamp(10., 40.) / 20.
+            }
+            MusicBackground => {
+                cfg.music.background_opacity =
+                    ((cfg.music.background_opacity * 20.).round() + step).clamp(0., 20.) / 20.
+            }
+            CaptionX => cfg.police.caption_offset_x = offset(cfg.police.caption_offset_x),
+            CaptionY => cfg.police.caption_offset_y = offset(cfg.police.caption_offset_y),
+            CaptionWidth => {
+                let current = cfg.police.caption_max_width_px;
+                cfg.police.caption_max_width_px = if !forward && current > 0. && current <= 160. {
+                    0.
+                } else {
+                    width(
+                        if current > 0. {
+                            current
+                        } else {
+                            cfg.radio.max_width_px
+                        },
+                        160.,
+                    )
+                };
+            }
             Caption => cfg.police.show_caption = !cfg.police.show_caption,
             Trigger => {
                 use PoliceCaptionTrigger::*;
@@ -500,12 +625,15 @@ impl Item {
                 use crate::controls::PANEL_PAD_PRESETS;
                 cycle(&mut cfg.hotkeys.panel_pad_mask, &PANEL_PAD_PRESETS, forward);
             }
-            Binding(_) | Reset | RequireAlt | ExportDiag | CheckUpdate => (),
+            Binding(_) | Reset | Restore(_) | EditLayout | RequireAlt | ExportDiag
+            | CheckUpdate => (),
         }
     }
 
     fn row(self, cfg: &LeonidaConfig, locale: Locale, channels: &BTreeMap<&str, String>) -> Row {
         let t = |id| locale.text(id);
+        let offset = |value: f32| format!("{:+.1}%", value * 100.);
+        let width = |value: f32| format!("{value:.0} px");
         let mut language = String::new();
         let mut switch = None;
         let mut toggle = |on| {
@@ -572,6 +700,44 @@ impl Item {
             Count => (M::Count, cfg.npc.max_simultaneous.to_string()),
             Lines => (M::Lines, cfg.music.max_visible_lines.to_string()),
             SongInfo => (M::SongInfo, toggle(cfg.music.show_header_card)),
+            EditLayout => (
+                M::Preview,
+                if cfg!(windows) {
+                    t(M::DragPanels).into()
+                } else {
+                    "↗".into()
+                },
+            ),
+            RadioX => (M::RadioX, offset(cfg.radio.offset_x)),
+            RadioY => (M::RadioY, offset(cfg.radio.offset_y)),
+            RadioWidth => (M::RadioWidth, width(cfg.radio.max_width_px)),
+            MusicX => (M::MusicX, offset(cfg.music.offset_x)),
+            MusicY => (M::MusicY, offset(cfg.music.offset_y)),
+            MusicWidth => (M::MusicWidth, width(cfg.music.width_px)),
+            MusicFont => (M::MusicFont, format!("{:.0}%", cfg.music.font_scale * 100.)),
+            MusicBackground => (
+                M::MusicBackground,
+                format!("{:.0}%", cfg.music.background_opacity * 100.),
+            ),
+            CaptionX => (M::CaptionX, offset(cfg.police.caption_offset_x)),
+            CaptionY => (M::CaptionY, offset(cfg.police.caption_offset_y)),
+            CaptionWidth => (
+                M::CaptionWidth,
+                if cfg.police.caption_max_width_px == 0. {
+                    t(M::FollowRadio).into()
+                } else {
+                    width(cfg.police.caption_max_width_px)
+                },
+            ),
+            Restore(layout) => (
+                match layout {
+                    Layout::Radio => M::RestoreRadio,
+                    Layout::Music => M::RestoreMusic,
+                    Layout::Caption => M::RestoreCaption,
+                    Layout::All => M::RestoreLayout,
+                },
+                "↺".into(),
+            ),
             Caption => (M::Caption, toggle(cfg.police.show_caption)),
             Trigger => (
                 M::Trigger,

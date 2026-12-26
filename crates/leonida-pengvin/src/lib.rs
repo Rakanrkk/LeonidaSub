@@ -806,6 +806,7 @@ impl PluginState {
                 }
             }
             PanelEvent::Preview => rt.preview_active = !rt.preview_active,
+            PanelEvent::EditLayout => rt.preview_active = true,
             PanelEvent::ExportDiag => self.export_diagnostics(rt),
             PanelEvent::CheckUpdate => self.trigger_update(rt, true),
             PanelEvent::None | PanelEvent::Reload | PanelEvent::Dump => {}
@@ -1782,7 +1783,7 @@ mod tests {
         assert!(state.runtime.lock().config.general.enabled);
         assert!(!state.runtime.lock().preview_active);
 
-        // Gamepad LB (prev tab -> wrap 0->4) and RB (next tab -> wrap 4->0).
+        // Gamepad LB and RB wrap between the first and last tabs.
         let mut lb_pad = Pad {
             buttons: PAD_LEFT_SHOULDER,
             ..Default::default()
@@ -1795,7 +1796,7 @@ mod tests {
             (cbs.on_gamepad.unwrap())(cbs.user, 0, true, &mut lb_pad);
             (cbs.tick.unwrap())(cbs.user, 4, 0.016, false);
         }
-        assert_eq!(state.render_state.lock().panel.as_ref().unwrap().page, 4);
+        assert_eq!(state.render_state.lock().panel.as_ref().unwrap().page, 5);
         unsafe {
             (cbs.on_gamepad.unwrap())(cbs.user, 0, true, &mut rb_pad);
             (cbs.tick.unwrap())(cbs.user, 5, 0.016, false);

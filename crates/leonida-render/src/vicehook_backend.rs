@@ -1512,7 +1512,7 @@ mod tests {
 
         snap.settings = Some(PanelView {
             page: 0,
-            tabs: ["Channels", "Style", "Dispatch", "Advanced", "Keys"],
+            tabs: ["Channels", "Style", "Dispatch", "Advanced", "Keys", "Layout"],
             rows: vec![Row {
                 label: "Language",
                 language: String::new(),

@@ -262,7 +262,10 @@ impl Session {
     }
 
     fn update_layout(&mut self, vh: &ViceHook, in_view: bool) {
-        let editing = self.preview && self.cfg.general.enabled && !self.settings.open && in_view;
+        let editing = self.preview
+            && !self.settings.open
+            && in_view
+            && self.input_hwnd.is_some_and(input::accepts_input);
         self.sync_input_isolation(vh, editing);
         let sample = self.input_hwnd.filter(|_| editing).and_then(|target| {
             let (w, h) = window_client_size(target)?;
@@ -506,6 +509,7 @@ impl Session {
                 match self.settings.input(key, &mut next, installed) {
                     Event::None => (),
                     Event::Preview => self.preview = !self.preview,
+                    Event::EditLayout => self.preview = true,
                     Event::Reload => force_reload = true,
                     Event::Dump => dump = true,
                     Event::ExportDiag => {
@@ -775,7 +779,7 @@ impl Session {
         let force_dump = self.process_input(vh, in_view);
         self.update_layout(vh, in_view);
         let smoke_on = self.preview;
-        let visible = self.cfg.general.enabled && in_view;
+        let visible = (self.cfg.general.enabled || smoke_on) && in_view;
         let engine = &mut self.engine;
 
         let replacing = self.loader.active.is_some();

@@ -130,9 +130,7 @@ impl LyricsViewport {
             veil_bottom: veil_bottom + dy,
         }
     }
-}
 
-impl LyricsViewport {
     pub fn bounds(&self) -> Bounds {
         Bounds {
             left: self.veil_left,
@@ -182,7 +180,6 @@ impl Placement {
 #[derive(Clone, Copy)]
 struct Drag {
     channel: Channel,
-    original: Bounds,
     start: (f32, f32),
     grab: (f32, f32),
 }
@@ -224,14 +221,24 @@ impl LayoutEditor {
         radio: Bounds,
     ) -> Edit {
         let (w, h) = size;
-        if w < 1.0 || h < 1.0 || !pointer.x.is_finite() || !pointer.y.is_finite() {
+        if !w.is_finite()
+            || !h.is_finite()
+            || w < 1.0
+            || h < 1.0
+            || !pointer.x.is_finite()
+            || !pointer.y.is_finite()
+        {
             return self.cancel();
         }
         let Some((left, right)) = self.buttons.replace((pointer.left, pointer.right)) else {
             return Edit::Idle;
         };
         if let Some(drag) = self.drag {
-            let (dx, dy) = drag.original.translation(
+            let original = match drag.channel {
+                Channel::Music => music,
+                Channel::Radio => radio,
+            };
+            let (dx, dy) = original.translation(
                 w,
                 h,
                 drag.start.0 + (pointer.x - drag.grab.0),
@@ -272,7 +279,7 @@ impl LayoutEditor {
                 cfg.radio.offset_y,
             ),
         ];
-        let mut hits = candidates
+        let hits = candidates
             .into_iter()
             .filter_map(|(channel, original, display, x, y)| {
                 let bounds = original.shifted(w, h, x, y);
@@ -289,15 +296,17 @@ impl LayoutEditor {
                     .hypot(pointer.y * h - bounds.top);
                 Some((
                     distance,
+                    (bounds.right - bounds.left) * (bounds.bottom - bounds.top),
                     Drag {
                         channel,
-                        original,
                         start,
                         grab: (pointer.x, pointer.y),
                     },
                 ))
             });
-        let Some((_, drag)) = hits.by_ref().min_by(|a, b| a.0.total_cmp(&b.0)) else {
+        let Some((_, _, drag)) =
+            hits.min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+        else {
             return Edit::Idle;
         };
         if pointer.right && !right {

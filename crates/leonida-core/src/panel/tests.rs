@@ -57,7 +57,10 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
         let view = panel.view(&cfg, "en", &BTreeMap::new());
         assert_eq!(view.page, index);
         assert!(view.rows.len() <= 12);
-        assert_eq!(view.hints[2].0 == "=", TABS[index] == M::Keys);
+        assert_eq!(
+            view.hints[2].0 == "=",
+            matches!(TABS[index], M::Keys | M::Layout)
+        );
         for (i, item) in page.iter().enumerate() {
             assert_eq!(panel.item(), *item);
             let before = cfg.clone();
@@ -83,7 +86,21 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
                     press(&mut panel, &mut cfg, 0x22);
                     continue;
                 }
-                Reset => press(&mut panel, &mut cfg, 0xbb),
+                EditLayout => {
+                    assert_eq!(press(&mut panel, &mut cfg, 0xbd), Event::None);
+                    press(&mut panel, &mut cfg, 0x22);
+                    continue;
+                }
+                Restore(Layout::All) => {
+                    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::Changed);
+                    assert_eq!(
+                        toml::Table::try_from(&cfg)?,
+                        toml::Table::try_from(&before)?
+                    );
+                    press(&mut panel, &mut cfg, 0x22);
+                    continue;
+                }
+                Reset | Restore(_) => press(&mut panel, &mut cfg, 0xbb),
                 _ => press(&mut panel, &mut cfg, 0xbd),
             };
             assert_eq!(event, Event::Changed, "{item:?}");
@@ -104,6 +121,76 @@ fn every_row_saves_and_reloads_and_reset_preserves_file_only_options() -> anyhow
         assert!(disk.contains(line), "{line}");
     }
     Ok(())
+}
+
+#[test]
+fn layout_editor_opens_from_keyboard_and_gamepad_without_changing_settings() {
+    let mut cfg = LeonidaConfig::default();
+    let mut panel = Settings::default();
+    for activate in [0xbb, VK_GAMEPAD_A] {
+        press(&mut panel, &mut cfg, 0xdc);
+        if activate == VK_GAMEPAD_A {
+            press(&mut panel, &mut cfg, VK_GAMEPAD_LEFT_SHOULDER);
+        } else {
+            for _ in 0..TABS.len() - 1 {
+                press(&mut panel, &mut cfg, 0x23);
+            }
+        }
+        for locale in Locale::ALL {
+            let view = panel.view(&cfg, locale.bcp47(), &BTreeMap::new());
+            assert_eq!(view.tabs[view.page], locale.text(M::Layout));
+            assert_eq!(view.rows[view.selected].label, locale.text(M::Preview));
+        }
+        assert_eq!(press(&mut panel, &mut cfg, activate), Event::EditLayout);
+        assert!(!panel.open);
+    }
+    assert_eq!(
+        toml::Table::try_from(cfg).unwrap(),
+        toml::Table::try_from(LeonidaConfig::default()).unwrap()
+    );
+}
+
+#[test]
+fn layout_adjustments_and_resets_are_scoped_to_the_selected_channel() {
+    let mut cfg = LeonidaConfig::default();
+    cfg.music.display = Mode::SourceOnly;
+    cfg.police.anchor = OverlayAnchor::TopRight;
+    cfg.music.show_header_card = true;
+    let original = toml::Table::try_from(&cfg).unwrap();
+    let mut panel = Settings::default();
+    press(&mut panel, &mut cfg, 0xdc);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_LEFT_SHOULDER);
+    press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_DOWN);
+    assert_eq!(
+        press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_RIGHT),
+        Event::Changed
+    );
+    assert_eq!(cfg.radio.offset_x, 0.01);
+    RadioY.adjust(&mut cfg, &[], false);
+    RadioWidth.adjust(&mut cfg, &[], true);
+    CaptionWidth.adjust(&mut cfg, &[], false);
+    assert_eq!(
+        cfg.police.caption_max_width_px,
+        cfg.radio.max_width_px - 20.
+    );
+    CaptionX.adjust(&mut cfg, &[], true);
+    MusicX.adjust(&mut cfg, &[], false);
+    MusicFont.adjust(&mut cfg, &[], true);
+    MusicBackground.adjust(&mut cfg, &[], false);
+    assert_eq!(cfg.music.font_scale, 1.05);
+    assert_eq!(cfg.music.background_opacity, 0.95);
+    for _ in 0..3 {
+        press(&mut panel, &mut cfg, VK_GAMEPAD_DPAD_DOWN);
+    }
+    assert_eq!(press(&mut panel, &mut cfg, VK_GAMEPAD_A), Event::Changed);
+    assert_eq!((cfg.radio.offset_x, cfg.radio.offset_y), (0., 0.));
+    assert_eq!(cfg.music.offset_x, -0.01);
+    assert_eq!(cfg.police.caption_offset_x, 0.01);
+    for _ in 0..5 {
+        press(&mut panel, &mut cfg, 0x21);
+    }
+    assert_eq!(press(&mut panel, &mut cfg, 0xbb), Event::Changed);
+    assert_eq!(toml::Table::try_from(cfg).unwrap(), original);
 }
 
 #[test]

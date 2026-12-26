@@ -6,6 +6,8 @@ Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/w
 
 ## Prepare the candidate
 
+Build the native Linux assets on Ubuntu 24.04. Run `python3 scripts/verify_pengvin_linux_e2e.py --archive target/dist/LeonidaSub-linux-x64.tar.gz --sums target/dist/SHA256SUMS.txt` before publishing. Repeat with the downloaded archive, checksums and published installer via `--install-sh`. The test uses a C compiler and GNU readelf to check both tools and the plugin for glibc requirements above 2.39, then installs, loads, renders, updates and unloads the plugin.
+
 Run `python scripts/bump_version.py X.Y.Z` to update the workspace, lockfile, PengVIn manifest and cover. Give this version a single dated [changelog](../CHANGELOG.md) heading. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages and link [the full credits](../NOTICE.md#english). Check both archived guides. The tag below comes from the workspace version. Stop on any failure.
 
 ```bash

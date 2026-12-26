@@ -14,6 +14,7 @@ import http.server
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -28,6 +29,8 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PENGVIN_SO = "pengvin/leonidasub/libleonidasub_pengvin.so"
+MAX_GLIBC = (2, 39)
 
 C_HOST_SRC = r"""
 #define _GNU_SOURCE
@@ -788,7 +791,7 @@ def build_next_release_archive(
             if extracted is None:
                 continue
             data = extracted.read()
-            if member.name == "pengvin/leonidasub/libleonidasub_pengvin.so":
+            if member.name == PENGVIN_SO:
                 # Append inert padding bytes after ELF sections so SHA-256 changes while remaining a valid ELF.
                 data = data + f"\nLEONIDASUB_E2E_UPGRADE_{new_version}\n".encode("ascii")
                 new_so_sha = hashlib.sha256(data).hexdigest()
@@ -806,7 +809,7 @@ def build_next_release_archive(
             info.mtime = 0
             dst_tar.addfile(info, io.BytesIO(data))
     if not new_so_sha:
-        raise RuntimeError("Source archive missing pengvin/leonidasub/libleonidasub_pengvin.so")
+        raise RuntimeError(f"Source archive missing {PENGVIN_SO}")
     archive_sha = hashlib.sha256(next_archive.read_bytes()).hexdigest()
     sums_path = out_dir / "SHA256SUMS.txt"
     sums_path.write_text(
@@ -871,6 +874,44 @@ def start_local_release_server(
     return server, port
 
 
+def verify_glibc(archive: Path, root: Path) -> None:
+    readelf = shutil.which("readelf")
+    if not readelf:
+        raise RuntimeError("GNU readelf (binutils) is required to check Linux runtime compatibility")
+    limit = ".".join(map(str, MAX_GLIBC))
+    failures = []
+    with tarfile.open(archive, "r:gz") as package:
+        for name in ("leonidasub-pack", "leonidasub-setup", PENGVIN_SO):
+            entries = [item for item in package.getmembers() if item.name == name]
+            if len(entries) != 1 or not entries[0].isfile():
+                raise RuntimeError(f"Expected one regular file for {name} in {archive.name}")
+            binary = root / Path(name).name
+            with package.extractfile(entries[0]) as source, binary.open("wb") as dest:
+                shutil.copyfileobj(source, dest)
+            result = subprocess.run(
+                [readelf, "--wide", "--version-info", "--dyn-syms", str(binary)],
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"readelf failed for {name}: {result.stderr.strip()}")
+            # Weak imports can still carry mandatory GLIBC version requirements.
+            versions = re.findall(r"\bName:\s+GLIBC_(\d+(?:\.\d+)+)\b", result.stdout)
+            if not versions:
+                raise RuntimeError(f"No GLIBC version requirements found for {name}")
+            highest = max(tuple(map(int, v.split("."))) for v in versions)
+            version = ".".join(map(str, highest))
+            if highest > MAX_GLIBC:
+                symbols = re.findall(rf"\bUND\s+(\S+)@GLIBC_{re.escape(version)}\b", result.stdout)
+                detail = f" ({', '.join(symbols)})" if symbols else ""
+                failures.append(f"{name} requires GLIBC_{version}{detail}, maximum is GLIBC_{limit}")
+            else:
+                print(f"[PASS] {name}: GLIBC_{version} <= GLIBC_{limit}", flush=True)
+    if failures:
+        raise RuntimeError("\n".join(failures))
+
+
 def run_e2e(archive: Path, sums: Path, install_sh: Path) -> None:
     if sys.platform != "linux":
         raise RuntimeError("verify_pengvin_linux_e2e.py must run on Linux (e.g. WSL2 ext4)")
@@ -880,6 +921,7 @@ def run_e2e(archive: Path, sums: Path, install_sh: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="leonidasub-pengvin-e2e-") as tmp:
         root = Path(tmp)
+        verify_glibc(archive, root)
         home = root / "home"
         mods = root / "pengvin-mods"
         data_dir = root / "pengvin-data"

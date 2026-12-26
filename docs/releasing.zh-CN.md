@@ -6,6 +6,8 @@
 
 ## 准备候选版本
 
+Linux 原生产物在 Ubuntu 24.04 上构建。用 `python3 scripts/verify_pengvin_linux_e2e.py --archive target/dist/LeonidaSub-linux-x64.tar.gz --sums target/dist/SHA256SUMS.txt` 验收打包结果，发布后再用下载的归档、校验文件及 `--install-sh` 指定的正式安装脚本复验。该检查依赖 C 编译器与 GNU readelf，会检查两个工具及插件所需的 glibc 版本不高于 2.39，再执行安装、动态加载、绘制、热更新与卸载。
+
 用 `python scripts/bump_version.py X.Y.Z` 同步工作区、锁文件、PengVIn 清单和封面的版本号。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南。下方命令从工作区版本读取标签。任一步失败都应先停止发布。
 
 ```bash

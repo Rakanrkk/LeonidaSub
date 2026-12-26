@@ -16,6 +16,10 @@
 
 Windows 优先用 [ViceHook SDK](https://github.com/0x000NULL/vicehook/blob/main/sdk/inc/main.h) 的 `getMouseState` 和 `VH_BLOCK_MOUSE_POINTER`，兼容被游戏锁在中心的系统光标。旧宿主回退到窗口客户区坐标。Linux 用 [PengVIn 的输入表](https://github.com/Arasaka109/PengVIn-zh-CN/blob/main/crates/pengvin-mod/src/input.rs)，将输出像素换为相对坐标。四种 Windows 宿主测试见 `scripts/test_vicehook_abi_matrix.py`，原生 Linux 宿主验证见 `scripts/verify_pengvin_linux_e2e.py`。
 
+## Linux 运行库
+
+v1.0.1 的公开压缩包与 v1.1.0 的 [main 构建](https://github.com/Rakanrkk/LeonidaSub/actions/runs/51899845830) 中，PengVIn 插件依赖 `acosf@GLIBC_2.43`，在 Ubuntu 24.04 上安装成功后 `dlopen` 仍会失败。[GitHub 切换 ubuntu-latest 到 26.04](https://github.com/actions/runner-images/issues/14748) 后，本机构建与发行包可能链接不同的 glibc。v1.1.0 只保留标签，未发布。Linux 构建固定为 Ubuntu 24.04，打包后按[发版指南](../docs/releasing.zh-CN.md)检查三个 ELF 与实际加载路径。
+
 ## 警频接收器
 
 `live_probe6.log` 的 1.0.2.1 现场样本中，玩家无星步行，未听见警频。11.069 秒时 `reports=0 playing=0`，前台计数已经非零。19.299、29.493、40.583 秒开始的三条通报（`241A122B`、`97A66C86`、`0FE1271A`）分别从 50、30、54 毫秒起播，旧版均显示了字幕。日志没有记录接收者、绑定数值或混音电平，无法回溯该时刻是哪一个对象持有绑定。

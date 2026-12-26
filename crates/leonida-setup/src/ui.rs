@@ -398,16 +398,27 @@ mod win_ui {
                 )
                 .to_string(),
             };
+            let store = folder
+                .as_deref()
+                .is_some_and(leonida_pack::discovery::is_bogdy_store);
+            let message = if store {
+                tr(
+                    "这里是 Bogdy 的模组缓存。请选择启动器当前版本下包含 ViceHook.dll 的 mods 目录，例如 launcher\\versions\\v3.1.1\\mods。",
+                    "This is the Bogdy mod cache. Choose the active version's mods folder containing ViceHook.dll, e.g. launcher\\versions\\v3.1.1\\mods.",
+                ).to_string()
+            } else {
+                format!(
+                    "{detail}\n\n{}\nhttps://github.com/0x000NULL/vicehook#install",
+                    tr(
+                        "请先按兼容层说明安装 ViceHook。",
+                        "Install ViceHook for your compatibility layer first."
+                    )
+                )
+            };
             if !detail.is_empty()
                 && dialog(
                     msg(Message::SetupViceHookRequired),
-                    &format!(
-                        "{detail}\n\n{}\nhttps://github.com/0x000NULL/vicehook#install",
-                        tr(
-                            "请先按兼容层说明安装 ViceHook。",
-                            "Install ViceHook for your compatibility layer first."
-                        )
-                    ),
+                    &message,
                     &[
                         tr("选择游戏或插件目录", "Choose a game or mods folder"),
                         msg(Message::SetupExit),
@@ -429,6 +440,7 @@ mod win_ui {
 
     fn action(plan: &Plan) -> &'static str {
         match plan.action() {
+            "migrate" => tr("复制已有的 Bogdy 字幕库，保留原库。", "Copy the existing Bogdy subtitles and keep the original library."),
             "reuse" => msg(Message::SetupActionReuse),
             "extract" => msg(Message::SetupActionExtract),
             _ => tr(
@@ -561,6 +573,22 @@ mod win_ui {
         let mut manual = None;
         let mut offer = true;
         loop {
+            if offer && leonida_pack::discovery::bogdy_manages_plugin(&target.mods) {
+                let warning = tr(
+                    "Bogdy 正在管理导入的 LeonidaSub.asi。请先在模组页停用该导入项，启动并退出一次游戏，再运行安装程序。否则启动器可能会移走安装后的插件。",
+                    "Bogdy manages the imported LeonidaSub.asi and may remove the installed plugin. Disable that import on the Mods page, start and exit the game once, then run Setup again.",
+                );
+                if dialog(
+                    "LeonidaSub",
+                    warning,
+                    &[msg(Message::SetupExit), msg(Message::InstallerInstall)],
+                    None,
+                )? != Some(1)
+                {
+                    return Ok(());
+                }
+                offer = false;
+            }
             if offer && install::detected(&target.mods) {
                 let description = format!(
                     "{}\n{}",

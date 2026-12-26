@@ -346,7 +346,9 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
         library::inspect(&plan.db, &plan.language)?
     } else {
         let db = root.join("db");
-        if BUNDLE.is_empty() {
+        if let Some(source) = &plan.migrate_from {
+            library::migrate(source, &db)?;
+        } else if BUNDLE.is_empty() {
             hashes = fetch(root, &db, &progress)?;
         } else {
             extract(BUNDLE, DATABASE, &db).context("解压字幕库失败，请检查可用磁盘空间")?;

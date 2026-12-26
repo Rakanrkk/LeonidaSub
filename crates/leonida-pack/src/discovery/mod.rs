@@ -1,6 +1,8 @@
+mod bogdy;
 mod ini;
 mod process;
 
+pub use bogdy::{bogdy_manages_plugin, bogdy_previous_mods, is_bogdy_store};
 pub use ini::{enable_pengvin_mod, ensure_vicehook_in_frame};
 pub use process::running;
 
@@ -442,7 +444,7 @@ pub fn validate_vicehook_dll(hook: &Path) -> std::result::Result<(), DiscoveryEr
 }
 
 pub fn validate(mods: &Path) -> std::result::Result<(), DiscoveryError> {
-    if !regular(mods, true) {
+    if !regular(mods, true) || is_bogdy_store(mods) {
         return Err(DiscoveryError::InvalidDirectory(mods.to_owned()));
     }
     if is_pure_vise_dir(mods) {
@@ -452,7 +454,7 @@ pub fn validate(mods: &Path) -> std::result::Result<(), DiscoveryError> {
 }
 
 pub fn validate_installation(target: &Installation) -> std::result::Result<(), DiscoveryError> {
-    if !regular(&target.mods, true) {
+    if !regular(&target.mods, true) || is_bogdy_store(&target.mods) {
         return Err(DiscoveryError::InvalidDirectory(target.mods.clone()));
     }
     match target.kind {
@@ -548,13 +550,7 @@ fn infer_launcher_and_hints(mods: &Path, kind: RuntimeKind) -> (Option<String>, 
     if lower.contains("vodka") {
         return (Some("VODKA".to_string()), hints);
     }
-    if lower.contains("victorybogdy")
-        || parent.is_some_and(|p| {
-            p.join("victory-amd.exe").is_file()
-                || p.join("victory-nvidia.exe").is_file()
-                || p.join("victory-intel.exe").is_file()
-        })
-    {
+    if lower.contains("victorybogdy") || parent.is_some_and(bogdy::engine) {
         return (Some("Bogdy's VIctory".to_string()), hints);
     }
     if lower.contains("victory") {
@@ -582,11 +578,15 @@ fn infer_launcher_and_hints(mods: &Path, kind: RuntimeKind) -> (Option<String>, 
 struct Search {
     candidates: BTreeMap<PathBuf, (PathBuf, RuntimeKind, Option<PathBuf>)>,
     games: BTreeMap<PathBuf, PathBuf>,
+    preferred_mods: Option<PathBuf>,
 }
 
 impl Search {
     fn add_candidate(&mut self, mods: PathBuf, kind: RuntimeKind, game: Option<PathBuf>) {
         if let Ok(id) = mods.canonicalize() {
+            if is_bogdy_store(&id) {
+                return;
+            }
             self.candidates.entry(id).or_insert((mods, kind, game));
         }
     }
@@ -718,6 +718,7 @@ impl Search {
                 }
             }
             self.probe(&local.join("AmericasLauncher/sources/vodka/target/release"));
+            self.probe_bogdy(&local.join("VIctoryBogdy/launcher"), RuntimeKind::ViceHook);
             for dir in [
                 "victory",
                 "revictory",
@@ -733,9 +734,6 @@ impl Search {
                 if dir != "darner" || env::var_os("DARNER_HOME").is_none() {
                     let p = local.join(dir);
                     self.probe(&p);
-                    if dir == "VIctoryBogdy" {
-                        self.children(&p.join("launcher/versions"));
-                    }
                     if matches!(dir, "VILauncher" | "Mandyhub" | "VI Launcher") {
                         self.children(&p.join("target"));
                     }
@@ -765,6 +763,10 @@ impl Search {
             }
             let local = user_dir.join("AppData/Local");
             let roaming = user_dir.join("AppData/Roaming");
+            self.probe_bogdy(
+                &local.join("VIctoryBogdy/launcher"),
+                RuntimeKind::WineProton,
+            );
             for layer in ["victory", "revictory", "larp", "VODKA", "darner", "minixs"] {
                 self.probe_with_kind(&local.join(layer), RuntimeKind::WineProton);
             }
@@ -779,6 +781,10 @@ impl Search {
     #[allow(dead_code)]
     fn probe_linux(&mut self, home: &Path, xdg_config: &Path, xdg_data: &Path) {
         self.probe_pengvin_config(xdg_config, xdg_data);
+        self.probe_bogdy(
+            &xdg_data.join("VIctoryBogdy/launcher"),
+            RuntimeKind::WineProton,
+        );
 
         let mut prefixes = Vec::new();
         if let Some(wp) = env::var_os("WINEPREFIX").map(PathBuf::from) {
@@ -1011,6 +1017,9 @@ impl Search {
                 return Err(DiscoveryError::NotFoundInExplicit(path.to_owned()));
             }
         }
+        if let Some(preferred) = self.preferred_mods {
+            targets.sort_by_key(|target| target.mods != preferred);
+        }
         Ok(targets)
     }
 }
@@ -1201,7 +1210,7 @@ pub fn orphan(path: &Path) -> std::result::Result<Option<Installation>, Discover
     let mods = absolute(path)?;
     if regular(&mods, true)
         && regular(&mods.join(crate::program::RECEIPT), false)
-        && !mods.join(HOOK).exists()
+        && (!mods.join(HOOK).exists() || is_bogdy_store(&mods))
         && !is_pure_vise_dir(&mods)
     {
         return Ok(Some(Installation {
@@ -1233,11 +1242,12 @@ fn discover_explicit_with_xdg(
 ) -> std::result::Result<Vec<Installation>, DiscoveryError> {
     let mut search = Search::default();
     let root = absolute(path)?;
-    if !regular(&root, true) {
+    if !regular(&root, true) || is_bogdy_store(&root) {
         return Err(DiscoveryError::InvalidDirectory(path.to_owned()));
     }
     search.probe(&root);
     if !root.join(HOOK).exists() && !is_pure_vise_dir(&root) {
+        search.probe_explicit_bogdy(&root);
         search.children(&root);
     }
     if search.candidates.is_empty() {
@@ -1249,6 +1259,112 @@ fn discover_explicit_with_xdg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bogdy_imports_are_not_runtime_targets_but_can_be_uninstalled() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("VIctoryBogdy/mods");
+        for dir in ["menu-bogdy", "own/m1798248305-0"] {
+            let cache = store.join(dir);
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(cache.join(HOOK), b"MZ").unwrap();
+            fs::write(cache.join(crate::program::RECEIPT), b"{}").unwrap();
+            let mut search = Search::default();
+            search.probe(&cache);
+            assert!(search.finish(None).unwrap().is_empty());
+            assert!(matches!(
+                discover(Some(&cache)),
+                Err(DiscoveryError::InvalidDirectory(_))
+            ));
+            assert_eq!(orphan(&cache).unwrap().unwrap().mods, cache);
+        }
+        let manual = temp.path().join("own/menu-bogdy");
+        fs::create_dir_all(&manual).unwrap();
+        fs::write(manual.join(HOOK), b"MZ").unwrap();
+        assert!(matches!(
+            discover(Some(&manual)),
+            Err(DiscoveryError::InvalidPe(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bogdy_discovers_version_mods_and_respects_launcher_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path();
+        let launcher = local.join("VIctoryBogdy/launcher");
+        let versions = launcher.join("versions");
+        let custom = local.join("游戏引擎/VIctoryBogdy");
+        let game = local.join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join(GAME), []).unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/vicehook.rs");
+        assert!(std::process::Command::new("rustc")
+            .current_dir(local)
+            .args(["--edition=2021", "--crate-type=cdylib", "-o", HOOK])
+            .arg(fixture)
+            .status()
+            .unwrap()
+            .success());
+        let install = |root: &Path, tag: &str| {
+            let version = root.join(tag);
+            let mods = version.join("mods");
+            fs::create_dir_all(&mods).unwrap();
+            fs::write(version.join("victory-amd.exe"), []).unwrap();
+            fs::copy(local.join(HOOK), mods.join(HOOK)).unwrap();
+            mods
+        };
+        let old = install(&versions, "v3.1.0");
+        let default = install(&versions, "v3.1.1");
+        install(&versions, "v3.1.1.kept");
+        let active = install(&custom, "v3.1.1");
+        let scan = || {
+            let mut search = Search::default();
+            search.probe_json_configs(None, Some(local));
+            search.finish(None).unwrap()
+        };
+        assert_eq!(scan().len(), 2);
+        let config = serde_json::json!({
+            "install_dir": custom,
+            "selected": "v3.1.1",
+            "game_dir": game
+        });
+        fs::write(launcher.join("config.json"), format!("\u{feff}{config}")).unwrap();
+        let found = scan();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].mods, active);
+        assert_eq!(found[0].game.as_ref(), Some(&game));
+        assert_eq!(found[1].mods, old);
+        for root in [&custom, active.parent().unwrap(), &active] {
+            assert_eq!(discover(Some(root)).unwrap()[0].mods, active);
+        }
+        assert_eq!(discover(Some(&versions)).unwrap().len(), 2);
+        assert_eq!(discover(Some(&default)).unwrap()[0].mods, default);
+        fs::rename(
+            launcher.join("config.json"),
+            launcher.join("config.json.bak"),
+        )
+        .unwrap();
+        fs::write(launcher.join("config.json"), b"{").unwrap();
+        assert_eq!(scan(), found);
+        fs::write(
+            active.join(".victory-launcher-own-mods.txt"),
+            format!("{} LeonidaSub.asi\n", "a".repeat(64)),
+        )
+        .unwrap();
+        fs::write(
+            active.join("LeonidaSub.toml"),
+            "[general]\ndb_dir = 'my-library'\n",
+        )
+        .unwrap();
+        let report = crate::agent_cli::run_doctor(&found[0]);
+        assert_eq!(report.db_dir, Some(active.join("my-library")));
+        assert!(report
+            .checks
+            .iter()
+            .any(|check| check.name == "bogdy_import" && !check.ok));
+    }
 
     #[test]
     fn pure_vise_targets_plugins_without_requiring_vicehook_dll() {

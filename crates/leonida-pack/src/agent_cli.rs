@@ -139,12 +139,33 @@ pub fn run_doctor(target: &Installation) -> DoctorReport {
     });
 
     let cfg_path = target.mods.join("LeonidaSub.toml");
-    let cfg = LeonidaConfig::load_or_default(&cfg_path).ok();
+    let cfg = match LeonidaConfig::load_or_default(&cfg_path) {
+        Ok(cfg) => Some(cfg),
+        Err(e) => {
+            healthy = false;
+            checks.push(DoctorCheck {
+                name: "config".to_string(),
+                ok: false,
+                detail: format!("Check LeonidaSub.toml: {e}"),
+            });
+            None
+        }
+    };
+    if discovery::bogdy_manages_plugin(&target.mods) {
+        checks.push(DoctorCheck {
+            name: "bogdy_import".to_string(),
+            ok: false,
+            detail: "Disable the imported LeonidaSub in Bogdy Mods, start and exit once, then install into the active version's mods folder.".to_string(),
+        });
+        healthy = false;
+    }
     let db_dir = cfg
         .as_ref()
         .and_then(|c| c.general.db_dir.as_ref().map(|d| target.mods.join(d)))
-        .filter(|d| d.is_dir())
-        .or_else(|| LeonidaConfig::db_search_paths(&target.mods).find(|d| d.is_dir()));
+        .or_else(|| {
+            LeonidaConfig::db_search_paths(&target.mods)
+                .find(|d| d.is_dir() && !discover_languages(d).is_empty())
+        });
 
     let mut languages = Vec::new();
     if let Some(ref db) = db_dir {
@@ -187,7 +208,7 @@ pub fn run_doctor(target: &Installation) -> DoctorReport {
         checks.push(DoctorCheck {
             name: "database".to_string(),
             ok: false,
-            detail: "subtitle database directory not found".to_string(),
+            detail: "No subtitle library found. Run Setup beside the loaded LeonidaSub.asi or set general.db_dir in LeonidaSub.toml.".to_string(),
         });
     }
 

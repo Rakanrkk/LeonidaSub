@@ -110,7 +110,7 @@ impl Loader {
     pub(super) fn request(&mut self, cfg: &LeonidaConfig, asi_dir: &Path) {
         self.wanted = Some(Source {
             asi_dir: asi_dir.to_path_buf(),
-            explicit_dir: cfg.general.db_dir.clone(),
+            explicit_dir: cfg.general.db_dir.as_ref().map(|dir| asi_dir.join(dir)),
             language: cfg.general.language.clone(),
         });
     }
@@ -175,5 +175,29 @@ impl Loader {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_library_is_relative_to_the_loaded_plugin() {
+        let mut loader = Loader::default();
+        let mut cfg = LeonidaConfig::default();
+        let root = std::env::temp_dir().join("VIctoryBogdy/launcher/versions");
+        let mods = root.join("v3.1.1/mods");
+        let relative = PathBuf::from("LeonidaSub/db");
+        let absolute = root.join("shared");
+        for (configured, expected) in [
+            (Some(relative.clone()), Some(mods.join(relative))),
+            (Some(absolute.clone()), Some(absolute)),
+            (None, None),
+        ] {
+            cfg.general.db_dir = configured;
+            loader.request(&cfg, &mods);
+            assert_eq!(loader.wanted.take().unwrap().explicit_dir, expected);
+        }
     }
 }

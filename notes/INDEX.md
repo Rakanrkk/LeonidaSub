@@ -10,6 +10,12 @@
 
 [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) 未附游戏画面或显示设置。默认布局采用路人字幕原有的屏高 78% 作为对白区上界。验收按各频道的实际输出范围检查长句、歌词和多人同屏，游戏自定义安全区仍需现场核对。
 
+## 字幕布局编辑
+
+在预览中按画面宽高分别保存相对默认位置的偏移。三个频道的命中框、边界和拖动状态见 [placement.rs](../crates/leonida-core/src/placement.rs)。窗口尺寸改变时，使用当前尺寸重新计算可移动区域。按下时记录抓取点，移动只更新渲染配置，松开后通过 `ConfigWatcher` 写盘。切换焦点、退出预览、外部热重载或保存失败均须撤销尚未提交的位置。
+
+Windows 优先用 [ViceHook SDK](https://github.com/0x000NULL/vicehook/blob/main/sdk/inc/main.h) 的 `getMouseState` 和 `VH_BLOCK_MOUSE_POINTER`，兼容被游戏锁在中心的系统光标。旧宿主回退到窗口客户区坐标。Linux 用 [PengVIn 的输入表](https://github.com/Arasaka109/PengVIn-zh-CN/blob/main/crates/pengvin-mod/src/input.rs)，将输出像素换为相对坐标。四种 Windows 宿主测试见 `scripts/test_vicehook_abi_matrix.py`，原生 Linux 宿主验证见 `scripts/verify_pengvin_linux_e2e.py`。
+
 ## 警频接收器
 
 `live_probe6.log` 的 1.0.2.1 现场样本中，玩家无星步行，未听见警频。11.069 秒时 `reports=0 playing=0`，前台计数已经非零。19.299、29.493、40.583 秒开始的三条通报（`241A122B`、`97A66C86`、`0FE1271A`）分别从 50、30、54 毫秒起播，旧版均显示了字幕。日志没有记录接收者、绑定数值或混音电平，无法回溯该时刻是哪一个对象持有绑定。

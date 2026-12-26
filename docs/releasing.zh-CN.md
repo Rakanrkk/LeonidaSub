@@ -6,7 +6,7 @@
 
 ## 准备候选版本
 
-更新 [Cargo.toml](../Cargo.toml) 和 `Cargo.lock`。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南。下方命令从工作区版本读取标签。任一步失败都应先停止发布。
+用 `python scripts/bump_version.py X.Y.Z` 同步工作区、锁文件、PengVIn 清单和封面的版本号。在[更新日志](../CHANGELOG.md)中为本版保留一个带日期的标题，正文将用作 GitHub 发行说明。中英文都要注明 GTAVI-Radio-ZH、GameSub / LocalizationPlus 和 GameSub Overlay，附上[完整署名](../NOTICE.md#简体中文)链接，并核对压缩包内的两份指南。下方命令从工作区版本读取标签。任一步失败都应先停止发布。
 
 ```bash
 tag=$(python -c 'from scripts.package_release import TAG; print(TAG)')

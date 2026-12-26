@@ -1,5 +1,21 @@
 # Changelog · 更新记录
 
+## v1.1.0 (2026-12-26)
+
+### 可自定义的字幕布局
+
+- [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) 关闭设置后按 **End**，拖动电台、歌词或警频字幕框。松开左键保存，右键点击单个框让它归位。切出游戏会取消未完成的拖动。
+- 按 `\` 打开设置，在**布局**页用键盘或手柄微调电台和歌词位置、宽度、歌词字号和背景浓度。**警务**页可独立设置警频字幕位置和宽度。重置布局会保留语言、快捷键和字幕库。
+- 未移动过的字幕沿用默认避让区域。路人字幕会避开移动后的字幕框。[布局操作](docs/settings.zh-CN.md#布局)
+
+### Custom subtitle layout
+
+- [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) With settings closed, press **End** and drag the radio, lyrics or dispatch frame. Release to save or right-click a frame to restore its position. Leaving the game window cancels an unfinished drag.
+- Open **Layout** in settings to fine-tune radio and lyrics placement, width, lyrics text size and background opacity with a keyboard or controller. **Police** has separate dispatch position and width controls. Layout resets preserve language, shortcuts and database settings.
+- Unmoved captions keep their default safe areas. Nearby speech avoids the repositioned frames. [Layout controls](docs/settings.md#layout)
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.0.1 (2026-12-26)
 
 ### 安装与字幕位置

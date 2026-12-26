@@ -6,7 +6,7 @@ Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/w
 
 ## Prepare the candidate
 
-Update [Cargo.toml](../Cargo.toml) and `Cargo.lock`. Give this version a single dated [changelog](../CHANGELOG.md) heading. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages and link [the full credits](../NOTICE.md#english). Check both archived guides. The tag below comes from the workspace version. Stop on any failure.
+Run `python scripts/bump_version.py X.Y.Z` to update the workspace, lockfile, PengVIn manifest and cover. Give this version a single dated [changelog](../CHANGELOG.md) heading. Credit GTAVI-Radio-ZH, GameSub / LocalizationPlus and GameSub Overlay in both languages and link [the full credits](../NOTICE.md#english). Check both archived guides. The tag below comes from the workspace version. Stop on any failure.
 
 ```bash
 tag=$(python -c 'from scripts.package_release import TAG; print(TAG)')

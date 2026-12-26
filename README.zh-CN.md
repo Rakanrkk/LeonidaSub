@@ -49,7 +49,7 @@
 
 ---
 
-> **v1.0.0 正式版发布（2026-12-25）** — 现支持 Windows、Linux / Steam Deck（原生 `PengVIn` `.so` 与 Proton）和 macOS Apple Silicon，包含 15 种界面与警情卡语言、四路英文原文字幕兜底、后台静默热更新及 `LB + RB + ↓` 手柄快捷面板。详见 [v1.0.0 发行页](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) 与 [更新记录](CHANGELOG.md#v100-2026-12-25)。
+> **[v1.0.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.1)** 修正了 VIctoryBogdy 安装目录识别，并为多行游戏对白留出更多空间。[更新记录](CHANGELOG.md#v101-2026-12-26)
 
 加入 LeonidaSub 官方 QQ 交流群：[1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
@@ -93,6 +93,8 @@ https://github.com/user-attachments/assets/746176ee-dc66-49d2-8178-fb070ba08f34
 1. 装好 [ViceHook](https://github.com/0x000NULL/vicehook)（或 [VISE](https://github.com/letilav0/VISE)）并退出游戏，下载运行 [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe)（[校验值与发行说明](https://github.com/Rakanrkk/LeonidaSub/releases/latest)）。
 2. 安装器会自动定位本机启动器和 `mods/` 目录（纯 VISE 环境会指向 `plugins/`）。选择字幕语言后点击 **安装 / 更新**，安装器会优先复用本机已有字幕库；缺少时自动分段下载并校验（基准库下载约 165 MiB，解压后约占 3 GiB），同时拉取所选社区语言包并建立本地 `audio.rpf` 电台索引。
 3. 进入游戏后按 `End` 可预览四路字幕布局（再按一次关闭），按 `\` 打开 5 页设置面板（共 43 项）。
+
+**VIctoryBogdy** 请选择当前版本的 `mods` 目录，例如 `v3.1.1\mods`。安装器会读取自定义版本目录。曾手动导入插件 ZIP 的玩家，请先停用导入项，启动并退出一次游戏，再运行安装器。预览正常但没有字幕时，检查该目录下的 `LeonidaSub.probe.log` 是否有 `DB Ready`。
 
 > **离线与弱网复用**：网络不稳定时，可先把上游字幕 ZIP 保留原文件名放在安装器同目录，安装器会直接校验复用本地文件、只补缺失分块（详见[安装指南](docs/installer.md)）。
 

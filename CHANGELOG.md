@@ -1,5 +1,19 @@
 # Changelog · 更新记录
 
+## v1.0.1 (2026-12-26)
+
+### 安装与字幕位置
+
+- [#15](https://github.com/Rakanrkk/LeonidaSub/issues/15) Windows 安装器会读取 VIctoryBogdy 的版本选择和自定义目录，跳过菜单与导入缓存。预览正常但游戏没有字幕时，退出游戏，重新运行安装器，核对所选版本的 `mods` 目录。安装器可从旧目录迁移完整字幕库。
+- [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) 电台字幕为多行游戏对白留出更多空间。Linux 原生 PengVIn 的歌词移到右侧，避开底部对白区。
+
+### Installation and subtitle placement
+
+- [#15](https://github.com/Rakanrkk/LeonidaSub/issues/15) Windows Setup reads the selected VIctoryBogdy version and custom install location and skips the menu and import caches. If the preview works but live captions are missing, close the game, rerun Setup and check the selected version’s `mods` folder. Setup can migrate a complete subtitle library from an earlier installation.
+- [#16](https://github.com/Rakanrkk/LeonidaSub/issues/16) Radio captions leave more space for multiline dialogue. On native Linux PengVIn, lyrics move to the right side above the dialogue area.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.0.0 (2026-12-25)
 
 **全平台正式版：15 国语言界面与战术情报卡、上游 `SPEC.md v1` 语言包与四路英文 SDH 回退、原生 Linux `PengVIn` `.so` 插件、四后端自适应渲染与三端一键/AI Agent 无交互安装。**

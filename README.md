@@ -49,7 +49,7 @@
 
 ---
 
-> **v1.0.0 is out (2026-12-25)** — Now running across Windows, Linux / Steam Deck (native `PengVIn` `.so` and Proton), and macOS Apple Silicon, with 15 UI & dispatch card languages, 4-channel English SDH fallback, background live updates, and the `LB + RB + ↓` gamepad shortcut. See the [v1.0.0 Release](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.0) and [Changelog](CHANGELOG.md#v100-2026-12-25).
+> **[v1.0.1](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.0.1)** fixes VIctoryBogdy installation and leaves more space for multiline dialogue. [Changelog](CHANGELOG.md#v101-2026-12-26)
 
 QQ Group (中文交流群): [1141623969](https://qm.qq.com/q/NOtXjDYGAM)
 
@@ -93,6 +93,8 @@ Captions hide automatically when you pause, alt-tab, or enter a cutscene, and st
 1. Install [ViceHook](https://github.com/0x000NULL/vicehook) (or [VISE](https://github.com/letilav0/VISE)), close the game, and run [**LeonidaSub-Setup-windows-x64.exe**](https://github.com/Rakanrkk/LeonidaSub/releases/latest/download/LeonidaSub-Setup-windows-x64.exe) ([SHA-256 & release notes](https://github.com/Rakanrkk/LeonidaSub/releases/latest)).
 2. Setup finds your launchers and `mods/` folder automatically (`plugins/` for pure VISE). Pick your subtitle language and click **Install**—it reuses any existing database or downloads and verifies one (~165 MiB download, ~3 GiB unpacked), fetches your chosen community language pack, and indexes local `audio.rpf`.
 3. In game, press `End` to preview the four regions (press again to dismiss) and press `\` to open the 5-page settings panel (43 options).
+
+**VIctoryBogdy** — Choose the active version’s `mods` folder, such as `v3.1.1\mods`. If you imported the mod ZIP before, disable it in the launcher, start the game once and exit before using Setup. [Installation and recovery](docs/installer.md#victorybogdy)
 
 > **Offline & Unstable-Network Reuse**: On unstable connections, drop upstream subtitle ZIPs beside Setup with their original filenames and it will reuse local data and only fetch missing ranges ([guide](docs/installer.md#slow-or-interrupted-connections)).
 

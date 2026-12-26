@@ -111,11 +111,45 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
         check=True,
     )
     original = hook.read_bytes()
+    bogdy = temp / "profile/VIctoryBogdy"
+    launcher = bogdy / "launcher"
+    launcher.mkdir(parents=True)
+    versions = temp / "自定义 版本"
+    engine = versions / "v3.1.1"
+    active = engine / "mods"
+    active.mkdir(parents=True)
+    (engine / "victory-amd.exe").touch()
+    shutil.copyfile(hook, active / hook.name)
+    (launcher / "config.json").write_text(
+        json.dumps({"install_dir": str(versions), "selected": engine.name, "game_dir": str(game)}),
+        encoding="utf-8",
+    )
+    old = bogdy / "mods/menu-bogdy"
+    old_db = synthetic_pack(old / "LeonidaSub/db")
+    for channel in ("radio", "npc"):
+        shutil.copytree(old_db / "music", old_db / channel)
+    shutil.copyfile(hook, old / hook.name)
+    old_state = state(old)
+    run("--dir", old, "--check", ok=False)
+    mods = active
+    config = active / "LeonidaSub.toml"
+    config.write_text("[general]\nlanguage = 'zh-Hans' # keep\n", encoding="utf-8")
+    saved = config.read_bytes()
+    probe = run("--dir", bogdy, "--check")
+    require(probe["action"] == "migrate", probe)
+    require(not (active / "LeonidaSub").exists(), probe)
+    result = run("--dir", bogdy)
+    require(result["action"] == "migrate", result)
+    require(Path(result["db"]).samefile(active / "LeonidaSub/db"), result)
+    require(state(old) == old_state and config.read_bytes() == saved, "source library or TOML changed")
+    require(run("--dir", bogdy, "--check")["action"] == "reuse", "missed migrated library")
+    mods = layer / "mods"
+    print("Bogdy custom engine and cached library migration passed.", flush=True)
     other = game / "mods"
     other.mkdir()
     shutil.copyfile(hook, other / hook.name)
     run("--dir", temp, ok=False)
-    require(not list(temp.rglob("LeonidaSub.asi")), "ambiguous target modified")
+    require(list(temp.rglob("LeonidaSub.asi")) == [active / "LeonidaSub.asi"], "ambiguous target modified")
     plan = run("--dir", layer, "--check")
     require(plan["action"] in {"fetch", "extract"}, plan)
     incomplete = mods / "LeonidaSub/db/music"

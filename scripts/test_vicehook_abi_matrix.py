@@ -223,9 +223,13 @@ def child_vise():
         assert not hasattr(hook, absent), f"Unexpected export {absent} in vise profile"
     print("  [PASS] verified 0.21..0.33 symbols absent in ViceHook.dll", flush=True)
 
-    plugin = load()
-    log = Path("LeonidaSub.probe.log")
-    run_until(plugin, "DB ready & VicehookRenderer active", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: VicehookRenderer active" in log.read_text("utf-8"))
+    mods = Path.cwd()
+    game = mods / "game"
+    game.mkdir()
+    os.chdir(game)
+    plugin = load(mods / "LeonidaSub.asi")
+    log = mods / "LeonidaSub.probe.log"
+    run_until(plugin, "plugin-relative DB ready & VicehookRenderer active", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: VicehookRenderer active" in log.read_text("utf-8"))
     assert not ui.FindWindowW("LeonidaSubDCompOverlay", None), "DComp overlay window should not exist in vicehook backend"
 
     # Trigger vehicle dispatch -> caption + tactical card
@@ -539,7 +543,9 @@ def main():
     for name, flags, use_def, render_cfg, extra_env in profiles:
         with tempfile.TemporaryDirectory(prefix=f"leonida-abi-{name}-") as tmp:
             work = Path(tmp)
-            db = smoke_asi.synthetic_pack(work / "db")
+            db = smoke_asi.synthetic_pack(work / "custom-library")
+            if name == "vise":
+                db = db.relative_to(work)
             shutil.copyfile(dll, work / "LeonidaSub.asi")
             (work / "LeonidaSub.toml").write_text(
                 f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n'

@@ -13,7 +13,7 @@ use crate::dcomp::DCompRenderer;
 use crate::host::{OverlayHostOptions, OverlayInitReport};
 use crate::police::PoliceView;
 use anyhow::{Context, Result};
-use leonida_core::config::{ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig};
+use leonida_core::config::{HdrWhiteLevelMode, LeonidaConfig};
 use leonida_core::snapshot::HudSnapshot;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -944,12 +944,19 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
     }
     let police = PoliceView::from_hud(snap, cfg);
     let radio = &snap.radio_caption;
-    let show_radio = radio.visible
-        && cfg.radio.display != ChannelDisplayMode::Off
-        && radio.alpha * opacity > 0.01
-        && (!radio.translated.trim().is_empty() || !radio.source.trim().is_empty());
+    let show_radio = crate::radio::caption_visible(radio, &cfg.radio, opacity);
     let probe = snap.probe_status.as_deref().filter(|s| !s.is_empty());
-    if !show_radio && !police.visible() && probe.is_none() && snap.settings.is_none() {
+    if let Some((x, y)) = snap.layout_cursor {
+        x.to_bits().hash(&mut h);
+        y.to_bits().hash(&mut h);
+        crate::lyrics::panel_visible(&snap.lyrics, &cfg.music, opacity).hash(&mut h);
+        crate::lyrics::header_visible(&snap.lyrics, &cfg.music).hash(&mut h);
+        snap.lyrics.lines.is_empty().hash(&mut h);
+        cfg.music.width_px.to_bits().hash(&mut h);
+        cfg.music.right_margin_px.to_bits().hash(&mut h);
+        cfg.music.offset_x.to_bits().hash(&mut h);
+        cfg.music.offset_y.to_bits().hash(&mut h);
+    } else if !show_radio && !police.visible() && probe.is_none() && snap.settings.is_none() {
         return None;
     }
     cfg.render.outline.hash(&mut h);
@@ -963,6 +970,8 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
     if show_radio {
         (cfg.radio.display as u8).hash(&mut h);
         cfg.radio.bottom_margin_px.to_bits().hash(&mut h);
+        cfg.radio.offset_x.to_bits().hash(&mut h);
+        cfg.radio.offset_y.to_bits().hash(&mut h);
 
         radio.alpha.to_bits().hash(&mut h);
         radio.station_name.hash(&mut h);
@@ -990,6 +999,7 @@ pub(crate) fn compute_hud_content_hash(snap: &HudSnapshot, cfg: &LeonidaConfig) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leonida_core::config::ChannelDisplayMode;
     use leonida_core::{DeploymentItem, PoliceHudState, PoliceSuspectCard, PoliceVisualState};
 
     fn wanted() -> HudSnapshot {

@@ -142,6 +142,8 @@ impl Default for RenderConfig {
 #[serde(default)]
 pub struct MusicLyricsConfig {
     pub display: ChannelDisplayMode,
+    pub offset_x: f32,
+    pub offset_y: f32,
     pub max_visible_lines: usize,
     pub right_margin_px: f32,
     pub width_px: f32,
@@ -152,6 +154,8 @@ impl Default for MusicLyricsConfig {
     fn default() -> Self {
         Self {
             display: ChannelDisplayMode::Bilingual,
+            offset_x: 0.0,
+            offset_y: 0.0,
             max_visible_lines: 5,
             right_margin_px: 36.0,
             width_px: 440.0,
@@ -164,6 +168,8 @@ impl Default for MusicLyricsConfig {
 #[serde(default)]
 pub struct RadioCaptionConfig {
     pub display: ChannelDisplayMode,
+    pub offset_x: f32,
+    pub offset_y: f32,
     pub bottom_margin_px: f32,
     pub max_width_px: f32,
 }
@@ -172,6 +178,8 @@ impl Default for RadioCaptionConfig {
     fn default() -> Self {
         Self {
             display: ChannelDisplayMode::TargetOnly,
+            offset_x: 0.0,
+            offset_y: 0.0,
             bottom_margin_px: 142.0,
             max_width_px: 920.0,
         }
@@ -455,6 +463,17 @@ impl LeonidaConfig {
             ensure!(
                 value.is_finite() && value >= 0.0,
                 "{name} must be finite and nonnegative"
+            );
+        }
+        for (name, value) in [
+            ("music.offset_x", self.music.offset_x),
+            ("music.offset_y", self.music.offset_y),
+            ("radio.offset_x", self.radio.offset_x),
+            ("radio.offset_y", self.radio.offset_y),
+        ] {
+            ensure!(
+                (-1.0..=1.0).contains(&value),
+                "{name} must be between -1 and 1"
             );
         }
         self.hotkeys.validate()?;

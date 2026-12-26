@@ -31,6 +31,21 @@ pub type VhPauseRowFn = unsafe extern "C" fn(id: c_int, ctx: *mut c_void);
 
 pub const VH_BLOCK_KEYBOARD: u32 = 1;
 pub const VH_BLOCK_PAD_NAV: u32 = 2;
+pub const VH_BLOCK_MOUSE: u32 = 4;
+pub const VH_BLOCK_MOUSE_POINTER: u32 = 8;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct VhMouse {
+    pub size: u32,
+    pub x: f32,
+    pub y: f32,
+    pub inside: Bool,
+    pub buttons: u32,
+    pub wheel: i32,
+}
+
+const _: () = assert!(size_of::<VhMouse>() == 24);
 
 #[derive(Debug, Error)]
 pub enum ViceHookError {
@@ -75,6 +90,7 @@ pub struct ViceHookApi {
     // Optional exports
     pub game_in_view: Option<unsafe extern "C" fn() -> Bool>,
     pub get_pad_state: Option<unsafe extern "C" fn(out: *mut VhPad) -> Bool>,
+    pub get_mouse_state: Option<unsafe extern "C" fn(out: *mut VhMouse) -> Bool>,
     pub block_game_key: Option<unsafe extern "C" fn(vk: c_int)>,
     pub get_native_count: Option<unsafe extern "C" fn() -> c_int>,
     pub get_layer_name: Option<unsafe extern "C" fn(out: *mut c_char, cap: c_int) -> c_int>,
@@ -205,6 +221,7 @@ impl ViceHook {
 
                 game_in_view: resolve_opt(module, b"gameInView\0"),
                 get_pad_state: resolve_opt(module, b"getPadState\0"),
+                get_mouse_state: resolve_opt(module, b"getMouseState\0"),
                 block_game_key: resolve_opt(module, b"blockGameKey\0"),
                 get_native_count: resolve_opt(module, b"getNativeCount\0"),
                 get_layer_name: resolve_opt(module, b"getLayerName\0"),
@@ -447,6 +464,15 @@ impl ViceHook {
         let f = self.api.get_pad_state?;
         let mut pad = VhPad::default();
         (unsafe { f(&mut pad) } != 0).then_some(pad)
+    }
+
+    pub fn get_mouse_state(&self) -> Option<VhMouse> {
+        let f = self.api.get_mouse_state?;
+        let mut mouse = VhMouse {
+            size: size_of::<VhMouse>() as u32,
+            ..Default::default()
+        };
+        (unsafe { f(&mut mouse) } != 0).then_some(mouse)
     }
 
     pub fn input_owner_push(&self, module: HMODULE, name: &str, block: u32) -> Option<i32> {

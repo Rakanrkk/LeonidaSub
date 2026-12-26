@@ -358,6 +358,7 @@ static VISIBLE: AtomicBool = AtomicBool::new(true);
 #[cfg(profile_full)]
 #[derive(Default)]
 struct Full033State {
+    mouse: VhMouse,
     next_owner_id: i32,
     live_owners: HashMap<i32, (usize, String, u32)>,
     owner_push_calls: usize,
@@ -368,6 +369,45 @@ struct Full033State {
     live_pause_rows: HashMap<i32, (String, String, PauseRowFn, usize)>,
     pause_add_calls: usize,
     pause_remove_calls: usize,
+}
+
+#[cfg(profile_full)]
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct VhMouse {
+    size: u32,
+    x: f32,
+    y: f32,
+    inside: i32,
+    buttons: u32,
+    wheel: i32,
+}
+
+#[cfg(profile_full)]
+#[no_mangle]
+pub extern "C" fn set_mouse(x: f32, y: f32, buttons: u32) {
+    with_full(|s| {
+        s.mouse = VhMouse {
+            size: 24,
+            x,
+            y,
+            inside: i32::from((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)),
+            buttons,
+            wheel: 0,
+        };
+    })
+}
+
+#[cfg(profile_full)]
+#[no_mangle]
+pub unsafe extern "C" fn getMouseState(out: *mut VhMouse) -> i32 {
+    if out.is_null() || (*out).size != 24 || gameInView() == 0 {
+        return 0;
+    }
+    with_full(|s| {
+        *out = s.mouse;
+        i32::from(s.live_owners.values().any(|(_, _, mask)| mask & 8 != 0))
+    })
 }
 
 #[cfg(profile_full)]

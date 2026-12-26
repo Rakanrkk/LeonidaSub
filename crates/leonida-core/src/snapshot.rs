@@ -194,6 +194,8 @@ impl PoliceHudState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HudSnapshot {
     #[serde(skip)]
+    pub layout_cursor: Option<(f32, f32)>,
+    #[serde(skip)]
     pub settings: Option<crate::panel::PanelView>,
     /// Monotonic frame/tick counter.
     pub revision: u64,

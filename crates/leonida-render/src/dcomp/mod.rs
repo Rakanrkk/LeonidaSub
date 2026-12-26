@@ -13,6 +13,7 @@ pub(crate) use dxgi::{query_display_refresh_hz, select_adapter_for_rect};
 use visual_slots::*;
 
 use crate::hdr::{detect_display_color_info, DisplayColorInfo};
+use crate::layout;
 use crate::lyrics::{
     draw_contrast_veil, draw_lyrics_header, header_visible, panel_visible, select_lyric_lines,
     LyricMeasureInput, LyricsWindow, LYRICS_FAST_SCROLL_DURATION_SEC, LYRICS_OPACITY_DURATION_SEC,
@@ -27,6 +28,7 @@ use crate::radio::Broadcasts;
 use crate::text::{has_cjk, outline_color, TextAlign, TextEngine};
 use anyhow::{Context, Result};
 use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::placement::{LyricsViewport, RadioViewport, MAX_LYRICS_LINE_SURFACE_W};
 use leonida_core::snapshot::HudSnapshot;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -949,6 +951,7 @@ impl DCompRenderer {
             lyrics_y,
             lyrics_h,
             veil_left,
+            veil_right,
             veil_top,
             veil_bottom,
         } = LyricsViewport::new(
@@ -961,7 +964,7 @@ impl DCompRenderer {
         );
 
         // 1. Update chrome surface (soft right-anchored veil + song title/artist/divider) only when track/size changes
-        let chrome_w = ((w - veil_left).ceil() as u32).clamp(1, 2048);
+        let chrome_w = ((veil_right - veil_left).ceil() as u32).clamp(1, 2048);
         let chrome_h = ((veil_bottom - veil_top).ceil() as u32).clamp(1, 2048);
 
         if self.lyrics_tree.chrome_cache_hash != chrome_hash
@@ -1078,8 +1081,6 @@ impl DCompRenderer {
                     .context("IDCompositionSurface::EndDraw(lyrics_chrome) failed")?;
                 end_draw.context("EndDraw(lyrics_chrome) failed")?;
                 self.lyrics_tree.chrome_visual.SetContent(&surface)?;
-                self.lyrics_tree.chrome_visual.SetOffsetX2(veil_left)?;
-                self.lyrics_tree.chrome_visual.SetOffsetY2(veil_top)?;
             }
             self.lyrics_tree.chrome_surface = Some(surface);
             self.lyrics_tree.chrome_w = chrome_w;
@@ -1087,8 +1088,10 @@ impl DCompRenderer {
             self.lyrics_tree.chrome_cache_hash = chrome_hash;
         }
 
-        // 2. Position and hardware-clip the lyrics viewport visual
+        // Move cached chrome and scrolling text together.
         unsafe {
+            self.lyrics_tree.chrome_visual.SetOffsetX2(veil_left)?;
+            self.lyrics_tree.chrome_visual.SetOffsetY2(veil_top)?;
             self.lyrics_tree
                 .viewport_visual
                 .SetOffsetX2(panel_x - pad_x)?;
@@ -1551,7 +1554,7 @@ impl DCompRenderer {
         let global_opacity = cfg.render.opacity.clamp(0.0, 1.0);
 
         unsafe {
-            let in_front = snapshot.settings.is_some();
+            let in_front = snapshot.settings.is_some() || snapshot.layout_cursor.is_some();
             if self.hud_in_front != in_front {
                 self.root_visual.RemoveVisual(&self.hud_visual)?;
                 self.root_visual
@@ -1574,7 +1577,7 @@ impl DCompRenderer {
 
         // Finish the draw and present healthy channels even if one text layout fails.
         let mut draw_result = Ok(());
-        if self.single_swapchain && snapshot.settings.is_some() {
+        if self.single_swapchain && self.hud_in_front {
             draw_result = draw_result
                 .and(
                     draw_lyrics_inline(
@@ -1613,7 +1616,7 @@ impl DCompRenderer {
             h,
             elapsed_sec,
         ));
-        if self.single_swapchain && snapshot.settings.is_none() {
+        if self.single_swapchain && !self.hud_in_front {
             draw_result = draw_result
                 .and(
                     draw_lyrics_inline(
@@ -1779,6 +1782,7 @@ pub(crate) fn draw_lyrics_inline(
         lyrics_y,
         lyrics_h,
         veil_left,
+        veil_right,
         veil_top,
         veil_bottom,
         ..
@@ -1797,7 +1801,7 @@ pub(crate) fn draw_lyrics_inline(
         D2D_RECT_F {
             left: veil_left,
             top: veil_top,
-            right: width,
+            right: veil_right,
             bottom: veil_bottom,
         },
         panel_alpha,
@@ -2187,6 +2191,27 @@ pub fn draw_hud_layers(
     let radio = painter.radio(&snap.radio_caption, opacity);
     let dispatch = painter.dispatch(&view, cfg.police.caption_bottom_margin_px);
     let board = draw_tactical_board(ctx, text, display, &view, width, height, ui_scale, elapsed);
+    if let Some((x, y)) = snap.layout_cursor {
+        let scale = layout::scale(width, height);
+        if panel_visible(&snap.lyrics, &cfg.music, opacity) {
+            let lyrics = LyricsViewport::new(
+                width,
+                height,
+                ui_scale,
+                &cfg.music,
+                header_visible(&snap.lyrics, &cfg.music),
+                !LyricsWindow::new(&snap.lyrics, cfg.music.max_visible_lines)
+                    .lines
+                    .is_empty(),
+            );
+            layout::frame(ctx, display, lyrics.bounds(), scale)?;
+        }
+        if crate::radio::caption_visible(&snap.radio_caption, &cfg.radio, opacity) {
+            let caption = RadioViewport::new(width, height, ui_scale, &cfg.radio);
+            layout::frame(ctx, display, caption, scale)?;
+        }
+        layout::cursor(ctx, display, x * width, y * height, scale)?;
+    }
     radio
         .context("car radio")
         .and(dispatch.context("dispatch speech"))
@@ -2315,6 +2340,12 @@ mod tests {
         let count = key(&panel, &cfg, 1920);
         assert_ne!(singing.state, count.state);
         assert_eq!(singing.chrome, count.chrome);
+        cfg.music.offset_x = -0.4;
+        cfg.music.offset_y = 0.1;
+        let dragged = key(&panel, &cfg, 1920);
+        assert_ne!(count.state, dragged.state);
+        assert_eq!(count.chrome, dragged.chrome);
+        assert_eq!(count.track, dragged.track);
         cfg.music.right_margin_px += 1.0;
         let moved = key(&panel, &cfg, 1920);
         cfg.music.width_px += 0.1;

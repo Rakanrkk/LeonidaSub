@@ -19,13 +19,16 @@ use leonida_core::controls::Chord;
 use leonida_core::diag::{format_diagnostic_report, DiagnosticReportInput};
 use leonida_core::i18n::{Locale, Message};
 use leonida_core::panel::{Event, Settings};
+use leonida_core::placement::{Edit, LayoutEditor, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::HudSnapshot;
 use leonida_probe::{LiveProbeEngine, ResolvedAnchors};
 use leonida_render::{
     emergency_hide_overlay_hwnd, resolve_auto_backend, EnvironmentProbe, OverlayHost,
     OverlayHostOptions, VicehookRenderer, VicehookTextureOps,
 };
-use leonida_vicehook::abi::{VH_BLOCK_KEYBOARD, VH_BLOCK_PAD_NAV};
+use leonida_vicehook::abi::{
+    VH_BLOCK_KEYBOARD, VH_BLOCK_MOUSE, VH_BLOCK_MOUSE_POINTER, VH_BLOCK_PAD_NAV,
+};
 use leonida_vicehook::{ViceHook, ViceHookHost};
 use parking_lot::RwLock;
 use std::path::PathBuf;
@@ -129,6 +132,7 @@ struct Session {
     cfg: LeonidaConfig,
     settings: Settings,
     preview: bool,
+    layout: LayoutEditor,
     last_config_error: Option<String>,
     last_overlay_error: Option<String>,
     current_snap: HudSnapshot,
@@ -145,7 +149,7 @@ struct Session {
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
-    input_owner_id: Option<i32>,
+    input_owner: Option<(i32, u32)>,
     last_pad_buttons: u16,
     last_frame_at: Instant,
     diag_notice: Option<(Message, bool)>,
@@ -207,6 +211,7 @@ impl Session {
             cfg: current_cfg.clone(),
             settings: Settings::default(),
             preview: false,
+            layout: LayoutEditor::default(),
             last_config_error: None,
             last_overlay_error: None,
             current_snap: HudSnapshot::default(),
@@ -223,23 +228,90 @@ impl Session {
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
-            input_owner_id: None,
+            input_owner: None,
             last_pad_buttons: 0,
             last_frame_at: Instant::now(),
             diag_notice: None,
         }
     }
 
-    fn sync_input_isolation(&mut self, vh: &ViceHook) {
+    fn sync_input_isolation(&mut self, vh: &ViceHook, editing: bool) {
         let module = HMODULE(ASI_MODULE_RAW.load(Ordering::Relaxed) as *mut _);
-        if self.settings.open {
-            if self.input_owner_id.is_none() {
-                self.input_owner_id =
-                    vh.input_owner_push(module, "LeonidaSub", VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+        let mask = if self.settings.open {
+            VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
+        } else if editing && vh.api().get_mouse_state.is_some() {
+            VH_BLOCK_MOUSE | VH_BLOCK_MOUSE_POINTER
+        } else {
+            0
+        };
+        if self.input_owner.map(|(_, old)| old) != Some(mask) {
+            if let Some((id, _)) = self.input_owner.take() {
+                vh.input_owner_pop(id);
             }
+            if mask != 0 && vh.api().input_owner_pop.is_some() {
+                self.input_owner = vh
+                    .input_owner_push(module, "LeonidaSub", mask)
+                    .map(|id| (id, mask));
+            }
+        }
+        if self.settings.open {
             vh.hold_game_pad(module, "LeonidaSub", XINPUT_PAD_NAV_MASK);
-        } else if let Some(id) = self.input_owner_id.take() {
-            vh.input_owner_pop(id);
+        } else if mask != 0 && self.input_owner.is_none() {
+            unsafe { (vh.api().block_game_input)(mask) };
+        }
+    }
+
+    fn update_layout(&mut self, vh: &ViceHook, in_view: bool) {
+        let editing = self.preview && self.cfg.general.enabled && !self.settings.open && in_view;
+        self.sync_input_isolation(vh, editing);
+        let sample = self.input_hwnd.filter(|_| editing).and_then(|target| {
+            let (w, h) = window_client_size(target)?;
+            let size = (w as f32, h as f32);
+            Some((input::pointer(vh, target, size)?, size))
+        });
+        let cursor = sample.and_then(|(pointer, _)| pointer.cursor());
+        let edit = if let Some((pointer, (w, h))) = sample {
+            let scale = self.cfg.render.ui_scale;
+            let music = leonida_core::config::MusicLyricsConfig {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                ..self.cfg.music.clone()
+            };
+            let radio = leonida_core::config::RadioCaptionConfig {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                ..self.cfg.radio.clone()
+            };
+            let lyrics = LyricsViewport::new(w, h, scale, &music, music.show_header_card, true);
+            self.layout.update(
+                &self.cfg,
+                pointer,
+                (w, h),
+                lyrics.bounds(),
+                RadioViewport::new(w, h, scale, &radio),
+            )
+        } else {
+            self.layout.cancel()
+        };
+        if cursor != self.current_snap.layout_cursor || edit != Edit::Idle {
+            self.current_snap.layout_cursor = cursor;
+            self.current_snap.revision = self.current_snap.revision.wrapping_add(1);
+        }
+        match edit {
+            Edit::Idle => (),
+            Edit::Preview(position) => position.apply(&mut self.overlay_config.write()),
+            Edit::Cancel => *self.overlay_config.write() = self.cfg.clone(),
+            Edit::Save(position) => {
+                let mut next = self.cfg.clone();
+                position.apply(&mut next);
+                match self.cfg_watcher.persist(&self.cfg, &next) {
+                    Ok(()) => self.apply_config(next, false),
+                    Err(err) => {
+                        *self.overlay_config.write() = self.cfg.clone();
+                        self.config_error("save layout", err);
+                    }
+                }
+            }
         }
     }
 
@@ -384,6 +456,7 @@ impl Session {
         if next.render.backend != self.cfg.render.backend {
             self.vicehook_init_failed = false;
         }
+        self.layout.discard_drag();
         self.cfg = next;
         *self.overlay_config.write() = self.cfg.clone();
         if self.preview {
@@ -464,7 +537,6 @@ impl Session {
         if export_diag {
             self.export_diagnostics(vh);
         }
-        self.sync_input_isolation(vh);
         if force_reload || self.last_cfg_poll.elapsed().as_secs() >= 1 {
             self.last_cfg_poll = Instant::now();
             let result = if force_reload {
@@ -701,6 +773,7 @@ impl Session {
                 .hidden_until
                 .is_none_or(|until| Instant::now() >= until);
         let force_dump = self.process_input(vh, in_view);
+        self.update_layout(vh, in_view);
         let smoke_on = self.preview;
         let visible = self.cfg.general.enabled && in_view;
         let engine = &mut self.engine;
@@ -759,7 +832,9 @@ impl Session {
             if let Some((w, h)) = self.input_hwnd.and_then(window_client_size) {
                 renderer.resize(w, h);
             }
-            if let Err(err) = renderer.render_frame(&self.current_snap, &self.cfg, dt_sec) {
+            if let Err(err) =
+                renderer.render_frame(&self.current_snap, &self.overlay_config.read(), dt_sec)
+            {
                 engine
                     .logger
                     .line(&format!("[OVERLAY_ERR] VicehookRenderer: {err:#}"));
@@ -777,7 +852,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.updater.shutdown();
         if let Some(vh) = ViceHook::get() {
-            if let Some(id) = self.input_owner_id.take() {
+            if let Some((id, _)) = self.input_owner.take() {
                 vh.input_owner_pop(id);
             }
         }

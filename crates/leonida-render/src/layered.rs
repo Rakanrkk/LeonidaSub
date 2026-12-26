@@ -281,7 +281,7 @@ impl LayeredRenderer {
             }));
 
             let draw_result = (|| -> Result<()> {
-                if snapshot.settings.is_some() {
+                if snapshot.settings.is_some() || snapshot.layout_cursor.is_some() {
                     crate::dcomp::draw_lyrics_inline(
                         &self.d2d_ctx,
                         &self.text_engine,

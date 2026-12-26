@@ -3,18 +3,23 @@ use crate::{
 };
 use leonida_core::config::HotkeysConfig;
 use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
+use leonida_core::placement::Pointer;
 use leonida_probe::types::Bool;
+use leonida_vicehook::ViceHook;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    GUITHREADINFO,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, GUITHREADINFO,
 };
 
 struct Keyboard {
@@ -141,6 +146,34 @@ fn accepts_input(target: usize) -> bool {
         let composing = ImmGetCompositionStringW(ime, GCS_COMPSTR, None, 0) > 0;
         let _ = ImmReleaseContext(owner, ime);
         !composing
+    }
+}
+
+pub fn pointer(vh: &ViceHook, target: usize, size: (f32, f32)) -> Option<Pointer> {
+    if vh.api().get_mouse_state.is_some() {
+        let mouse = vh.get_mouse_state()?;
+        return Some(Pointer {
+            x: mouse.x,
+            y: mouse.y,
+            left: mouse.buttons & 1 != 0,
+            right: mouse.buttons & 2 != 0,
+        });
+    }
+    if !accepts_input(target) {
+        return None;
+    }
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point).ok()?;
+        ScreenToClient(HWND(target as *mut _), &mut point)
+            .ok()
+            .ok()?;
+        Some(Pointer {
+            x: point.x as f32 / size.0,
+            y: point.y as f32 / size.1,
+            left: GetAsyncKeyState(VK_LBUTTON.0.into()) < 0,
+            right: GetAsyncKeyState(VK_RBUTTON.0.into()) < 0,
+        })
     }
 }
 

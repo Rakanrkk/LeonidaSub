@@ -8,6 +8,7 @@ use crate::police::PoliceView;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::RadioCaptionConfig;
+use leonida_core::placement::RadioViewport;
 use leonida_core::snapshot::{NativeSubtitleSize, RadioCaptionState};
 use windows::Win32::Graphics::Direct2D::{
     Common::D2D_RECT_F, ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_ALIASED,
@@ -47,23 +48,8 @@ pub fn sanitize_speaker_label<'a>(
 
 #[derive(Clone, Copy, Debug)]
 enum Position {
-    AboveDialogue(f32),
-    BelowDialogue(f32),
-}
-
-impl Position {
-    // The two bands use screen height, unaffected by UI scale and text wrapping.
-    fn band(self, height: f32) -> (f32, f32) {
-        let px = height / 1080.0;
-        match self {
-            Self::AboveDialogue(margin) => {
-                (height * 0.70, height - margin.clamp(142.0, 238.0) * px)
-            }
-            Self::BelowDialogue(margin) => {
-                (height - 69.0 * px, height - margin.clamp(7.0, 32.0) * px)
-            }
-        }
-    }
+    Radio,
+    Dispatch(f32),
 }
 
 struct Rows {
@@ -91,6 +77,18 @@ pub(crate) struct Broadcasts<'a> {
     pub cfg: &'a RadioCaptionConfig,
 }
 
+pub(crate) fn caption_visible(
+    state: &RadioCaptionState,
+    cfg: &RadioCaptionConfig,
+    opacity: f32,
+) -> bool {
+    state.visible
+        && state.alpha * opacity > 0.01
+        && !select_caption_lines(&state.source, &state.translated, cfg.display)
+            .0
+            .is_empty()
+}
+
 pub(crate) fn dispatch_speaker(locale: leonida_core::i18n::Locale) -> &'static str {
     match locale {
         leonida_core::i18n::Locale::ZhHans => "警频",
@@ -108,7 +106,7 @@ impl Broadcasts<'_> {
             lines: select_caption_lines(&state.source, &state.translated, self.cfg.display),
             speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
             opacity: state.alpha * opacity,
-            position: Position::AboveDialogue(self.cfg.bottom_margin_px),
+            position: Position::Radio,
         })
     }
 
@@ -119,7 +117,7 @@ impl Broadcasts<'_> {
             lines,
             speaker: Some(speaker),
             opacity,
-            position: Position::BelowDialogue(margin),
+            position: Position::Dispatch(margin),
         })
     }
 
@@ -129,14 +127,36 @@ impl Broadcasts<'_> {
         if primary.is_empty() || alpha <= 0.01 || self.width < 16.0 || self.height < 16.0 {
             return Ok(());
         }
-        let (start, end) = line.position.band(self.height);
+        let reference = (self.width / 1920.0).min(self.height / 1080.0);
+        let mut scale = (reference * self.ui_scale).max(1e-3);
+        let px = self.height / 1080.0;
+        let (left, max_w, start, end, clip_bottom) = match line.position {
+            Position::Radio => {
+                let rect = RadioViewport::new(self.width, self.height, self.ui_scale, self.cfg);
+                let dy = rect.top - self.height * 0.70;
+                (
+                    rect.left,
+                    rect.right - rect.left,
+                    rect.top,
+                    rect.bottom,
+                    (self.height * 942.0 / 1080.0 + dy).floor().min(self.height),
+                )
+            }
+            Position::Dispatch(margin) => {
+                let width = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
+                (
+                    (self.width - width) * 0.5,
+                    width,
+                    self.height - 69.0 * px,
+                    self.height - margin.clamp(7.0, 32.0) * px,
+                    self.height,
+                )
+            }
+        };
         let available = end - start;
         if available <= 1e-3 {
             return Ok(());
         }
-        let reference = (self.width / 1920.0).min(self.height / 1080.0);
-        let mut scale = (reference * self.ui_scale).max(1e-3);
-        let max_w = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
         let px = BASE_NATIVE_SUBTITLE_PX_1080P * self.native_size.scale_factor();
         let prefix = match line.speaker {
             Some(name) if crate::text::has_cjk(primary) => format!("{name}："),
@@ -191,25 +211,16 @@ impl Broadcasts<'_> {
             scale = (scale * (available / (rows.height * scale).max(1e-3)).sqrt()).max(1e-3);
             rows = layout(max_w / scale)?;
         }
-        let width = max_w / scale;
         scale = scale.min(available / rows.height.max(1e-3)).max(1e-3);
-        let left = (self.width / scale - width) * 0.5;
+        let left = left / scale;
         let top = end / scale - rows.height;
         let r = (px * 0.065).clamp(1.2, 2.4);
         let shadow = (px * 0.08).clamp(1.2, 2.8);
-        let guard = match line.position {
-            Position::AboveDialogue(_) => D2D_RECT_F {
-                left: 0.0,
-                right: self.width,
-                top: start.ceil(),
-                bottom: (self.height * 942.0 / 1080.0).floor(),
-            },
-            Position::BelowDialogue(_) => D2D_RECT_F {
-                left: 0.0,
-                right: self.width,
-                top: start.ceil(),
-                bottom: self.height,
-            },
+        let guard = D2D_RECT_F {
+            left: 0.0,
+            right: self.width,
+            top: start.ceil(),
+            bottom: clip_bottom,
         };
         unsafe {
             self.ctx

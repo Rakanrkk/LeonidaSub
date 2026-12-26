@@ -42,6 +42,9 @@ opacity = 1.0   # 0.0–1.0
 max_fps = 0
 
 [music]
+# Drag in the End preview. Offsets are fractions of the screen width and height.
+offset_x = 0.0
+offset_y = 0.0
 display = "bilingual"
 max_visible_lines = 5  # Includes the current lyric
 right_margin_px = 36.0
@@ -49,7 +52,9 @@ width_px = 440.0
 show_header_card = false  # Show song and artist above the lyrics
 
 [radio]
-# Car radio captions sit above the game's dialogue.
+# Offsets apply to car radio captions only. Zero restores the default position.
+offset_x = 0.0
+offset_y = 0.0
 display = "target_only"
 bottom_margin_px = 142.0  # Rendered range 142–238
 max_width_px = 920.0      # Shared by car and police radio

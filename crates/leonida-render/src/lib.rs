@@ -5,6 +5,7 @@ pub mod hdr;
 pub mod host;
 pub mod inline;
 pub mod layered;
+mod layout;
 pub mod lyrics;
 pub mod overhead;
 pub mod police;

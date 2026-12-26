@@ -316,6 +316,44 @@ def child_full():
     plugin = load()
     run_until(plugin, "DB ready & DComp host OK", lambda: log.is_file() and "DB Ready:" in log.read_text("utf-8") and "Overlay: host OK backend=dcomp" in log.read_text("utf-8"))
 
+    def mouse(x, y, buttons=0):
+        hook.set_mouse(c.c_float(x), c.c_float(y), c.c_uint32(buttons))
+        step(plugin)
+
+    def offsets(section):
+        data = tomllib.loads(cfg.read_text("utf-8")).get(section, {})
+        return data.get("offset_x", 0), data.get("offset_y", 0)
+
+    hook.hotkey(0x23)
+    run_until(plugin, "preview owns mouse", lambda: full_stats()["live_owners"] == 1)
+    mouse(0.5, 0.8)
+    before_drag = cfg.read_bytes()
+    mouse(0.5, 0.8, 1)
+    mouse(0.4, 0.6, 1)
+    assert cfg.read_bytes() == before_drag
+    mouse(0.4, 0.6)
+    assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("radio"), (-0.1, -0.2)))
+    assert offsets("music") == (0, 0)
+    mouse(0.9, 0.45, 1)
+    mouse(0.65, 0.35)
+    assert all(abs(a-b) < 1e-5 for a, b in zip(offsets("music"), (-0.25, -0.1)))
+    moved = cfg.read_bytes()
+    mouse(0.65, 0.35, 1)
+    mouse(0.35, 0.25, 1)
+    hook.set_in_view(0)
+    step(plugin)
+    assert full_stats()["live_owners"] == 0 and cfg.read_bytes() == moved
+    hook.set_in_view(1)
+    mouse(0.65, 0.35)
+    mouse(0.65, 0.35, 2)
+    assert offsets("music") == (0, 0) and offsets("radio") != (0, 0)
+    mouse(0.4, 0.6)
+    mouse(0.4, 0.6, 2)
+    assert offsets("radio") == (0, 0)
+    hook.hotkey(0x23)
+    run_until(plugin, "preview releases mouse", lambda: full_stats()["live_owners"] == 0)
+    print("  [PASS] preview drag, independent save/reset and focus-loss cancellation", flush=True)
+
     # 1. Open settings panel via hotkey -> inputOwnerPush + holdGamePad active
     hook.hotkey(220)
     run_until(plugin, "hotkey opens settings panel & pushes inputOwner", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1 and full_stats()["hold_pad"] >= 1)

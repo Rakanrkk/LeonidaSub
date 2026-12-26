@@ -3,7 +3,7 @@
 use crate::lyrics::LyricsWindow;
 use crate::overhead::OverheadLayout;
 use anyhow::{Context, Result};
-use leonida_core::config::{LeonidaConfig, MusicLyricsConfig};
+use leonida_core::config::LeonidaConfig;
 use leonida_core::snapshot::LyricsPanelState;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -17,7 +17,6 @@ pub(super) const MAX_OVERHEAD_SLOTS: usize = 4;
 pub(super) const MAX_OVERHEAD_SURFACE_W: u32 = 1280;
 
 pub(super) const MAX_LYRICS_LINE_SLOTS: usize = 9;
-pub(super) const MAX_LYRICS_LINE_SURFACE_W: u32 = 1536;
 pub(super) const MAX_LYRICS_LINE_SURFACE_H: u32 = 640;
 
 /// Helper to create a Cubic Ease-Out DComp animation: `f(t) = start + Δ * (1 - (1 - t/T)^3)`.
@@ -87,6 +86,8 @@ impl LyricsHashes {
         window.lines.is_empty().hash(&mut hash);
         let chrome = hash.finish();
 
+        cfg.music.offset_x.to_bits().hash(&mut hash);
+        cfg.music.offset_y.to_bits().hash(&mut hash);
         cfg.music.max_visible_lines.hash(&mut hash);
         (cfg.music.display as u8).hash(&mut hash);
         alpha.to_bits().hash(&mut hash);
@@ -101,80 +102,6 @@ impl LyricsHashes {
             track,
             chrome,
             state: hash.finish(),
-        }
-    }
-}
-
-pub(super) struct LyricsViewport {
-    pub(super) hud_scale: f32,
-    pub(super) pad_x: f32,
-    pub(super) pad_y: f32,
-    pub(super) panel_x: f32,
-    pub(super) panel_w: f32,
-    pub(super) lyrics_y: f32,
-    pub(super) lyrics_h: f32,
-    pub(super) veil_left: f32,
-    pub(super) veil_top: f32,
-    pub(super) veil_bottom: f32,
-}
-
-impl LyricsViewport {
-    pub(super) fn new(
-        w: f32,
-        h: f32,
-        ui_scale: f32,
-        music: &MusicLyricsConfig,
-        header: bool,
-        has_lines: bool,
-    ) -> Self {
-        // Match the right-side HUD lane above the radio caption band.
-        let top = (h * 0.26).ceil();
-        let bottom = (h * 0.69).floor();
-        let room = (bottom - top).max(1.0);
-        let header_pad = if header { 104.0 } else { 24.0 };
-        let footer_pad = 24.0;
-        let desired = (w / 1920.0).min(h / 1080.0) * ui_scale.clamp(0.5, 2.5);
-        let hud_scale = desired.min(room / (header_pad + 260.0 + footer_pad));
-        let pad_x = (8.0 * hud_scale).ceil();
-        let pad_y = (6.0 * hud_scale).ceil();
-        let max_panel_w = (w * 0.33).min(MAX_LYRICS_LINE_SURFACE_W as f32) - 2.0 * pad_x;
-        let panel_w = (music.width_px.max(280.0) * hud_scale)
-            .min(max_panel_w)
-            .max(1.0);
-        let margin = (music.right_margin_px * hud_scale)
-            .clamp(pad_x, (w * 0.33 - panel_w - pad_x).max(pad_x));
-        let panel_x = w - margin - panel_w;
-        let header_h = if header {
-            // DirectWrite enforces an 8px font minimum, even at the smallest UI scale.
-            (header_pad * hud_scale).max(2.0 * 8.0 * 2.4 + 27.0 * hud_scale)
-        } else {
-            header_pad * hud_scale
-        };
-        let lyrics_y = (h * 0.32)
-            .min(bottom - (260.0 + footer_pad) * hud_scale)
-            .max(top + header_h);
-        let lyrics_h = if has_lines {
-            (h * 0.34)
-                .max(260.0 * hud_scale)
-                .min(bottom - lyrics_y - footer_pad * hud_scale)
-                .max(1.0)
-        } else {
-            0.0
-        };
-        let veil_left = (panel_x - 36.0 * hud_scale).max(0.0);
-        let veil_top = (lyrics_y - header_h).max(top);
-        let veil_bottom = (lyrics_y + lyrics_h + footer_pad * hud_scale).min(bottom);
-        Self {
-            hud_scale,
-            pad_x,
-            pad_y,
-            panel_x,
-            panel_w,
-            lyrics_y,
-            lyrics_h,
-            veil_left,
-            veil_top,
-            veil_bottom,
         }
     }
 }

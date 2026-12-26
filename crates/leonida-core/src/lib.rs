@@ -3,6 +3,7 @@ pub mod controls;
 pub mod diag;
 pub mod i18n;
 pub mod panel;
+pub mod placement;
 pub mod snapshot;
 pub mod updater_protocol;
 

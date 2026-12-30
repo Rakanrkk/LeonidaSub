@@ -17,30 +17,38 @@ pub fn run(archive: &Path, db: &Path) -> Result<()> {
 }
 
 pub fn find_audio_rpf_for_mods(mods_dir: &Path) -> Option<PathBuf> {
+    find_audio_rpf_for_mods_with_env(mods_dir, |var| std::env::var(var).ok())
+}
+
+fn find_audio_rpf_for_mods_with_env(
+    mods_dir: &Path,
+    get_env: impl FnMut(&str) -> Option<String>,
+) -> Option<PathBuf> {
     let base = std::path::absolute(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
     for root in base.ancestors().take(4) {
         let candidate = root.join("audio.rpf");
         if candidate.is_file() {
             return Some(candidate);
         }
-        if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
-            let trimmed = line.trim_start_matches('\u{feff}').trim().trim_matches('"');
-            if trimmed.is_empty() {
-                continue;
+    }
+    // Check local hint files (both full game dirs and audio.rpf-only dirs)
+    // before falling back to LARP_GAME_DIR/DARNER_GAME_DIR env vars.
+    for hint_file in ["game-dir.txt", "larp-game-dir.txt"] {
+        for root in base.ancestors().take(4) {
+            if let Ok(line) = fs::read_to_string(root.join(hint_file)) {
+                if let Some(dir) = crate::discovery::game_dir_hint_path(root, &line) {
+                    let candidate = dir.join("audio.rpf");
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
             }
-            let raw_path = Path::new(trimmed);
-            let game_dir = if raw_path
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case(crate::discovery::GAME))
-            {
-                raw_path.parent().unwrap_or(raw_path)
-            } else {
-                raw_path
-            };
-            let candidate = root.join(game_dir).join("audio.rpf");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        }
+    }
+    if let Some(game) = crate::discovery::associated_game_with_env(&base, get_env) {
+        let candidate = game.join("audio.rpf");
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
     None
@@ -245,6 +253,72 @@ mod tests {
         .unwrap();
 
         assert_eq!(find_audio_rpf_for_mods(&mods), Some(rpf));
+    }
+
+    #[test]
+    fn find_audio_rpf_uses_larp_game_dir_txt() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mods = root.join("Cointosser").join("mods");
+        let game = root.join("Game");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&game).unwrap();
+
+        let rpf = game.join("audio.rpf");
+        fs::write(&rpf, b"rpf-stub").unwrap();
+        let exe_path = game.join(crate::discovery::GAME);
+        fs::write(&exe_path, b"").unwrap();
+        fs::write(
+            root.join("Cointosser").join("larp-game-dir.txt"),
+            format!("{}\r\n", game.display()),
+        )
+        .unwrap();
+
+        assert_eq!(find_audio_rpf_for_mods(&mods), Some(rpf));
+    }
+
+    #[test]
+    fn local_hint_audio_rpf_only_dir_beats_env_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mods = root.join("Launcher").join("mods");
+        let hint_only_rpf_dir = root.join("HintAudio");
+        let env_game_dir = root.join("EnvGame");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&hint_only_rpf_dir).unwrap();
+        fs::create_dir_all(&env_game_dir).unwrap();
+
+        let hint_rpf = hint_only_rpf_dir.join("audio.rpf");
+        fs::write(&hint_rpf, b"hint-rpf").unwrap();
+        fs::write(env_game_dir.join(crate::discovery::GAME), b"").unwrap();
+        fs::write(env_game_dir.join("audio.rpf"), b"env-rpf").unwrap();
+
+        let env_lookup = |var: &str| {
+            (var == "LARP_GAME_DIR").then(|| env_game_dir.to_string_lossy().into_owned())
+        };
+
+        // game-dir.txt pointing at audio.rpf-only dir beats LARP_GAME_DIR.
+        fs::write(
+            root.join("Launcher").join("game-dir.txt"),
+            format!("{}\n", hint_only_rpf_dir.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            find_audio_rpf_for_mods_with_env(&mods, env_lookup),
+            Some(hint_rpf.clone())
+        );
+
+        // Same for larp-game-dir.txt.
+        fs::remove_file(root.join("Launcher").join("game-dir.txt")).unwrap();
+        fs::write(
+            root.join("Launcher").join("larp-game-dir.txt"),
+            format!("{}\n", hint_only_rpf_dir.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            find_audio_rpf_for_mods_with_env(&mods, env_lookup),
+            Some(hint_rpf)
+        );
     }
 
     #[test]

@@ -717,6 +717,7 @@ impl ConfigWatcher {
         )?;
         temp.write_all(text.as_bytes())?;
         temp.flush()?;
+        temp.as_file().sync_all()?;
         ensure!(
             read_snapshot(&self.path)? == (stamp, source),
             "configuration changed while editing"

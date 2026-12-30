@@ -161,6 +161,54 @@ pub fn solve_overhead_around_dialogue(
             .then_with(|| inputs[a].entity_id.cmp(&inputs[b].entity_id))
     });
 
+    solve_overhead_with_order(
+        inputs,
+        order,
+        screen_w,
+        screen_h,
+        gap_px,
+        reserved,
+        native_size,
+        native_lines,
+    )
+}
+
+pub fn solve_overhead_around_dialogue_ordered(
+    inputs: &[OverheadBoxInput],
+    screen_w: f32,
+    screen_h: f32,
+    gap_px: f32,
+    reserved: &[Option<ScreenRect>],
+    native_size: NativeSubtitleSize,
+    native_lines: u8,
+) -> Vec<PlacedOverheadBox> {
+    if inputs.is_empty() || screen_w <= 0.0 || screen_h <= 0.0 {
+        return Vec::new();
+    }
+
+    solve_overhead_with_order(
+        inputs,
+        0..inputs.len(),
+        screen_w,
+        screen_h,
+        gap_px,
+        reserved,
+        native_size,
+        native_lines,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_overhead_with_order(
+    inputs: &[OverheadBoxInput],
+    order: impl IntoIterator<Item = usize>,
+    screen_w: f32,
+    screen_h: f32,
+    gap_px: f32,
+    reserved: &[Option<ScreenRect>],
+    native_size: NativeSubtitleSize,
+    native_lines: u8,
+) -> Vec<PlacedOverheadBox> {
     let safe_margin_x = screen_w * 0.03;
     let safe_top = screen_h * SAFE_TOP;
     let safe_bottom = dialogue_top_for_lines(screen_h, native_size, native_lines) - gap_px.min(6.0);
@@ -340,5 +388,54 @@ mod tests {
         assert_eq!(placed_multi.len(), 1);
         let limit = dialogue_top_for_lines(h, NativeSubtitleSize::Large, 3);
         assert!(placed_multi[0].rect.y + placed_multi[0].rect.h <= limit);
+    }
+
+    #[test]
+    fn solve_overhead_around_dialogue_ordered_honors_caller_order() {
+        let inputs = [
+            OverheadBoxInput {
+                entity_id: 10,
+                anchor_x: 500.0,
+                anchor_y: 400.0,
+                width: 200.0,
+                height: 40.0,
+                distance_m: 5.10,
+            },
+            OverheadBoxInput {
+                entity_id: 20,
+                anchor_x: 500.0,
+                anchor_y: 400.0,
+                width: 200.0,
+                height: 40.0,
+                distance_m: 5.00,
+            },
+        ];
+
+        let ordered = solve_overhead_around_dialogue_ordered(
+            &inputs,
+            1920.0,
+            1080.0,
+            10.0,
+            &[],
+            NativeSubtitleSize::Medium,
+            0,
+        );
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].entity_id, 10);
+        assert!((ordered[0].rect.y - 360.0).abs() < 1e-3);
+        assert_eq!(ordered[1].entity_id, 20);
+        assert!(!ordered[0].rect.intersects(&ordered[1].rect, 9.99));
+
+        let by_distance = solve_overhead_around_dialogue(
+            &inputs,
+            1920.0,
+            1080.0,
+            10.0,
+            &[],
+            NativeSubtitleSize::Medium,
+            0,
+        );
+        assert_eq!(by_distance[0].entity_id, 20);
+        assert!((by_distance[0].rect.y - 360.0).abs() < 1e-3);
     }
 }

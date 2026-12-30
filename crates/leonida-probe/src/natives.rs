@@ -137,6 +137,8 @@ pub const HASH_IS_SCREEN_FADED_OUT: u64 = 0x20D007B80AB8D37F;
 pub const HASH_IS_SCREEN_FADING_OUT: u64 = 0x184772FFFD0C6410;
 /// `GRAPHICS::ENABLE_MOVIE_SUBTITLES` (confidence `inferred-medium`)
 pub const HASH_ENABLE_MOVIE_SUBTITLES: u64 = 0xCBF612621AD6D7E4;
+/// `MISC::GET_GAME_TIMER` (confidence `corroborated`)
+pub const HASH_GET_GAME_TIMER: u64 = 0x582C0998B0981713;
 // END GENERATED NATIVE IDS
 
 #[inline]
@@ -452,6 +454,10 @@ pub fn is_screen_fading_out(host: &dyn RuntimeHost) -> bool {
 
 pub fn enable_movie_subtitles(host: &dyn RuntimeHost, toggle: bool) {
     let _ = invoke::<0>(host, HASH_ENABLE_MOVIE_SUBTITLES, &[toggle as u64]);
+}
+
+pub fn get_game_timer(host: &dyn RuntimeHost) -> Option<u32> {
+    invoke::<1>(host, HASH_GET_GAME_TIMER, &[]).map(|res| decode_u32(&res))
 }
 
 #[cfg(test)]

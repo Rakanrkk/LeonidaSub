@@ -151,6 +151,7 @@ pub struct LiveProbeEngine {
     pub logger: ProbeLogger,
     preview_active: bool,
     last_slow_poll: Option<Instant>,
+    last_game_timer_ms: Option<u32>,
 
     // Head bone discovery & DB readiness latch
     head_bone_probed: bool,
@@ -227,6 +228,7 @@ impl LiveProbeEngine {
             logger,
             preview_active: false,
             last_slow_poll: None,
+            last_game_timer_ms: None,
             head_bone_probed: false,
             head_bone_idx: None,
             db_was_ready: false,
@@ -271,6 +273,7 @@ impl LiveProbeEngine {
         begin_frame();
         let was_preview = std::mem::replace(&mut self.preview_active, smoke_preview);
         if smoke_preview {
+            self.last_game_timer_ms = None;
             let preview_locale = leonida_core::i18n::Locale::resolve(
                 &cfg.general.ui_language,
                 &cfg.general.language,
@@ -302,6 +305,7 @@ impl LiveProbeEngine {
         let player = natives::player_ped_id(host).unwrap_or(Entity::NONE);
         if !player.is_valid() {
             self.last_slow_poll = None;
+            self.last_game_timer_ms = None;
             self.last_radio_track = None;
             self.active_music = None;
             self.active_radio = None;
@@ -361,8 +365,13 @@ impl LiveProbeEngine {
             } else {
                 String::new()
             }
-        } else if let Some(slow_dt_sec) = slow_elapsed {
-            self.poll_police_scanner(host, player, db, cfg, snapshot, slow_dt_sec, force_dump)
+        } else if let Some(wall_dt_sec) = slow_elapsed {
+            let police_dt_sec = gameplay_dt_sec(
+                natives::get_game_timer(host),
+                &mut self.last_game_timer_ms,
+                wall_dt_sec,
+            );
+            self.poll_police_scanner(host, player, db, cfg, snapshot, police_dt_sec, force_dump)
         } else {
             String::new()
         };
@@ -1038,6 +1047,41 @@ fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option
     Some(elapsed.as_secs_f32())
 }
 
+fn gameplay_dt_sec(
+    game_timer_ms: Option<u32>,
+    last_game_timer_ms: &mut Option<u32>,
+    wall_dt_sec: f32,
+) -> f32 {
+    let clamped_wall = wall_dt_sec.clamp(0.0, 0.5);
+    match game_timer_ms {
+        Some(cur) if cur == 0 && last_game_timer_ms.is_none_or(|p| p == 0) => {
+            *last_game_timer_ms = None;
+            clamped_wall
+        }
+        Some(cur) => {
+            let dt = match *last_game_timer_ms {
+                Some(prev) => {
+                    let delta_ms = cur.wrapping_sub(prev);
+                    if delta_ms == 0 {
+                        0.0
+                    } else if delta_ms > 10_000 {
+                        clamped_wall
+                    } else {
+                        (delta_ms as f32 / 1000.0).min(2.0)
+                    }
+                }
+                None => clamped_wall,
+            };
+            *last_game_timer_ms = Some(cur);
+            dt
+        }
+        None => {
+            *last_game_timer_ms = None;
+            clamped_wall
+        }
+    }
+}
+
 fn hud_revision_hash(s: &HudSnapshot) -> u64 {
     let mut h = FxHasher::default();
     core::mem::discriminant(&s.native_subtitle_size).hash(&mut h);
@@ -1527,6 +1571,72 @@ mod tests {
             poll_elapsed(&mut last, start + Duration::from_millis(60_145), false),
             Some(60.0)
         );
+    }
+
+    #[test]
+    fn gameplay_dt_tracks_game_timer_progression_and_wraparound() {
+        let mut last = None;
+        // First sample seeds the timer and uses clamped wall dt.
+        assert!((gameplay_dt_sec(Some(1_000), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, Some(1_000));
+
+        // Normal progression follows GET_GAME_TIMER delta.
+        assert!((gameplay_dt_sec(Some(1_080), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, Some(1_080));
+
+        // Multi-second valid delta (<= 10_000 ms) is capped at 2.0s.
+        assert!((gameplay_dt_sec(Some(4_580), &mut last, 3.5) - 2.0).abs() < 1e-6);
+        assert_eq!(last, Some(4_580));
+
+        // u32::MAX wraparound computes wrap-safe delta.
+        last = Some(u32::MAX - 50);
+        assert!((gameplay_dt_sec(Some(29), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, Some(29));
+
+        // Implausible jump (> 10_000 ms) falls back to clamped wall dt.
+        assert!((gameplay_dt_sec(Some(20_029), &mut last, 5.0) - 0.5).abs() < 1e-6);
+        assert_eq!(last, Some(20_029));
+    }
+
+    #[test]
+    fn gameplay_dt_freezes_on_true_pause_and_resumes_cleanly() {
+        let mut last = None;
+        assert!((gameplay_dt_sec(Some(50_000), &mut last, 0.08) - 0.08).abs() < 1e-6);
+
+        // True ESC/menu pause: 20s wall gap while GET_GAME_TIMER stays frozen -> 0.0s.
+        assert_eq!(gameplay_dt_sec(Some(50_000), &mut last, 20.0), 0.0);
+        assert_eq!(last, Some(50_000));
+
+        // Resuming after pause advances by the exact post-resume gameplay delta.
+        assert!((gameplay_dt_sec(Some(50_080), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, Some(50_080));
+    }
+
+    #[test]
+    fn gameplay_dt_clamps_wall_dt_when_native_unavailable() {
+        let mut last = Some(12_345);
+        assert!((gameplay_dt_sec(None, &mut last, 20.0) - 0.5).abs() < 1e-6);
+        assert_eq!(last, None);
+        assert!((gameplay_dt_sec(None, &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn gameplay_dt_ignores_repeated_zero_timer_but_preserves_wraparound() {
+        let mut last = None;
+        assert!((gameplay_dt_sec(Some(0), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, None);
+        assert!((gameplay_dt_sec(Some(0), &mut last, 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(last, None);
+
+        // Wrapping from u32::MAX to 0 is a valid 1 ms advance, not an uninitialized stub.
+        last = Some(u32::MAX);
+        assert!((gameplay_dt_sec(Some(0), &mut last, 0.08) - 0.001).abs() < 1e-6);
+        assert_eq!(last, Some(0));
+
+        // Repeated 0 after wraparound falls back to clamped wall dt and clears state.
+        assert!((gameplay_dt_sec(Some(0), &mut last, 0.08) - 0.08).abs() < 1e-6);
+        assert_eq!(last, None);
     }
 
     #[test]

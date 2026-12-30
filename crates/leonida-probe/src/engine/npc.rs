@@ -25,8 +25,13 @@ const MAX_LOOKUP_CACHE_ENTRIES: usize = 512;
 const MAX_LOS_CACHE_ENTRIES: usize = 256;
 const MAX_HEAD_BONE_CACHE_ENTRIES: usize = 64;
 const LOS_CACHE_TTL: Duration = Duration::from_millis(600);
+const LOS_CACHE_REFRESH_LEAD: Duration = Duration::from_millis(120);
 const MAX_LOS_CHECKS_PER_TICK: usize = 4;
 const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
+const LOS_OCCLUSION_GRACE_MS: u64 = 650;
+const RANGE_HYSTERESIS_M: f32 = 0.40;
+const OUTSIDE_GRACE_MS: u64 = 150;
+const TRANSIENT_MISS_GRACE_MS: u64 = 120;
 const MAX_SKEL_DATAS: usize = 16;
 const MAX_SKEL_TABLE_CAP: usize = 4096;
 const INLINE_SKEL_TABLE_CAP: usize = 512;
@@ -118,9 +123,101 @@ enum HeadBoneCacheKey {
     SkelChain(u64),
 }
 
+#[derive(Default, Clone)]
+struct SpeakerStability {
+    los_blocked_since: Option<Instant>,
+    was_visible: bool,
+    outside_since: Option<Instant>,
+    miss_since: Option<Instant>,
+    last_caption: Option<OverheadCaption>,
+}
+
+impl SpeakerStability {
+    fn reset_speech_state(&mut self) {
+        self.was_visible = false;
+        self.outside_since = None;
+        self.miss_since = None;
+        self.last_caption = None;
+    }
+
+    fn note_los_blocked(&mut self, now: Instant) -> bool {
+        let since = *self.los_blocked_since.get_or_insert(now);
+        now.saturating_duration_since(since) <= Duration::from_millis(LOS_OCCLUSION_GRACE_MS)
+    }
+
+    fn clear_los_blocked(&mut self) {
+        self.los_blocked_since = None;
+    }
+
+    fn evaluate_distance(&mut self, dist: f32, max_distance_m: f32, now: Instant) -> Option<bool> {
+        if !dist.is_finite() {
+            return None;
+        }
+        if dist <= max_distance_m {
+            self.outside_since = None;
+            return Some(false);
+        }
+        if self.was_visible && dist <= max_distance_m + RANGE_HYSTERESIS_M {
+            let since = *self.outside_since.get_or_insert(now);
+            if now.saturating_duration_since(since) <= Duration::from_millis(OUTSIDE_GRACE_MS) {
+                return Some(true);
+            }
+        }
+        self.was_visible = false;
+        self.outside_since = None;
+        None
+    }
+
+    fn record_visible(&mut self, caption: &OverheadCaption) {
+        self.was_visible = true;
+        self.miss_since = None;
+        self.last_caption = Some(caption.clone());
+    }
+
+    fn clear_caption(&mut self) {
+        self.miss_since = None;
+        self.last_caption = None;
+    }
+
+    fn try_reuse_transient_miss(&mut self, now: Instant) -> Option<OverheadCaption> {
+        let last = self.last_caption.as_ref()?;
+        let since = *self.miss_since.get_or_insert(now);
+        if now.saturating_duration_since(since) <= Duration::from_millis(TRANSIENT_MISS_GRACE_MS) {
+            Some(last.clone())
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LosCandidate {
+    cped: usize,
+    source: Source,
+    ped: Ped,
+    dist_sq: f32,
+    tier: u8,
+    was_cached_blocked: bool,
+}
+
+fn sort_los_candidates(candidates: &mut [LosCandidate]) {
+    candidates.sort_unstable_by(|a, b| {
+        a.tier
+            .cmp(&b.tier)
+            .then_with(|| a.dist_sq.total_cmp(&b.dist_sq))
+    });
+}
+
+enum ProjectionOutcome {
+    Visible(OverheadCaption),
+    TransientMiss,
+    Culled,
+}
+
 #[derive(Default)]
 pub(super) struct NpcState {
     speakers: FxHashMap<usize, Speaker>,
+    stability: FxHashMap<usize, SpeakerStability>,
     los_cache: FxHashMap<usize, LosEntry>,
     head_bone_by_model: FxHashMap<HeadBoneCacheKey, i32>,
     lookup_cache: LookupCache,
@@ -132,14 +229,26 @@ pub(super) struct NpcState {
 impl NpcState {
     pub(super) fn clear(&mut self) {
         self.speakers.clear();
+        self.stability.clear();
         self.los_cache.clear();
         self.head_bone_by_model.clear();
         self.last_player_pos = None;
     }
 
+    #[cfg(test)]
     fn cached_los(&self, cped: usize, now: Instant) -> Option<bool> {
+        self.cached_los_status(cped, now).map(|(clear, _)| clear)
+    }
+
+    fn cached_los_status(&self, cped: usize, now: Instant) -> Option<(bool, bool)> {
         let entry = self.los_cache.get(&cped)?;
-        (now.saturating_duration_since(entry.checked_at) < LOS_CACHE_TTL).then_some(entry.clear)
+        let age = now.saturating_duration_since(entry.checked_at);
+        if age < LOS_CACHE_TTL {
+            let nearing_expiry = age >= LOS_CACHE_TTL.saturating_sub(LOS_CACHE_REFRESH_LEAD);
+            Some((entry.clear, nearing_expiry))
+        } else {
+            None
+        }
     }
 
     fn record_los(&mut self, cped: usize, clear: bool, now: Instant) {
@@ -165,11 +274,40 @@ impl NpcState {
             playback: None,
             seen: true,
         });
+        let stability = self.stability.entry(cped).or_default();
         if speaker.source != source {
             speaker.source = source;
             speaker.playback = None;
+            stability.reset_speech_state();
+        }
+        stability.clear_los_blocked();
+        speaker.seen = true;
+    }
+
+    fn keep_tracked_seen(&mut self, cped: usize, source: Source) {
+        let Some(speaker) = self.speakers.get_mut(&cped) else {
+            return;
+        };
+        let stability = self.stability.entry(cped).or_default();
+        if speaker.source != source {
+            speaker.source = source;
+            speaker.playback = None;
+            stability.reset_speech_state();
         }
         speaker.seen = true;
+    }
+
+    fn note_los_blocked(&mut self, cped: usize, source: Source, now: Instant) {
+        let Some(speaker) = self.speakers.get_mut(&cped) else {
+            return;
+        };
+        if speaker.source != source {
+            return;
+        }
+        let stability = self.stability.entry(cped).or_default();
+        if stability.note_los_blocked(now) {
+            speaker.seen = true;
+        }
     }
 }
 
@@ -297,6 +435,32 @@ impl Speaker {
                     .rev()
                     .find(|cue| cue.start_sec <= elapsed && elapsed < cue.end_sec)
             }
+        }
+    }
+
+    fn within_cue_duration(&self, index: &NpcIndex, now: Instant) -> bool {
+        let Some(playing) = self.playback.as_ref() else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(playing.start).as_secs_f32();
+        match playing.track.as_ref() {
+            Some(Track::Npc(_, i)) => index
+                .tracks
+                .get(*i)
+                .and_then(|track| index.cue_at(track, elapsed))
+                .is_some(),
+            Some(Track::Officer(track)) => {
+                let within_total = playing
+                    .keys
+                    .duration_ms
+                    .is_some_and(|ms| elapsed < ms as f32 / 1000.0);
+                within_total
+                    && track
+                        .cues
+                        .iter()
+                        .any(|cue| cue.start_sec <= elapsed && elapsed < cue.end_sec)
+            }
+            None => false,
         }
     }
 }
@@ -491,9 +655,10 @@ impl LiveProbeEngine {
                 self.npc.remember(cped, source);
                 continue;
             }
-            let dist_sq = match natives::get_entity_coords(host, ped, true) {
-                Some(ped_pos) => {
-                    let d2 = distance_sq(player_pos, ped_pos);
+            let ped_pos = natives::get_entity_coords(host, ped, true);
+            let dist_sq = match ped_pos {
+                Some(pos) => {
+                    let d2 = distance_sq(player_pos, pos);
                     if d2 > max_dist_sq {
                         continue;
                     }
@@ -501,27 +666,95 @@ impl LiveProbeEngine {
                 }
                 None => 0.0,
             };
-            if let Some(clear) = self.npc.cached_los(cped, now) {
-                if clear {
+            let is_tracked = self.npc.speakers.contains_key(&cped);
+            match self.npc.cached_los_status(cped, now) {
+                Some((true, false)) => {
                     self.npc.remember(cped, source);
                 }
-            } else {
-                uncached.push((cped, source, ped, dist_sq));
+                Some((true, true)) => {
+                    self.npc.remember(cped, source);
+                    if is_tracked {
+                        uncached.push(LosCandidate {
+                            cped,
+                            source,
+                            ped,
+                            dist_sq,
+                            tier: 0,
+                            was_cached_blocked: false,
+                        });
+                    }
+                }
+                Some((false, false)) => {
+                    if is_tracked {
+                        self.npc.note_los_blocked(cped, source, now);
+                    }
+                }
+                Some((false, true)) => {
+                    if is_tracked {
+                        uncached.push(LosCandidate {
+                            cped,
+                            source,
+                            ped,
+                            dist_sq,
+                            tier: 0,
+                            was_cached_blocked: true,
+                        });
+                    }
+                }
+                None => {
+                    let tier = if is_tracked {
+                        0
+                    } else {
+                        let on_screen = ped_pos
+                            .and_then(|pos| {
+                                natives::get_screen_coord_from_world_coord(
+                                    host,
+                                    pos.x,
+                                    pos.y,
+                                    pos.z + DEFAULT_HEAD_Z_FALLBACK + cfg.head_z_offset_m,
+                                )
+                            })
+                            .is_some_and(|(sx, sy)| in_viewport(sx, sy));
+                        if on_screen {
+                            1
+                        } else {
+                            2
+                        }
+                    };
+                    uncached.push(LosCandidate {
+                        cped,
+                        source,
+                        ped,
+                        dist_sq,
+                        tier,
+                        was_cached_blocked: self
+                            .npc
+                            .stability
+                            .get(&cped)
+                            .is_some_and(|s| s.los_blocked_since.is_some()),
+                    });
+                }
             }
         }
         if uncached.is_empty() {
             return;
         }
-        uncached.sort_unstable_by(|a, b| a.3.total_cmp(&b.3));
-        for (i, (cped, source, ped, _)) in uncached.into_iter().enumerate() {
+        sort_los_candidates(&mut uncached);
+        for (i, cand) in uncached.into_iter().enumerate() {
             if i < MAX_LOS_CHECKS_PER_TICK {
-                let clear = natives::has_entity_clear_los_to_entity(host, player, ped, 1);
-                self.npc.record_los(cped, clear, now);
+                let clear = natives::has_entity_clear_los_to_entity(host, player, cand.ped, 1);
+                self.npc.record_los(cand.cped, clear, now);
                 if clear {
-                    self.npc.remember(cped, source);
+                    self.npc.remember(cand.cped, cand.source);
+                } else if self.npc.speakers.contains_key(&cand.cped) {
+                    self.npc.note_los_blocked(cand.cped, cand.source, now);
                 }
-            } else if self.npc.speakers.contains_key(&cped) {
-                self.npc.remember(cped, source);
+            } else if self.npc.speakers.contains_key(&cand.cped) {
+                if cand.was_cached_blocked {
+                    self.npc.note_los_blocked(cand.cped, cand.source, now);
+                } else {
+                    self.npc.keep_tracked_seen(cand.cped, cand.source);
+                }
             }
         }
     }
@@ -840,6 +1073,7 @@ impl LiveProbeEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_speaker(
         &mut self,
         host: &dyn RuntimeHost,
@@ -848,27 +1082,43 @@ impl LiveProbeEngine {
         cue: &SubtitleCue,
         cam: ScrVector3,
         cfg: &NpcOverheadConfig,
-    ) -> Option<OverheadCaption> {
-        let mut head = self.head_position(host, cped, ped)?;
+        stability: &mut SpeakerStability,
+        now: Instant,
+    ) -> ProjectionOutcome {
+        if let Some(ped) = ped {
+            if self.resolve_ped(host, ped) != Some(cped) {
+                return ProjectionOutcome::Culled;
+            }
+        }
+        let Some(mut head) = self.head_position(host, cped, ped) else {
+            return ProjectionOutcome::TransientMiss;
+        };
         head.z += cfg.head_z_offset_m;
         let dist = distance(head, cam);
-        if !dist.is_finite() || dist > cfg.max_distance_m {
-            return None;
-        }
-        let (sx, sy) = natives::get_screen_coord_from_world_coord(host, head.x, head.y, head.z)?;
+        let Some(in_hysteresis) = stability.evaluate_distance(dist, cfg.max_distance_m, now) else {
+            return ProjectionOutcome::Culled;
+        };
+        let Some((sx, sy)) =
+            natives::get_screen_coord_from_world_coord(host, head.x, head.y, head.z)
+        else {
+            return ProjectionOutcome::Culled;
+        };
         if !in_viewport(sx, sy) {
-            return None;
+            return ProjectionOutcome::Culled;
         }
         let fade_start = cfg.fade_start_distance_m.clamp(0.0, cfg.max_distance_m);
         let alpha = if dist <= fade_start {
             1.0
+        } else if in_hysteresis {
+            let effective_max = cfg.max_distance_m + RANGE_HYSTERESIS_M;
+            ((effective_max - dist) / (effective_max - fade_start).max(1e-3)).clamp(0.05, 1.0)
         } else {
             ((cfg.max_distance_m - dist) / (cfg.max_distance_m - fade_start)).clamp(0.0, 1.0)
         };
         if alpha <= 0.0 {
-            return None;
+            return ProjectionOutcome::Culled;
         }
-        Some(OverheadCaption {
+        ProjectionOutcome::Visible(OverheadCaption {
             entity_id: fold_entity_id(cped),
             screen_x: sx,
             screen_y: sy,
@@ -948,6 +1198,7 @@ impl LiveProbeEngine {
 
         let mut camera = None;
         let mut speakers = std::mem::take(&mut self.npc.speakers);
+        let mut stability_map = std::mem::take(&mut self.npc.stability);
         let mut lookup_cache = std::mem::take(&mut self.npc.lookup_cache);
         speakers.retain(|&cped, speaker| {
             if !speaker.seen {
@@ -968,7 +1219,18 @@ impl LiveProbeEngine {
                     return false;
                 }
             }
+            let stability = stability_map.entry(cped).or_default();
             let Some(speech) = self.read_active_speech_info(host, speaker.source.speech) else {
+                let ped_valid = speaker
+                    .source
+                    .ped
+                    .is_none_or(|ped| self.resolve_ped(host, ped) == Some(cped));
+                if ped_valid && speaker.within_cue_duration(&db.npc, now) {
+                    if let Some(reused) = stability.try_reuse_transient_miss(now) {
+                        snapshot.overhead_captions.push(reused);
+                        return true;
+                    }
+                }
                 return false;
             };
             speaker.update(speech, db, &mut lookup_cache, now, |hit| {
@@ -978,15 +1240,41 @@ impl LiveProbeEngine {
                 let cam = *camera.get_or_insert_with(|| {
                     natives::get_final_rendered_cam_coord(host).unwrap_or(pos)
                 });
-                if let Some(caption) =
-                    self.project_speaker(host, cped, speaker.source.ped, cue, cam, settings)
-                {
-                    snapshot.overhead_captions.push(caption);
+                match self.project_speaker(
+                    host,
+                    cped,
+                    speaker.source.ped,
+                    cue,
+                    cam,
+                    settings,
+                    stability,
+                    now,
+                ) {
+                    ProjectionOutcome::Visible(caption) => {
+                        stability.record_visible(&caption);
+                        snapshot.overhead_captions.push(caption);
+                    }
+                    ProjectionOutcome::TransientMiss => {
+                        if speaker.within_cue_duration(&db.npc, now) {
+                            if let Some(mut reused) = stability.try_reuse_transient_miss(now) {
+                                reused.source = cue.source.clone();
+                                reused.translated = cue.translated.clone();
+                                snapshot.overhead_captions.push(reused);
+                            }
+                        }
+                    }
+                    ProjectionOutcome::Culled => {
+                        stability.clear_caption();
+                    }
                 }
+            } else {
+                stability.clear_caption();
             }
             true
         });
+        stability_map.retain(|cped, _| speakers.contains_key(cped));
         self.npc.lookup_cache = lookup_cache;
+        self.npc.stability = stability_map;
         self.npc.speakers = speakers;
         let captions = &mut snapshot.overhead_captions;
         captions.sort_unstable_by(|a, b| {
@@ -1172,5 +1460,449 @@ impl LiveProbeEngine {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    fn dummy_source(id: u32) -> Source {
+        Source {
+            audio_id: id,
+            speech: 0x1000 + id as usize,
+            ped: None,
+        }
+    }
+
+    fn dummy_caption(entity_id: u32) -> OverheadCaption {
+        OverheadCaption {
+            entity_id,
+            screen_x: 0.5,
+            screen_y: 0.4,
+            distance_m: 6.0,
+            distance_scale: 0.9,
+            alpha: 1.0,
+            source: "Hello".into(),
+            translated: "你好".into(),
+        }
+    }
+
+    #[test]
+    fn los_occlusion_grace_holds_650ms_and_clears_on_recovery() {
+        let mut state = NpcState::default();
+        let cped = 0x2000;
+        let src = dummy_source(1);
+        let t0 = Instant::now();
+        state.remember(cped, src);
+
+        // Fail LOS at t0 -> stays seen within 650 ms.
+        state.speakers.get_mut(&cped).unwrap().seen = false;
+        state.note_los_blocked(cped, src, t0);
+        assert!(state.speakers[&cped].seen);
+
+        state.speakers.get_mut(&cped).unwrap().seen = false;
+        state.note_los_blocked(cped, src, t0 + Duration::from_millis(650));
+        assert!(state.speakers[&cped].seen);
+
+        // Recovery clears los_blocked_since so a later occlusion gets a full 650 ms window again.
+        state.remember(cped, src);
+        assert!(state.stability[&cped].los_blocked_since.is_none());
+
+        let t1 = t0 + Duration::from_millis(800);
+        state.speakers.get_mut(&cped).unwrap().seen = false;
+        state.note_los_blocked(cped, src, t1);
+        assert!(state.speakers[&cped].seen);
+
+        // Past 650 ms -> no longer marked seen.
+        state.speakers.get_mut(&cped).unwrap().seen = false;
+        state.note_los_blocked(cped, src, t1 + Duration::from_millis(651));
+        assert!(!state.speakers[&cped].seen);
+    }
+
+    #[test]
+    fn distance_boundary_hysteresis_holds_outer_band_for_150ms() {
+        let mut stability = SpeakerStability::default();
+        let t0 = Instant::now();
+        let max_d = 18.0;
+
+        // Before becoming visible, 18.2 m is rejected.
+        assert_eq!(stability.evaluate_distance(18.2, max_d, t0), None);
+
+        // Once visible inside max_d, hovering at 18.35 m (within +0.40 m) is allowed for 150 ms.
+        assert_eq!(stability.evaluate_distance(17.9, max_d, t0), Some(false));
+        stability.record_visible(&dummy_caption(1));
+
+        let t1 = t0 + Duration::from_millis(33);
+        assert_eq!(stability.evaluate_distance(18.35, max_d, t1), Some(true));
+        assert_eq!(
+            stability.evaluate_distance(18.35, max_d, t1 + Duration::from_millis(150)),
+            Some(true)
+        );
+        // Past 150 ms -> dropped and must re-enter <= max_d.
+        assert_eq!(
+            stability.evaluate_distance(18.35, max_d, t1 + Duration::from_millis(151)),
+            None
+        );
+        assert_eq!(
+            stability.evaluate_distance(18.10, max_d, t1 + Duration::from_millis(170)),
+            None
+        );
+
+        // Beyond +0.40 m band drops immediately.
+        assert_eq!(stability.evaluate_distance(17.5, max_d, t1), Some(false));
+        stability.record_visible(&dummy_caption(1));
+        assert_eq!(stability.evaluate_distance(18.45, max_d, t1), None);
+    }
+
+    #[test]
+    fn transient_miss_grace_reuses_last_caption_for_120ms_only() {
+        let mut stability = SpeakerStability::default();
+        let t0 = Instant::now();
+
+        // Nothing to reuse before a valid caption exists.
+        assert!(stability.try_reuse_transient_miss(t0).is_none());
+
+        stability.record_visible(&dummy_caption(42));
+        let t1 = t0 + Duration::from_millis(33);
+        assert_eq!(
+            stability.try_reuse_transient_miss(t1).map(|c| c.entity_id),
+            Some(42)
+        );
+        assert_eq!(
+            stability
+                .try_reuse_transient_miss(t1 + Duration::from_millis(120))
+                .map(|c| c.entity_id),
+            Some(42)
+        );
+        assert!(stability
+            .try_reuse_transient_miss(t1 + Duration::from_millis(121))
+            .is_none());
+    }
+
+    #[test]
+    fn los_candidate_priority_prefers_tracked_then_on_screen_then_off_screen() {
+        let mut candidates = vec![
+            LosCandidate {
+                cped: 1,
+                source: dummy_source(1),
+                ped: Ped { a: 1, b: 0 },
+                dist_sq: 4.0, // Very close, but off-screen (behind camera)
+                tier: 2,
+                was_cached_blocked: false,
+            },
+            LosCandidate {
+                cped: 2,
+                source: dummy_source(2),
+                ped: Ped { a: 2, b: 0 },
+                dist_sq: 100.0, // Farther, but on-screen
+                tier: 1,
+                was_cached_blocked: false,
+            },
+            LosCandidate {
+                cped: 3,
+                source: dummy_source(3),
+                ped: Ped { a: 3, b: 0 },
+                dist_sq: 225.0, // Already tracked, cache expired
+                tier: 0,
+                was_cached_blocked: false,
+            },
+            LosCandidate {
+                cped: 4,
+                source: dummy_source(4),
+                ped: Ped { a: 4, b: 0 },
+                dist_sq: 25.0, // Closer on-screen
+                tier: 1,
+                was_cached_blocked: false,
+            },
+        ];
+
+        sort_los_candidates(&mut candidates);
+        let order: Vec<usize> = candidates.iter().map(|c| c.cped).collect();
+        assert_eq!(order, vec![3, 4, 2, 1]);
+    }
+
+    #[test]
+    fn off_screen_projection_returns_culled() {
+        use crate::anchors::ResolvedAnchors;
+        use crate::host::mock::LocalTestHost;
+        use std::path::PathBuf;
+
+        struct OffScreenHost {
+            inner: LocalTestHost,
+            cped: usize,
+            ped_pos: [f32; 3],
+        }
+
+        impl RuntimeHost for OffScreenHost {
+            fn game_base(&self) -> usize {
+                self.inner.game_base()
+            }
+            fn game_version(&self) -> u32 {
+                self.inner.game_version()
+            }
+            fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+                self.inner.query_readable_region(addr)
+            }
+            unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+                self.inner.read_bytes_raw(addr, dst)
+            }
+            unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+                match hash {
+                    natives::HASH_GET_WORLD_POSITION_OF_ENTITY_BONE
+                    | natives::HASH_GET_ENTITY_COORDS
+                        if results.len() >= 2 =>
+                    {
+                        results[0] = (self.ped_pos[0].to_bits() as u64)
+                            | ((self.ped_pos[1].to_bits() as u64) << 32);
+                        results[1] = self.ped_pos[2].to_bits() as u64;
+                        2
+                    }
+                    natives::HASH_GET_SCREEN_COORD_FROM_WORLD_COORD if !results.is_empty() => {
+                        results[0] = 0; // Off-screen / behind camera -> None
+                        1
+                    }
+                    _ => self.inner.invoke_native(hash, args, results),
+                }
+            }
+            unsafe fn call_win64(&self, func_va: usize, _args: &[u64]) -> Option<u64> {
+                if func_va == 0x1000 {
+                    Some(self.cped as u64)
+                } else {
+                    None
+                }
+            }
+        }
+
+        let cped_buf = [0u8; 0xA0];
+        let cped = cped_buf.as_ptr() as usize;
+        let host = OffScreenHost {
+            inner: LocalTestHost::default(),
+            cped,
+            ped_pos: [1.0, 2.0, 1.5],
+        };
+        let mut engine = LiveProbeEngine::new(
+            ResolvedAnchors {
+                fn_resolve_ped_handle: Some(0x1000),
+                ..Default::default()
+            },
+            PathBuf::new(),
+        );
+        let cue = SubtitleCue {
+            start_sec: 0.0,
+            end_sec: 2.0,
+            source: "Hello".into(),
+            translated: "你好".into(),
+            speaker: None,
+        };
+        let cfg = NpcOverheadConfig::default();
+        let mut stability = SpeakerStability::default();
+        stability.record_visible(&dummy_caption(fold_entity_id(cped)));
+        let outcome = engine.project_speaker(
+            &host,
+            cped,
+            Some(Ped { a: 1, b: 2 }),
+            &cue,
+            ScrVector3::new(0.0, 0.0, 1.0),
+            &cfg,
+            &mut stability,
+            Instant::now(),
+        );
+        assert!(matches!(outcome, ProjectionOutcome::Culled));
+    }
+
+    #[test]
+    fn expired_los_cache_preserves_blocked_state_under_throttling() {
+        use crate::anchors::ResolvedAnchors;
+        use crate::host::mock::LocalTestHost;
+        use std::path::PathBuf;
+
+        struct ThrottledLosHost {
+            inner: LocalTestHost,
+            peds: Vec<Ped>,
+            cpeds: Vec<usize>,
+            speech: usize,
+            array: usize,
+        }
+
+        impl RuntimeHost for ThrottledLosHost {
+            fn game_base(&self) -> usize {
+                self.inner.game_base()
+            }
+            fn game_version(&self) -> u32 {
+                self.inner.game_version()
+            }
+            fn query_readable_region(&self, addr: usize) -> Option<(usize, usize)> {
+                self.inner.query_readable_region(addr)
+            }
+            unsafe fn read_bytes_raw(&self, addr: usize, dst: &mut [u8]) -> bool {
+                self.inner.read_bytes_raw(addr, dst)
+            }
+            unsafe fn invoke_native(&self, hash: u64, args: &[u64], results: &mut [u64]) -> usize {
+                match hash {
+                    natives::HASH_GET_PED_NEARBY_PEDS if args.len() >= 3 && !results.is_empty() => {
+                        let out_ptr = args[2] as *mut u64;
+                        *out_ptr = self.array as u64;
+                        results[0] = self.peds.len() as u64;
+                        1
+                    }
+                    natives::HASH_GET_ENTITY_COORDS if args.len() >= 2 && results.len() >= 2 => {
+                        let idx = self
+                            .peds
+                            .iter()
+                            .position(|p| p.a == args[0] && p.b == args[1])
+                            .unwrap_or(0);
+                        let x = (idx + 1) as f32;
+                        results[0] = (x.to_bits() as u64) | ((0.0f32.to_bits() as u64) << 32);
+                        results[1] = 0.0f32.to_bits() as u64;
+                        2
+                    }
+                    natives::HASH_HAS_ENTITY_CLEAR_LOS_TO_ENTITY if !results.is_empty() => {
+                        results[0] = 0; // Blocked
+                        1
+                    }
+                    _ => self.inner.invoke_native(hash, args, results),
+                }
+            }
+            unsafe fn call_win64(&self, func_va: usize, args: &[u64]) -> Option<u64> {
+                match func_va {
+                    0x1000 => {
+                        let ped = unsafe { *(args[0] as *const Ped) };
+                        let idx = self.peds.iter().position(|&p| p == ped)?;
+                        Some(self.cpeds[idx] as u64)
+                    }
+                    0x2000 => Some(self.speech as u64),
+                    _ => None,
+                }
+            }
+        }
+
+        let player = Ped { a: 99, b: 99 };
+        let n = MAX_LOS_CHECKS_PER_TICK + 1;
+        let peds: Vec<Ped> = (0..n)
+            .map(|i| Ped {
+                a: (i + 1) as u64,
+                b: 0,
+            })
+            .collect();
+        let mut cped_bufs: Vec<[u8; 0xA0]> = (0..n)
+            .map(|i| {
+                let mut buf = [0u8; 0xA0];
+                buf[0x9c..0xa0].copy_from_slice(&((i + 1) as u32).to_le_bytes());
+                buf
+            })
+            .collect();
+        let cpeds: Vec<usize> = cped_bufs.iter().map(|b| b.as_ptr() as usize).collect();
+        let mut speech_buf = [0u8; 0x60];
+        speech_buf[0x58] = 2; // running() == true
+        let mut array = vec![0u8; 0x28 + n * size_of::<Ped>()];
+        array[0x10..0x18].copy_from_slice(&(n as u64).to_le_bytes());
+        for (i, ped) in peds.iter().enumerate() {
+            let start = 0x28 + i * size_of::<Ped>();
+            array[start..start + 8].copy_from_slice(&ped.a.to_le_bytes());
+            array[start + 8..start + 16].copy_from_slice(&ped.b.to_le_bytes());
+        }
+
+        let host = ThrottledLosHost {
+            inner: LocalTestHost::default(),
+            peds: peds.clone(),
+            cpeds: cpeds.clone(),
+            speech: speech_buf.as_ptr() as usize,
+            array: array.as_ptr() as usize,
+        };
+        let mut engine = LiveProbeEngine::new(
+            ResolvedAnchors {
+                fn_resolve_ped_handle: Some(0x1000),
+                fn_get_speech_audio_entity: Some(0x2000),
+                ..Default::default()
+            },
+            PathBuf::new(),
+        );
+        let cfg = NpcOverheadConfig {
+            require_line_of_sight: true,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        // Track all n speakers; mark the farthest one (last, pushed past MAX_LOS_CHECKS_PER_TICK)
+        // as already occluded well before LOS_CACHE_TTL expires.
+        let blocked_cped = cpeds[n - 1];
+        for i in 0..n {
+            engine.npc.remember(
+                cpeds[i],
+                Source {
+                    audio_id: (i + 1) as u32,
+                    speech: host.speech,
+                    ped: Some(peds[i]),
+                },
+            );
+        }
+        // Mark the farthest speaker as blocked at t0, and expire its LOS cache.
+        engine
+            .npc
+            .stability
+            .get_mut(&blocked_cped)
+            .unwrap()
+            .los_blocked_since = Some(t0);
+        engine.npc.record_los(blocked_cped, false, t0);
+        let t_expired = t0 + LOS_CACHE_TTL + Duration::from_millis(60);
+        assert!(engine
+            .npc
+            .cached_los_status(blocked_cped, t_expired)
+            .is_none());
+
+        for sp in engine.npc.speakers.values_mut() {
+            sp.seen = false;
+        }
+        engine.discover_nearby(
+            &host,
+            player,
+            ScrVector3::new(0.0, 0.0, 0.0),
+            &cfg,
+            t_expired,
+        );
+        // Because cache expired while throttled, the blocked speaker must NOT have been
+        // kept seen past LOS_OCCLUSION_GRACE_MS (650 ms < 660 ms).
+        assert!(!engine.npc.speakers[&blocked_cped].seen);
+        std::hint::black_box(&mut cped_bufs);
+    }
+
+    #[test]
+    fn officer_within_cue_duration_requires_duration_ms() {
+        let idx = NpcIndex::default();
+        let now = Instant::now();
+        let track = Arc::new(PoliceTrack {
+            n: 1,
+            title: String::new(),
+            id: "officer_test".into(),
+            duration_sec: 2.0,
+            cues: vec![SubtitleCue {
+                start_sec: 0.0,
+                end_sec: 2.0,
+                source: "Officer".into(),
+                translated: String::new(),
+                speaker: None,
+            }],
+            ui_annotation: None,
+        });
+        let sp = Speaker {
+            source: dummy_source(1),
+            playback: Some(Playback {
+                id: Instance {
+                    active: 1,
+                    player: 2,
+                    handle: 3,
+                    sound: None,
+                },
+                keys: Keys {
+                    duration_ms: None,
+                    ..Default::default()
+                },
+                track: Some(Track::Officer(track)),
+                elapsed_ms: Some(500),
+                start: now - Duration::from_millis(500),
+            }),
+            seen: true,
+        };
+        assert!(!sp.within_cue_duration(&idx, now));
     }
 }

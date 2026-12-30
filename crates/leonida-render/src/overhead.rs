@@ -9,7 +9,7 @@
 use crate::hdr::DisplayColorInfo;
 use crate::text::{outline_color, TextAlign, TextEngine};
 use anyhow::Result;
-use leonida_core::caption_layout::{solve_overhead_around_dialogue, RETICLE_TOP, SAFE_TOP};
+use leonida_core::caption_layout::{solve_overhead_around_dialogue_ordered, RETICLE_TOP, SAFE_TOP};
 pub use leonida_core::caption_layout::{
     solve_overhead_layout, OverheadBoxInput, PlacedOverheadBox, ScreenRect,
 };
@@ -36,6 +36,9 @@ const MAX_RENDER_DELAY_SEC: f32 = 0.045;
 const MAX_EXTRAPOLATION_SEC: f32 = 0.016;
 const EXTRAP_DECAY_RATE: f32 = 50.0;
 const MAX_SCREEN_VELOCITY: f32 = 2.5;
+const STABLE_ORDER_HYSTERESIS_M: f32 = 0.24;
+const DISTANCE_SCALE_DEADZONE: f32 = 0.015;
+const DISTANCE_SCALE_TAU_SEC: f32 = 0.12;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedOverhead {
@@ -66,6 +69,7 @@ fn eval_hermite(p0: f32, p1: f32, m0: f32, m1: f32, dt: f32, t: f32) -> f32 {
 struct TrackedOverhead {
     caption: OverheadCaption,
     fade: f32,
+    smooth_distance_scale: f32,
     samples: [(Instant, f32, f32); 3],
     sample_count: usize,
     avg_tick_dt: f32,
@@ -79,9 +83,11 @@ impl TrackedOverhead {
     fn new(caption: OverheadCaption, fade: f32, now: Instant) -> Self {
         let x = caption.screen_x;
         let y = caption.screen_y;
+        let smooth_distance_scale = caption.distance_scale;
         Self {
             caption,
             fade,
+            smooth_distance_scale,
             samples: [(now, x, y); 3],
             sample_count: 1,
             avg_tick_dt: DEFAULT_TICK_DT_SEC,
@@ -220,10 +226,37 @@ impl TrackedOverhead {
     }
 }
 
+fn apply_stable_order_hysteresis(group: &mut [&TrackedOverhead], prev_order: &[u32]) {
+    if group.len() < 2 || prev_order.is_empty() {
+        return;
+    }
+    let rank = |id: u32| prev_order.iter().position(|&prev| prev == id);
+    for _ in 0..group.len() {
+        let mut swapped = false;
+        for i in 0..group.len() - 1 {
+            let a = group[i];
+            let b = group[i + 1];
+            if (a.caption.distance_m - b.caption.distance_m).abs() <= STABLE_ORDER_HYSTERESIS_M {
+                if let (Some(ra), Some(rb)) = (rank(a.caption.entity_id), rank(b.caption.entity_id))
+                {
+                    if rb < ra {
+                        group.swap(i, i + 1);
+                        swapped = true;
+                    }
+                }
+            }
+        }
+        if !swapped {
+            break;
+        }
+    }
+}
+
 /// Per-entity fade-in / fade-out and delayed Cubic Hermite tracker for 144 Hz overhead captions.
 #[derive(Debug, Default)]
 pub struct OverheadAnimator {
     entries: HashMap<u32, TrackedOverhead>,
+    prev_order: Vec<u32>,
 }
 
 impl OverheadAnimator {
@@ -278,6 +311,14 @@ impl OverheadAnimator {
                     entry.pred_y = py;
                 }
 
+                if (cap.distance_scale - entry.smooth_distance_scale).abs()
+                    > DISTANCE_SCALE_DEADZONE
+                {
+                    let alpha = 1.0 - (-dt / DISTANCE_SCALE_TAU_SEC).exp();
+                    entry.smooth_distance_scale +=
+                        (cap.distance_scale - entry.smooth_distance_scale) * alpha;
+                }
+
                 entry.caption = cap.clone();
                 entry.fade = (entry.fade + dt / fade_in_sec).min(1.0);
             } else {
@@ -294,6 +335,12 @@ impl OverheadAnimator {
             }
             entry.fade > 0.001
         });
+
+        self.prev_order = self
+            .ordered_entries()
+            .into_iter()
+            .map(|e| e.caption.entity_id)
+            .collect();
     }
 
     /// Returns true while any speaker is actively fading in or fading out.
@@ -308,8 +355,7 @@ impl OverheadAnimator {
         !self.entries.is_empty()
     }
 
-    /// Live speakers get slots before fading captions, nearest first within each group.
-    pub fn resolved_captions(&self) -> Vec<OverheadCaption> {
+    fn ordered_entries(&self) -> Vec<&TrackedOverhead> {
         let mut entries: Vec<_> = self.entries.values().collect();
         entries.sort_by(|a, b| {
             b.present_this_frame
@@ -317,12 +363,23 @@ impl OverheadAnimator {
                 .then_with(|| a.caption.distance_m.total_cmp(&b.caption.distance_m))
                 .then_with(|| a.caption.entity_id.cmp(&b.caption.entity_id))
         });
+        let live_len = entries.partition_point(|e| e.present_this_frame);
+        let (live, fading) = entries.split_at_mut(live_len);
+        apply_stable_order_hysteresis(live, &self.prev_order);
+        apply_stable_order_hysteresis(fading, &self.prev_order);
         entries
+    }
+
+    /// Live speakers get slots before fading captions, nearest first within each group
+    /// with 24 cm band hysteresis against the previous frame's order.
+    pub fn resolved_captions(&self) -> Vec<OverheadCaption> {
+        self.ordered_entries()
             .into_iter()
             .map(|e| {
                 let mut c = e.caption.clone();
                 c.screen_x = e.pred_x;
                 c.screen_y = e.pred_y;
+                c.distance_scale = e.smooth_distance_scale;
                 c.alpha = (c.alpha * e.fade).clamp(0.0, 1.0);
                 c
             })
@@ -445,7 +502,7 @@ pub(crate) fn place_hud_overhead(
     }
     let reserved = crate::layout::overhead_reserved(snap, cfg, w, h)
         .map(|bounds| bounds.map(ScreenRect::from));
-    solve_overhead_around_dialogue(
+    solve_overhead_around_dialogue_ordered(
         inputs,
         w,
         h,
@@ -535,7 +592,15 @@ pub fn draw_overhead_captions(
         });
     }
 
-    let placed = solve_overhead_layout(&box_inputs, width, height, 10.0 * hud_scale);
+    let placed = solve_overhead_around_dialogue_ordered(
+        &box_inputs,
+        width,
+        height,
+        10.0 * hud_scale,
+        &[],
+        native_size,
+        0,
+    );
 
     // Draw pure text + soft dark outline/shadow ONLY (zero boxes, borders, or badges)
     for p_box in placed {
@@ -1044,6 +1109,118 @@ mod tests {
                 true
             ),
             ("Vice City nights", None)
+        );
+    }
+
+    #[test]
+    fn stable_ordering_preserves_order_within_24cm_and_swaps_beyond() {
+        let cfg = NpcOverheadConfig::default();
+        let mut anim = OverheadAnimator::default();
+        let mut t = Instant::now();
+        let make = |entity_id, distance_m| OverheadCaption {
+            entity_id,
+            screen_x: 0.45,
+            screen_y: 0.40,
+            distance_m,
+            distance_scale: 1.0,
+            alpha: 1.0,
+            source: format!("Line {entity_id}"),
+            translated: format!("台词 {entity_id}"),
+        };
+
+        // Initial order: 1 (5.00 m) before 2 (5.05 m).
+        anim.step_at(&[make(1, 5.00), make(2, 5.05)], &cfg, 0.016, t);
+        let ids: Vec<u32> = anim
+            .resolved_captions()
+            .iter()
+            .map(|c| c.entity_id)
+            .collect();
+        assert_eq!(ids, vec![1, 2]);
+
+        // Oscillate by ±5 cm around equal distance -> order stays [1, 2].
+        for &(d1, d2) in &[(5.05, 5.00), (4.98, 5.03), (5.08, 4.97), (5.12, 4.90)] {
+            t += Duration::from_millis(16);
+            anim.step_at(&[make(1, d1), make(2, d2)], &cfg, 0.016, t);
+            let ids: Vec<u32> = anim
+                .resolved_captions()
+                .iter()
+                .map(|c| c.entity_id)
+                .collect();
+            assert_eq!(ids, vec![1, 2], "flipped prematurely at ({d1}, {d2})");
+        }
+
+        // Crossing > 24 cm cleanly swaps order to [2, 1].
+        t += Duration::from_millis(16);
+        anim.step_at(&[make(1, 5.00), make(2, 4.70)], &cfg, 0.016, t);
+        let ids: Vec<u32> = anim
+            .resolved_captions()
+            .iter()
+            .map(|c| c.entity_id)
+            .collect();
+        assert_eq!(ids, vec![2, 1]);
+
+        // Once swapped, small oscillation back stays [2, 1].
+        t += Duration::from_millis(16);
+        anim.step_at(&[make(1, 4.75), make(2, 4.82)], &cfg, 0.016, t);
+        let ids: Vec<u32> = anim
+            .resolved_captions()
+            .iter()
+            .map(|c| c.entity_id)
+            .collect();
+        assert_eq!(ids, vec![2, 1]);
+    }
+
+    #[test]
+    fn distance_scale_smoothing_suppresses_tiny_jitter_and_converges() {
+        let cfg = NpcOverheadConfig::default();
+        let mut anim = OverheadAnimator::default();
+        let mut t = Instant::now();
+        let mut cap = OverheadCaption {
+            entity_id: 5,
+            screen_x: 0.50,
+            screen_y: 0.40,
+            distance_m: 6.0,
+            distance_scale: 0.85,
+            alpha: 1.0,
+            source: "Hey".into(),
+            translated: "嘿".into(),
+        };
+
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.016, t);
+        assert!((anim.resolved_captions()[0].distance_scale - 0.85).abs() < 1e-5);
+
+        // Oscillations within ±0.015 deadzone do not move smooth_distance_scale.
+        for scale in [0.858, 0.842, 0.860, 0.840] {
+            t += Duration::from_millis(16);
+            cap.distance_scale = scale;
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.016, t);
+            assert!(
+                (anim.resolved_captions()[0].distance_scale - 0.85).abs() < 1e-5,
+                "jitter {scale} leaked past deadzone"
+            );
+        }
+
+        // Real distance change smoothly converges toward 0.65 without snapping in 1 frame.
+        cap.distance_scale = 0.65;
+        t += Duration::from_millis(16);
+        anim.step_at(std::slice::from_ref(&cap), &cfg, 0.016, t);
+        let first_step = anim.resolved_captions()[0].distance_scale;
+        assert!(
+            first_step < 0.85 && first_step > 0.70,
+            "expected smooth partial step, got {first_step}"
+        );
+
+        let mut prev = first_step;
+        for _ in 0..30 {
+            t += Duration::from_millis(16);
+            anim.step_at(std::slice::from_ref(&cap), &cfg, 0.016, t);
+            let cur = anim.resolved_captions()[0].distance_scale;
+            assert!(cur <= prev + 1e-6);
+            prev = cur;
+        }
+        assert!(
+            (prev - 0.65).abs() <= DISTANCE_SCALE_DEADZONE + 0.005,
+            "did not converge toward 0.65: {prev}"
         );
     }
 }

@@ -485,15 +485,59 @@ pub fn game_dir(path: &Path) -> Option<PathBuf> {
     regular(&root.join(GAME), false).then(|| root.to_owned())
 }
 
+pub(crate) fn game_dir_hint_path(base: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = base.join(trimmed);
+    if path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(GAME))
+    {
+        path.parent().map(Path::to_owned)
+    } else {
+        Some(path)
+    }
+}
+
+fn game_dir_hint(base: &Path, raw: &str) -> Option<PathBuf> {
+    let path = game_dir_hint_path(base, raw)?;
+    game_dir(&path)
+}
+
 pub fn associated_game(mods: &Path) -> Option<PathBuf> {
+    associated_game_with_env(mods, |var| env::var(var).ok())
+}
+
+pub(crate) fn associated_game_with_env(
+    mods: &Path,
+    mut get_env: impl FnMut(&str) -> Option<String>,
+) -> Option<PathBuf> {
     for root in mods.ancestors().take(4) {
         if let Some(game) = game_dir(root) {
             return Some(game);
         }
         if let Ok(line) = fs::read_to_string(root.join("game-dir.txt")) {
-            let path = Path::new(line.trim_start_matches('\u{feff}').trim().trim_matches('"'));
-            if let Some(game) = game_dir(&root.join(path)) {
+            if let Some(game) = game_dir_hint(root, &line) {
                 return Some(game);
+            }
+        }
+    }
+    for root in mods.ancestors().take(4) {
+        if let Ok(line) = fs::read_to_string(root.join("larp-game-dir.txt")) {
+            if let Some(game) = game_dir_hint(root, &line) {
+                return Some(game);
+            }
+        }
+    }
+    for var in ["LARP_GAME_DIR", "DARNER_GAME_DIR"] {
+        if let Some(val) = get_env(var) {
+            let trimmed = val.trim_start_matches('\u{feff}').trim().trim_matches('"');
+            if Path::new(trimmed).is_absolute() {
+                if let Some(game) = game_dir_hint(Path::new(""), trimmed) {
+                    return Some(game);
+                }
             }
         }
     }
@@ -693,6 +737,8 @@ impl Search {
                 "vilauncher",
                 "mandyhub",
                 "winmac",
+                "cointosser",
+                "lmb",
             ]
             .iter()
             .any(|tag| name.contains(tag))
@@ -969,8 +1015,10 @@ impl Search {
 
             for var in [
                 "LARP_MODS_DIR",
+                "LARP_GAME_DIR",
                 "VICTORY_HOME",
                 "DARNER_HOME",
+                "DARNER_GAME_DIR",
                 "GTA6_EXE_PATH",
             ] {
                 if let Some(path) = env::var_os(var)
@@ -1841,5 +1889,89 @@ mod tests {
         assert_eq!(resolve_wine_path(prefix, "/home/../escape"), None);
         assert_eq!(resolve_wine_path(prefix, "relative/path"), None);
         assert_eq!(resolve_wine_path(prefix, ""), None);
+    }
+
+    #[test]
+    fn associated_game_prefers_game_dir_txt_over_larp_and_env() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods = temp.path().join("launcher/mods");
+        let game_primary = temp.path().join("game-primary");
+        let game_larp = temp.path().join("game-larp");
+        let game_env = temp.path().join("game-env");
+        for dir in [&mods, &game_primary, &game_larp, &game_env] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [&game_primary, &game_larp, &game_env] {
+            fs::write(dir.join(GAME), []).unwrap();
+        }
+
+        // Write larp-game-dir.txt with exe path closer to mods, and game-dir.txt on parent.
+        let larp_exe = game_larp.join("Game_Scarlett_Master.EXE");
+        fs::write(
+            mods.join("larp-game-dir.txt"),
+            format!("\u{feff}\"{}\"\r\n", larp_exe.display()),
+        )
+        .unwrap();
+        let env_lookup =
+            |var: &str| (var == "LARP_GAME_DIR").then(|| game_env.to_string_lossy().into_owned());
+        // Without game-dir.txt, larp-game-dir.txt wins over env and strips exe filename.
+        assert_eq!(
+            associated_game_with_env(&mods, env_lookup),
+            Some(game_larp.clone())
+        );
+
+        // Once game-dir.txt exists on an ancestor, it takes highest precedence.
+        fs::write(
+            temp.path().join("launcher/game-dir.txt"),
+            format!("{}\n", game_primary.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            associated_game_with_env(&mods, env_lookup),
+            Some(game_primary)
+        );
+    }
+
+    #[test]
+    fn associated_game_falls_back_to_larp_and_darner_env_vars() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods = temp.path().join("standalone/mods");
+        let game_larp = temp.path().join("game-larp");
+        let game_darner = temp.path().join("game-darner");
+        for dir in [&mods, &game_larp, &game_darner] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(game_larp.join(GAME), []).unwrap();
+        fs::write(game_darner.join(GAME), []).unwrap();
+
+        let no_env = |_: &str| None;
+        assert_eq!(associated_game_with_env(&mods, no_env), None);
+
+        let larp_env = |var: &str| {
+            (var == "LARP_GAME_DIR").then(|| {
+                format!(
+                    "\"{}\"",
+                    game_larp.join("Game_Scarlett_Master.EXE").display()
+                )
+            })
+        };
+        assert_eq!(associated_game_with_env(&mods, larp_env), Some(game_larp));
+
+        let darner_env = |var: &str| {
+            (var == "DARNER_GAME_DIR").then(|| game_darner.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            associated_game_with_env(&mods, darner_env),
+            Some(game_darner)
+        );
+    }
+
+    #[test]
+    fn associated_game_rejects_relative_env_var() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods = temp.path().join("standalone/mods");
+        fs::create_dir_all(&mods).unwrap();
+        let rel_env = |var: &str| (var == "LARP_GAME_DIR").then(|| "relative/game".to_string());
+        assert_eq!(associated_game_with_env(&mods, rel_env), None);
     }
 }

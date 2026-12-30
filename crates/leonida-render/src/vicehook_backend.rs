@@ -15,7 +15,7 @@ use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, RenderBackend};
 use leonida_core::i18n::Locale;
 use leonida_core::placement::{Bounds, LyricsAlign, LyricsViewport, RadioViewport};
 use leonida_core::snapshot::{HudSnapshot, LyricsPanelState};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 use windows::core::{s, w, Interface};
@@ -569,6 +569,8 @@ impl Drop for ComGuard {
     }
 }
 
+const DEFERRED_RELEASE_FRAMES: u8 = 8;
+
 pub struct VicehookRenderer<O: VicehookTextureOps> {
     ops: O,
     wic: IWICImagingFactory,
@@ -576,6 +578,7 @@ pub struct VicehookRenderer<O: VicehookTextureOps> {
     text: TextEngine,
     display: DisplayColorInfo,
     slots: HashMap<SlotKey, TextureSlot>,
+    deferred_releases: VecDeque<(i32, u8)>,
     overhead_animator: OverheadAnimator,
     start_time: Instant,
     width: u32,
@@ -617,6 +620,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             text,
             display: DisplayColorInfo::sdr(),
             slots: HashMap::new(),
+            deferred_releases: VecDeque::new(),
             overhead_animator: OverheadAnimator::default(),
             start_time: Instant::now(),
             width: width.max(1),
@@ -737,11 +741,11 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             }
         }
         let pixels = self.rasterize_slot(w, h, draw)?;
-        // Always release and recreate on actual content changes rather than calling
+        // Always queue release and recreate on actual content changes rather than calling
         // `setTexturePixels` in place: some host ViceHook builds return true without
         // re-uploading the GPU texture, freezing same-size updates like settings edits.
-        if let Some(slot) = self.slots.get_mut(&key) {
-            self.ops.release_texture(slot.texture_id);
+        if let Some(old_id) = self.slots.get(&key).map(|slot| slot.texture_id) {
+            self.queue_release(old_id);
         }
         let Some(tex_id) = self
             .ops
@@ -762,6 +766,26 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         Ok(Some((tex_id, w, h)))
     }
 
+    fn queue_release(&mut self, texture_id: i32) {
+        self.deferred_releases
+            .push_back((texture_id, DEFERRED_RELEASE_FRAMES));
+    }
+
+    fn drain_deferred_releases(&mut self) {
+        for (_, remaining) in &mut self.deferred_releases {
+            *remaining = remaining.saturating_sub(1);
+        }
+        while self
+            .deferred_releases
+            .front()
+            .is_some_and(|(_, rem)| *rem == 0)
+        {
+            if let Some((tex_id, _)) = self.deferred_releases.pop_front() {
+                self.ops.release_texture(tex_id);
+            }
+        }
+    }
+
     fn release_inactive(&mut self, active: &HashSet<SlotKey>) {
         let stale: Vec<SlotKey> = self
             .slots
@@ -771,7 +795,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
             .collect();
         for key in stale {
             if let Some(slot) = self.slots.remove(&key) {
-                self.ops.release_texture(slot.texture_id);
+                self.queue_release(slot.texture_id);
             }
         }
     }
@@ -793,6 +817,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
         dt_sec: f32,
         elapsed_sec: f32,
     ) -> Result<()> {
+        self.drain_deferred_releases();
         self.text.outline = cfg.render.outline;
         let mut active = HashSet::new();
         if self.width < 16 || self.height < 16 {
@@ -1035,7 +1060,7 @@ impl<O: VicehookTextureOps> VicehookRenderer<O> {
                 self.width.hash(&mut hasher);
                 self.height.hash(&mut hasher);
                 if police_view.pulsing() {
-                    ((elapsed_sec * 15.0).floor() as i64).hash(&mut hasher);
+                    ((elapsed_sec * 4.0).floor() as i64).hash(&mut hasher);
                 }
                 let hash = hasher.finish();
                 let anchor = police_view.anchor();
@@ -1413,6 +1438,9 @@ impl VicehookRenderer<OffscreenTextureOps> {
 
 impl<O: VicehookTextureOps> Drop for VicehookRenderer<O> {
     fn drop(&mut self) {
+        while let Some((tex_id, _)) = self.deferred_releases.pop_front() {
+            self.ops.release_texture(tex_id);
+        }
         let keys: Vec<SlotKey> = self.slots.keys().copied().collect();
         for key in keys {
             if let Some(slot) = self.slots.remove(&key) {
@@ -1966,13 +1994,21 @@ mod tests {
         snap.settings = Some(settings.view(&cfg, "zh-Hans", &channels));
         renderer.render_frame(&snap, &cfg, 0.016)?;
         assert_eq!(renderer.ops().creates, 2);
-        assert_eq!(renderer.ops().releases, 1);
+        assert_eq!(renderer.ops().releases, 0);
+        assert_eq!(renderer.deferred_releases.len(), 1);
         assert_eq!(renderer.ops().updates, 0);
 
         // Idle frame with unchanged selection reuses cached texture with zero uploads.
         renderer.render_frame(&snap, &cfg, 0.016)?;
         assert_eq!(renderer.ops().creates, 2);
         assert_eq!(renderer.ops().updates, 0);
+
+        // Remaining grace-period ticks drain the deferred release cleanly.
+        for _ in 1..DEFERRED_RELEASE_FRAMES {
+            renderer.render_frame(&snap, &cfg, 0.016)?;
+        }
+        assert_eq!(renderer.ops().releases, 1);
+        assert!(renderer.deferred_releases.is_empty());
         Ok(())
     }
 
@@ -2422,6 +2458,101 @@ mod tests {
         let moved = renderer.render_and_composite_rgba(&snap, &cfg, 0.016, 0.1, bg)?;
         assert_eq!(count_nonbg_pixels(&moved, 1920, 20..420, 160..320, bg), 0);
         assert!(count_nonbg_pixels(&moved, 1920, 1050..1500, 530..820, bg) > 200);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_texture_release_waits_for_grace_period_and_flushes_on_drop() -> Result<()> {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingOps {
+            next_id: i32,
+            released: Arc<Mutex<Vec<i32>>>,
+        }
+
+        impl VicehookTextureOps for RecordingOps {
+            fn create_texture_from_pixels(
+                &mut self,
+                _bgra: &[u32],
+                _width: i32,
+                _height: i32,
+            ) -> Option<i32> {
+                self.next_id += 1;
+                Some(self.next_id)
+            }
+
+            fn set_texture_pixels(
+                &mut self,
+                _texture: i32,
+                _bgra: &[u32],
+                _width: i32,
+                _height: i32,
+            ) -> bool {
+                true
+            }
+
+            fn release_texture(&mut self, texture: i32) {
+                self.released.lock().unwrap().push(texture);
+            }
+
+            fn draw_image(
+                &mut self,
+                _texture: i32,
+                _x: f32,
+                _y: f32,
+                _w: f32,
+                _h: f32,
+                _opacity: f32,
+            ) {
+            }
+        }
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let released = Arc::new(Mutex::new(Vec::new()));
+        let cfg = LeonidaConfig::default();
+        let mut renderer = VicehookRenderer::new(
+            RecordingOps {
+                next_id: 0,
+                released: Arc::clone(&released),
+            },
+            1920,
+            1080,
+            &cfg,
+        )?;
+        let mut snap = HudSnapshot {
+            visible: true,
+            probe_status: Some("status-1".into()),
+            ..Default::default()
+        };
+
+        // Frame 0: creates texture #1.
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert!(released.lock().unwrap().is_empty());
+
+        // Trigger replacement: creates texture #2 and queues #1 for deferred release.
+        snap.probe_status = Some("status-2".into());
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert!(released.lock().unwrap().is_empty());
+
+        // For DEFERRED_RELEASE_FRAMES - 1 subsequent ticks, #1 must remain unreleased.
+        for _ in 0..(DEFERRED_RELEASE_FRAMES - 1) {
+            renderer.render_frame(&snap, &cfg, 0.016)?;
+            assert!(released.lock().unwrap().is_empty());
+        }
+
+        // On the DEFERRED_RELEASE_FRAMES-th subsequent tick, #1 is released.
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert_eq!(*released.lock().unwrap(), vec![1]);
+
+        // Queue #2 via inactive slot and drop before grace period expires: Drop must flush #2.
+        snap.probe_status = None;
+        renderer.render_frame(&snap, &cfg, 0.016)?;
+        assert_eq!(*released.lock().unwrap(), vec![1]);
+
+        drop(renderer);
+        assert_eq!(*released.lock().unwrap(), vec![1, 2]);
         Ok(())
     }
 }

@@ -13,14 +13,14 @@ use leonida_core::config::{LeonidaConfig, RenderBackend};
 use leonida_core::snapshot::HudSnapshot;
 use parking_lot::{Mutex, RwLock};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{
@@ -44,6 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const OVERLAY_CLASS_NAME: PCWSTR = w!("LeonidaSubDCompOverlay");
+const HUD_ANIM_INTERVAL: Duration = Duration::from_millis(250);
+const STOP_JOIN_TIMEOUT_MS: u32 = 1500;
+const SHOW_SETTLE_GRACE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Default)]
 pub struct OverlayHostOptions {
@@ -145,7 +148,12 @@ impl OverlayRenderer {
     fn set_visual_attached(&mut self, attached: bool) -> Result<()> {
         match self {
             Self::DComp(r) => r.set_visual_attached(attached),
-            Self::Layered(_) => Ok(()),
+            Self::Layered(r) => {
+                if !attached {
+                    r.reset_animations();
+                }
+                Ok(())
+            }
         }
     }
 
@@ -247,6 +255,7 @@ struct OverlayThreadArgs {
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd_slot: Arc<AtomicUsize>,
     active_backend_slot: Arc<AtomicU8>,
+    submit_gen: Arc<AtomicU64>,
     alive: Arc<AtomicBool>,
     options: OverlayHostOptions,
     init_tx: mpsc::Sender<Result<OverlayInitReport>>,
@@ -261,6 +270,7 @@ pub struct OverlayHost {
     stop_flag: Arc<AtomicBool>,
     overlay_hwnd: Arc<AtomicUsize>,
     active_backend: Arc<AtomicU8>,
+    submit_gen: Arc<AtomicU64>,
     alive: Arc<AtomicBool>,
     init_report: OverlayInitReport,
     thread: Option<ThreadHandle>,
@@ -276,6 +286,7 @@ impl OverlayHost {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let overlay_hwnd = Arc::new(AtomicUsize::new(0));
         let active_backend = Arc::new(AtomicU8::new(encode_backend(RenderBackend::Auto)));
+        let submit_gen = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(false));
         let feedback = Arc::new(Mutex::new(FrameFeedback::default()));
         let (tx, rx) = mpsc::channel::<Result<OverlayInitReport>>();
@@ -287,6 +298,7 @@ impl OverlayHost {
             stop_flag: Arc::clone(&stop_flag),
             overlay_hwnd_slot: Arc::clone(&overlay_hwnd),
             active_backend_slot: Arc::clone(&active_backend),
+            submit_gen: Arc::clone(&submit_gen),
             alive: Arc::clone(&alive),
             options,
             init_tx: tx,
@@ -341,6 +353,7 @@ impl OverlayHost {
             stop_flag,
             overlay_hwnd,
             active_backend,
+            submit_gen,
             alive,
             init_report,
             thread: Some(handle),
@@ -369,11 +382,14 @@ impl OverlayHost {
     }
 
     pub fn submit(&self, snap: HudSnapshot, preview: bool, force_dump: bool) {
-        let mut frame = self.snapshot.write();
-        *frame = snap;
-        let mut feedback = self.feedback.lock();
-        feedback.preview = preview;
-        feedback.dump |= force_dump;
+        {
+            let mut frame = self.snapshot.write();
+            *frame = snap;
+            let mut feedback = self.feedback.lock();
+            feedback.preview = preview;
+            feedback.dump |= force_dump;
+        }
+        self.submit_gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn take_feedback(&self) -> (Option<PresentedPolice>, Option<String>) {
@@ -408,10 +424,21 @@ impl OverlayHost {
     }
 
     pub fn stop(&mut self) {
+        let raw = self.overlay_hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = ShowWindowAsync(HWND(raw as *mut _), SW_HIDE);
+            }
+        }
         self.signal_stop_nonblocking();
         if let Some(handle) = self.thread.take() {
             unsafe {
-                let _ = WaitForSingleObject(handle.0, INFINITE);
+                let wait = WaitForSingleObject(handle.0, STOP_JOIN_TIMEOUT_MS);
+                if wait == WAIT_TIMEOUT {
+                    self.feedback.lock().error = Some(format!(
+                        "OverlayHost::stop timed out after {STOP_JOIN_TIMEOUT_MS} ms waiting for overlay thread"
+                    ));
+                }
                 let _ = CloseHandle(handle.0);
             }
         }
@@ -502,6 +529,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         stop_flag,
         overlay_hwnd_slot,
         active_backend_slot,
+        submit_gen,
         alive,
         options,
         init_tx,
@@ -599,12 +627,15 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
     let mut next_retry = start_time;
     let mut last_display_check = start_time;
     let mut is_shown = false;
+    let mut last_show_request: Option<Instant> = None;
+    let mut externally_hidden_at_gen: Option<u64> = None;
     let mut target_eligible = options.target_hwnd == 0;
     let mut last_hud_content = None;
     let mut last_lyrics_content = None;
     let mut last_rendered_visible = false;
     let mut last_had_hud_content = false;
     let mut last_had_lyrics = false;
+    let mut force_hud_redraw = false;
     let mut last_rect_check = start_time - Duration::from_secs(1);
     let mut presented = PresentedPolice::default();
     let mut dump_pending = false;
@@ -635,64 +666,104 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         let cfg = config.read().clone();
         let desired_requested = options.backend_override.unwrap_or(cfg.render.backend);
         if desired_requested != active_requested {
-            active_requested = desired_requested;
             let candidates: Vec<RenderBackend> =
                 crate::vicehook_backend::backend_fallback_chain(desired_requested, &probe)
                     .into_iter()
                     .filter(|&b| b != RenderBackend::Vicehook)
                     .collect();
             let first_candidate = candidates.first().copied().unwrap_or(RenderBackend::Dcomp);
-            if first_candidate != active_backend {
-                current = None;
-                is_shown = false;
-                last_hud_content = None;
-                last_lyrics_content = None;
-                last_had_lyrics = false;
-                overlay_hwnd_slot.store(0, Ordering::Release);
-                destroy_overlay_window(hwnd, class_module);
-                report_draw(PresentedPolice::default(), false);
-                let mut switched = None;
-                let mut last_err = None;
-                for candidate in candidates {
-                    let (new_hwnd, new_mod) =
-                        match create_overlay_window(last_rect, options.target_hwnd, candidate) {
+            if first_candidate == active_backend {
+                active_requested = desired_requested;
+            } else {
+                let in_place_dcomp_switch = matches!(
+                    (active_backend, first_candidate),
+                    (RenderBackend::Dcomp, RenderBackend::SingleSwapchain)
+                        | (RenderBackend::SingleSwapchain, RenderBackend::Dcomp)
+                );
+                if in_place_dcomp_switch {
+                    let switch_result = match current.as_mut() {
+                        Some(OverlayRenderer::DComp(r)) => r.set_single_swapchain(
+                            first_candidate == RenderBackend::SingleSwapchain,
+                        ),
+                        _ => Ok(()),
+                    };
+                    match switch_result {
+                        Ok(()) => {
+                            active_requested = desired_requested;
+                            active_backend = first_candidate;
+                            active_backend_slot
+                                .store(encode_backend(first_candidate), Ordering::Release);
+                            last_hud_content = None;
+                            last_lyrics_content = None;
+                            force_hud_redraw = true;
+                        }
+                        Err(err) => {
+                            report_error(&err);
+                            if OverlayRenderer::device_lost(&err) {
+                                current = None;
+                            }
+                        }
+                    }
+                } else {
+                    active_requested = desired_requested;
+                    current = None;
+                    is_shown = false;
+                    last_show_request = None;
+                    externally_hidden_at_gen = None;
+                    last_hud_content = None;
+                    last_lyrics_content = None;
+                    last_had_hud_content = false;
+                    last_had_lyrics = false;
+                    force_hud_redraw = false;
+                    overlay_hwnd_slot.store(0, Ordering::Release);
+                    destroy_overlay_window(hwnd, class_module);
+                    report_draw(PresentedPolice::default(), false);
+                    let mut switched = None;
+                    let mut last_err = None;
+                    for candidate in candidates {
+                        let (new_hwnd, new_mod) = match create_overlay_window(
+                            last_rect,
+                            options.target_hwnd,
+                            candidate,
+                        ) {
                             Ok(v) => v,
                             Err(err) => {
                                 last_err = Some(err);
                                 continue;
                             }
                         };
-                    match OverlayRenderer::new(
-                        new_hwnd,
-                        last_rect,
-                        &cfg,
-                        options.force_sdr,
-                        candidate,
-                    ) {
-                        Ok(new_renderer) => {
-                            switched = Some((new_hwnd, new_mod, new_renderer, candidate));
-                            break;
-                        }
-                        Err(err) => {
-                            destroy_overlay_window(new_hwnd, new_mod);
-                            last_err = Some(err);
+                        match OverlayRenderer::new(
+                            new_hwnd,
+                            last_rect,
+                            &cfg,
+                            options.force_sdr,
+                            candidate,
+                        ) {
+                            Ok(new_renderer) => {
+                                switched = Some((new_hwnd, new_mod, new_renderer, candidate));
+                                break;
+                            }
+                            Err(err) => {
+                                destroy_overlay_window(new_hwnd, new_mod);
+                                last_err = Some(err);
+                            }
                         }
                     }
-                }
-                if let Some((new_hwnd, new_mod, new_renderer, chosen)) = switched {
-                    hwnd = new_hwnd;
-                    class_module = new_mod;
-                    display_hz = new_renderer.display_refresh_hz(last_rect);
-                    current = Some(new_renderer);
-                    active_backend = chosen;
-                    active_backend_slot.store(encode_backend(chosen), Ordering::Release);
-                    overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
-                    next_retry = Instant::now();
-                } else {
-                    if let Some(err) = last_err {
-                        report_error(&err);
+                    if let Some((new_hwnd, new_mod, new_renderer, chosen)) = switched {
+                        hwnd = new_hwnd;
+                        class_module = new_mod;
+                        display_hz = new_renderer.display_refresh_hz(last_rect);
+                        current = Some(new_renderer);
+                        active_backend = chosen;
+                        active_backend_slot.store(encode_backend(chosen), Ordering::Release);
+                        overlay_hwnd_slot.store(hwnd.0 as usize, Ordering::Release);
+                        next_retry = Instant::now();
+                    } else {
+                        if let Some(err) = last_err {
+                            report_error(&err);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
         }
@@ -734,6 +805,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                         last_rect = rect;
                         last_hud_content = None;
                         last_lyrics_content = None;
+                        force_hud_redraw = true;
                     }
                     if let Some(r) = current.as_mut() {
                         display_hz = r.display_refresh_hz(rect);
@@ -756,7 +828,9 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                     let _ = ShowWindowAsync(hwnd, SW_HIDE);
                 }
                 is_shown = false;
+                last_show_request = None;
             }
+            externally_hidden_at_gen = None;
             if target_eligible && now >= next_retry {
                 current =
                     OverlayRenderer::new(hwnd, last_rect, &cfg, options.force_sdr, active_backend)
@@ -778,6 +852,7 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
             continue;
         };
 
+        let cur_gen = submit_gen.load(Ordering::Acquire);
         let (snap, preview) = {
             let frame = snapshot.read();
             let snap = frame.clone();
@@ -790,117 +865,234 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
         let has_lyrics = renderer.has_active_lyrics(&snap, &cfg);
         let has_overhead = renderer.has_active_overhead(&snap, &cfg);
         let hud_animating = renderer.has_active_hud_animations(&snap, &cfg);
-        let want_window_visible = should_show_overlay(
-            target_eligible,
-            &snap,
-            &cfg,
-            has_hud_content,
-            has_lyrics,
-            has_overhead,
-            hud_animating,
-        );
+        let window_eligible = is_window_eligible(target_eligible, &snap, &cfg);
         let actually_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
-        if want_window_visible != is_shown || (want_window_visible && !actually_visible) {
-            if let Err(err) = renderer.set_visual_attached(want_window_visible) {
-                report_error(&err);
-            }
-            unsafe {
-                let _ = ShowWindowAsync(
-                    hwnd,
-                    if want_window_visible {
-                        SW_SHOWNOACTIVATE
-                    } else {
-                        SW_HIDE
-                    },
-                );
-            }
-            is_shown = want_window_visible;
-            last_hud_content = None;
-            last_lyrics_content = None;
-        }
 
-        // ShowWindowAsync may still be queued, or the pause watchdog may have hidden the HWND.
-        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        if !window_eligible {
+            externally_hidden_at_gen = None;
+            if is_shown || actually_visible {
+                if let Err(err) = renderer.set_visual_attached(false) {
+                    report_error(&err);
+                }
+                unsafe {
+                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
+                }
+                is_shown = false;
+                last_show_request = None;
+                last_hud_content = None;
+                last_lyrics_content = None;
+                last_rendered_visible = false;
+                last_had_hud_content = false;
+                last_had_lyrics = false;
+                force_hud_redraw = false;
+            }
             report_draw(
                 PresentedPolice {
                     preview,
                     ..Default::default()
                 },
-                !is_shown && std::mem::take(&mut dump_pending),
+                std::mem::take(&mut dump_pending),
             );
-            last_hud_content = None;
-            last_lyrics_content = None;
-            pacer.sleep(Duration::from_millis(if is_shown { 16 } else { 25 }));
+            pacer.sleep(Duration::from_millis(25));
             continue;
         }
-        if is_shown {
-            let lyrics_hash = crate::dcomp::lyrics_content_hash(&snap, &cfg);
-            let lyrics_dirty =
-                lyrics_hash != last_lyrics_content || (lyrics_hash.is_none() && has_lyrics);
-            let hud_dirty = dump_pending
-                || hud_content != last_hud_content
-                || snap.visible != last_rendered_visible
-                || has_hud_content != last_had_hud_content
-                || has_lyrics != last_had_lyrics;
-            let hud_anim_due = hud_animating && (now - last_hud_frame) >= Duration::from_millis(66);
-            let plan = frame_update_plan(hud_dirty || hud_anim_due, lyrics_dirty, has_overhead);
 
-            if plan.any() {
-                let frame_start = Instant::now();
-                let mut lost = false;
-                let mut hud_presented = false;
+        let lyrics_hash = crate::dcomp::lyrics_content_hash(&snap, &cfg);
+        let show_settled =
+            last_show_request.is_none_or(|t| now.saturating_duration_since(t) >= SHOW_SETTLE_GRACE);
+        let show_action = evaluate_show_state(
+            is_shown,
+            actually_visible,
+            show_settled,
+            cur_gen,
+            &mut externally_hidden_at_gen,
+        );
+        match show_action {
+            ShowAction::SuppressExternalHide => {
+                if let Err(err) = renderer.set_visual_attached(false) {
+                    report_error(&err);
+                }
+                is_shown = false;
+                last_show_request = None;
+                last_hud_content = None;
+                last_lyrics_content = None;
+                last_rendered_visible = false;
+                last_had_hud_content = false;
+                last_had_lyrics = false;
+                force_hud_redraw = false;
+                report_draw(
+                    PresentedPolice {
+                        preview,
+                        ..Default::default()
+                    },
+                    std::mem::take(&mut dump_pending),
+                );
+                pacer.sleep(Duration::from_millis(25));
+                continue;
+            }
+            ShowAction::WaitWhileExternallyHidden => {
+                report_draw(
+                    PresentedPolice {
+                        preview,
+                        ..Default::default()
+                    },
+                    std::mem::take(&mut dump_pending),
+                );
+                pacer.sleep(Duration::from_millis(25));
+                continue;
+            }
+            ShowAction::DrawAndShow | ShowAction::StayShown => {}
+        }
 
-                match renderer {
-                    OverlayRenderer::DComp(r) if !r.is_single_swapchain() => {
-                        if plan.overhead {
-                            let dt_overhead =
-                                (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
-                            last_overhead_frame = now;
-                            if let Err(err) = r.update_overhead_only(&snap, &cfg, dt_overhead) {
+        if show_action == ShowAction::DrawAndShow {
+            // Render or clear to transparent BEFORE attaching the visual and showing the HWND
+            // so a newly shown overlay never exposes stale swapchain contents.
+            let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+            let dt_overhead = (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
+            let elapsed_sec = (now - start_time).as_secs_f32();
+            let mut lost = false;
+            let mut ready = false;
+
+            match renderer {
+                OverlayRenderer::DComp(r) if !r.is_single_swapchain() => {
+                    if let Err(err) = r.update_overhead_only(&snap, &cfg, dt_overhead) {
+                        report_error(&err);
+                        if OverlayRenderer::device_lost(&err) {
+                            lost = true;
+                        }
+                    }
+                    if !lost {
+                        if let Err(err) = r.update_lyrics_only(&snap, &cfg) {
+                            report_error(&err);
+                            if OverlayRenderer::device_lost(&err) {
+                                lost = true;
+                            }
+                        }
+                    }
+                    if !lost {
+                        match r
+                            .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
+                            .inspect_err(report_error)
+                        {
+                            Ok(true) => ready = true,
+                            Ok(false) => {}
+                            Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                            Err(_) => {}
+                        }
+                    }
+                }
+                OverlayRenderer::DComp(r) => {
+                    match r
+                        .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
+                        .inspect_err(report_error)
+                    {
+                        Ok(true) => ready = true,
+                        Ok(false) => {}
+                        Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                        Err(_) => {}
+                    }
+                }
+                OverlayRenderer::Layered(r) => {
+                    match r
+                        .render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec)
+                        .inspect_err(report_error)
+                    {
+                        Ok(true) => ready = true,
+                        Ok(false) => {}
+                        Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                        Err(_) => {}
+                    }
+                }
+            }
+
+            if lost {
+                current = None;
+                continue;
+            }
+            if !ready {
+                pacer.sleep(Duration::from_millis(4));
+                continue;
+            }
+
+            if let Err(err) = renderer.set_visual_attached(true) {
+                report_error(&err);
+                if OverlayRenderer::device_lost(&err) {
+                    current = None;
+                    continue;
+                }
+            }
+            unsafe {
+                let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+            }
+            is_shown = true;
+            last_show_request = Some(now);
+            last_hud_frame = now;
+            last_overhead_frame = now;
+            last_hud_content = hud_content;
+            last_lyrics_content = lyrics_hash;
+            last_rendered_visible = snap.visible;
+            last_had_hud_content = has_hud_content;
+            last_had_lyrics = has_lyrics;
+            force_hud_redraw = false;
+            report_draw(
+                PresentedPolice::from_frame(&snap, &cfg, preview),
+                std::mem::take(&mut dump_pending),
+            );
+            pacer.sleep(Duration::from_millis(16));
+            continue;
+        }
+
+        let lyrics_dirty =
+            lyrics_hash != last_lyrics_content || (lyrics_hash.is_none() && has_lyrics);
+        let is_multi_visual_dcomp = matches!(
+            renderer,
+            OverlayRenderer::DComp(r) if !r.is_single_swapchain()
+        );
+        let hud_dirty = force_hud_redraw
+            || dump_pending
+            || hud_content != last_hud_content
+            || snap.visible != last_rendered_visible
+            || has_hud_content != last_had_hud_content
+            || (!is_multi_visual_dcomp && has_lyrics != last_had_lyrics);
+        let hud_anim_due = hud_animating && (now - last_hud_frame) >= HUD_ANIM_INTERVAL;
+        let plan = frame_update_plan(hud_dirty || hud_anim_due, lyrics_dirty, has_overhead);
+
+        if plan.any() {
+            let frame_start = Instant::now();
+            let mut lost = false;
+            let mut hud_presented = false;
+
+            match renderer {
+                OverlayRenderer::DComp(r) if !r.is_single_swapchain() => {
+                    if plan.overhead {
+                        let dt_overhead =
+                            (now - last_overhead_frame).as_secs_f32().clamp(0.001, 0.1);
+                        last_overhead_frame = now;
+                        if let Err(err) = r.update_overhead_only(&snap, &cfg, dt_overhead) {
+                            report_error(&err);
+                            if OverlayRenderer::device_lost(&err) {
+                                lost = true;
+                            }
+                        }
+                    }
+
+                    if !lost && plan.lyrics {
+                        match r.update_lyrics_only(&snap, &cfg) {
+                            Ok(_) => {
+                                last_lyrics_content = lyrics_hash;
+                                last_had_lyrics = has_lyrics;
+                            }
+                            Err(err) => {
                                 report_error(&err);
+                                last_lyrics_content = None;
                                 if OverlayRenderer::device_lost(&err) {
                                     lost = true;
                                 }
                             }
                         }
-
-                        if !lost && plan.lyrics {
-                            match r.update_lyrics_only(&snap, &cfg) {
-                                Ok(_) => {
-                                    last_lyrics_content = lyrics_hash;
-                                    last_had_lyrics = has_lyrics;
-                                }
-                                Err(err) => {
-                                    report_error(&err);
-                                    last_lyrics_content = None;
-                                    if OverlayRenderer::device_lost(&err) {
-                                        lost = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if !lost && plan.hud {
-                            let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
-                            let elapsed_sec = (now - start_time).as_secs_f32();
-                            match r
-                                .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
-                                .inspect_err(report_error)
-                            {
-                                Ok(true) => {
-                                    hud_presented = true;
-                                    last_hud_frame = now;
-                                    last_hud_content = hud_content;
-                                    last_rendered_visible = snap.visible;
-                                    last_had_hud_content = has_hud_content;
-                                    last_had_lyrics = has_lyrics;
-                                }
-                                Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
-                                _ => last_hud_content = None,
-                            }
-                        }
                     }
-                    OverlayRenderer::DComp(r) => {
+
+                    if !lost && plan.hud {
                         let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
                         let elapsed_sec = (now - start_time).as_secs_f32();
                         match r
@@ -909,77 +1101,97 @@ fn run_overlay_thread_inner(args: OverlayThreadArgs) {
                         {
                             Ok(true) => {
                                 hud_presented = true;
+                                force_hud_redraw = false;
                                 last_hud_frame = now;
-                                last_overhead_frame = now;
                                 last_hud_content = hud_content;
-                                last_lyrics_content = lyrics_hash;
                                 last_rendered_visible = snap.visible;
                                 last_had_hud_content = has_hud_content;
                                 last_had_lyrics = has_lyrics;
                             }
                             Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
-                            _ => {
-                                last_hud_content = None;
-                                last_lyrics_content = None;
-                            }
-                        }
-                    }
-                    OverlayRenderer::Layered(r) => {
-                        let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
-                        let elapsed_sec = (now - start_time).as_secs_f32();
-                        match r
-                            .render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec)
-                            .inspect_err(report_error)
-                        {
-                            Ok(true) => {
-                                hud_presented = true;
-                                last_hud_frame = now;
-                                last_overhead_frame = now;
-                                last_hud_content = hud_content;
-                                last_lyrics_content = lyrics_hash;
-                                last_rendered_visible = snap.visible;
-                                last_had_hud_content = has_hud_content;
-                                last_had_lyrics = has_lyrics;
-                            }
-                            Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
-                            _ => {
-                                last_hud_content = None;
-                                last_lyrics_content = None;
-                            }
+                            _ => last_hud_content = None,
                         }
                     }
                 }
+                OverlayRenderer::DComp(r) => {
+                    let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                    let elapsed_sec = (now - start_time).as_secs_f32();
+                    match r
+                        .render_hud_frame(&snap, &cfg, dt_hud, elapsed_sec)
+                        .inspect_err(report_error)
+                    {
+                        Ok(true) => {
+                            hud_presented = true;
+                            force_hud_redraw = false;
+                            last_hud_frame = now;
+                            last_overhead_frame = now;
+                            last_hud_content = hud_content;
+                            last_lyrics_content = lyrics_hash;
+                            last_rendered_visible = snap.visible;
+                            last_had_hud_content = has_hud_content;
+                            last_had_lyrics = has_lyrics;
+                        }
+                        Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                        _ => {
+                            last_hud_content = None;
+                            last_lyrics_content = None;
+                        }
+                    }
+                }
+                OverlayRenderer::Layered(r) => {
+                    let dt_hud = (now - last_hud_frame).as_secs_f32().clamp(0.001, 0.1);
+                    let elapsed_sec = (now - start_time).as_secs_f32();
+                    match r
+                        .render_frame(hwnd, last_rect, &snap, &cfg, dt_hud, elapsed_sec)
+                        .inspect_err(report_error)
+                    {
+                        Ok(true) => {
+                            hud_presented = true;
+                            force_hud_redraw = false;
+                            last_hud_frame = now;
+                            last_overhead_frame = now;
+                            last_hud_content = hud_content;
+                            last_lyrics_content = lyrics_hash;
+                            last_rendered_visible = snap.visible;
+                            last_had_hud_content = has_hud_content;
+                            last_had_lyrics = has_lyrics;
+                        }
+                        Err(err) if OverlayRenderer::device_lost(&err) => lost = true,
+                        _ => {
+                            last_hud_content = None;
+                            last_lyrics_content = None;
+                        }
+                    }
+                }
+            }
 
-                if hud_presented {
-                    report_draw(
-                        PresentedPolice::from_frame(&snap, &cfg, preview),
-                        std::mem::take(&mut dump_pending),
-                    );
-                }
-                if lost {
-                    current = None;
-                } else {
-                    let max_allowed = if active_backend == RenderBackend::Layered {
-                        60
-                    } else {
-                        240
-                    };
-                    let cap_fps = if cfg.render.max_fps > 0 {
-                        cfg.render.max_fps.clamp(30, max_allowed)
-                    } else {
-                        display_hz.clamp(60, max_allowed)
-                    };
-                    let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
-                    let spent = frame_start.elapsed();
-                    if spent < target_dt {
-                        pacer.sleep(target_dt - spent);
-                    }
-                }
+            if hud_presented {
+                report_draw(
+                    PresentedPolice::from_frame(&snap, &cfg, preview),
+                    std::mem::take(&mut dump_pending),
+                );
+            }
+            if lost {
+                current = None;
             } else {
-                pacer.sleep(Duration::from_millis(16));
+                let max_allowed = if active_backend == RenderBackend::Layered {
+                    60
+                } else {
+                    240
+                };
+                let cap_fps = if cfg.render.max_fps > 0 {
+                    cfg.render.max_fps.clamp(30, max_allowed)
+                } else {
+                    display_hz.clamp(60, max_allowed)
+                };
+                let target_dt = Duration::from_secs_f64(1.0 / cap_fps as f64);
+                let spent = frame_start.elapsed();
+                if spent < target_dt {
+                    pacer.sleep(target_dt - spent);
+                }
             }
         } else {
-            pacer.sleep(Duration::from_millis(25));
+            pacer.sleep(Duration::from_millis(16));
         }
     }
 
@@ -1100,8 +1312,44 @@ fn frame_update_plan(hud_due: bool, has_lyrics: bool, has_overhead: bool) -> Fra
     }
 }
 
-fn should_show_overlay(
-    target_eligible: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowAction {
+    StayShown,
+    SuppressExternalHide,
+    WaitWhileExternallyHidden,
+    DrawAndShow,
+}
+
+fn evaluate_show_state(
+    is_shown: bool,
+    actually_visible: bool,
+    show_settled: bool,
+    cur_gen: u64,
+    externally_hidden_at_gen: &mut Option<u64>,
+) -> ShowAction {
+    if let Some(hidden_gen) = *externally_hidden_at_gen {
+        if cur_gen == hidden_gen {
+            return ShowAction::WaitWhileExternallyHidden;
+        }
+        *externally_hidden_at_gen = None;
+    }
+    if is_shown && !actually_visible && show_settled {
+        *externally_hidden_at_gen = Some(cur_gen);
+        return ShowAction::SuppressExternalHide;
+    }
+    if !is_shown {
+        ShowAction::DrawAndShow
+    } else {
+        ShowAction::StayShown
+    }
+}
+
+fn is_window_eligible(target_eligible: bool, snap: &HudSnapshot, cfg: &LeonidaConfig) -> bool {
+    target_eligible && (snap.settings.is_some() || (snap.visible && cfg.render.opacity > 0.01))
+}
+
+#[cfg(test)]
+fn has_overlay_content(
     snap: &HudSnapshot,
     cfg: &LeonidaConfig,
     has_hud_content: bool,
@@ -1109,11 +1357,10 @@ fn should_show_overlay(
     has_overhead: bool,
     hud_animating: bool,
 ) -> bool {
-    target_eligible
-        && (snap.settings.is_some()
-            || (snap.visible
-                && cfg.render.opacity > 0.01
-                && (has_hud_content || has_lyrics || has_overhead || hud_animating)))
+    snap.settings.is_some()
+        || (snap.visible
+            && cfg.render.opacity > 0.01
+            && (has_hud_content || has_lyrics || has_overhead || hud_animating))
 }
 
 #[cfg(test)]
@@ -1235,28 +1482,132 @@ mod tests {
     }
 
     #[test]
-    fn settings_panel_forces_overlay_visible_at_zero_opacity() {
+    fn window_eligibility_stays_true_during_content_gaps_and_hides_on_unfocus_or_pause() {
         let mut cfg = LeonidaConfig::default();
-        cfg.render.opacity = 0.0;
         let mut snap = HudSnapshot {
-            visible: false,
+            visible: true,
             ..Default::default()
         };
-        assert!(!should_show_overlay(
-            true, &snap, &cfg, false, false, false, false
+        // Active gameplay with no captions/lyrics/overhead: keep HWND shown & attached (no SW_HIDE blink)
+        assert!(is_window_eligible(true, &snap, &cfg));
+        assert!(!has_overlay_content(
+            &snap, &cfg, false, false, false, false
         ));
+        // Active gameplay with radio/police content
+        assert!(has_overlay_content(&snap, &cfg, true, false, false, false));
+
+        // Focus loss / minimized: hide HWND
+        assert!(!is_window_eligible(false, &snap, &cfg));
+
+        // Paused or globally hidden HUD: hide HWND
+        snap.visible = false;
+        assert!(!is_window_eligible(true, &snap, &cfg));
+
+        // Zero opacity with no settings panel: hide HWND
+        snap.visible = true;
+        cfg.render.opacity = 0.0;
+        assert!(!is_window_eligible(true, &snap, &cfg));
+        assert!(!has_overlay_content(&snap, &cfg, true, true, true, true));
+
+        // Settings panel forces window eligible even when HUD is hidden at zero opacity
+        snap.visible = false;
         let panel = Settings::default();
         snap.settings = Some(panel.view(&cfg, "en", &Default::default()));
-        assert!(should_show_overlay(
-            true, &snap, &cfg, true, false, false, false
-        ));
-        assert!(!should_show_overlay(
-            false, &snap, &cfg, true, false, false, false
-        ));
+        assert!(is_window_eligible(true, &snap, &cfg));
+        assert!(has_overlay_content(&snap, &cfg, true, false, false, false));
+        assert!(!is_window_eligible(false, &snap, &cfg));
+    }
+
+    #[test]
+    fn external_hide_stays_suppressed_until_submit_gen_advances() {
+        let mut hidden_gen = None;
+
+        // Initial show
+        assert_eq!(
+            evaluate_show_state(false, false, true, 10, &mut hidden_gen),
+            ShowAction::DrawAndShow
+        );
+        assert_eq!(hidden_gen, None);
+
+        // Before show settles, !actually_visible must neither re-show nor suppress
+        assert_eq!(
+            evaluate_show_state(true, false, false, 10, &mut hidden_gen),
+            ShowAction::StayShown
+        );
+        assert_eq!(hidden_gen, None);
+
+        // External SW_HIDE (e.g. PauseWatch) after show settled suppresses re-showing
+        assert_eq!(
+            evaluate_show_state(true, false, true, 10, &mut hidden_gen),
+            ShowAction::SuppressExternalHide
+        );
+        assert_eq!(hidden_gen, Some(10));
+
+        // Subsequent ticks with unchanged submit_gen keep overlay hidden
+        assert_eq!(
+            evaluate_show_state(false, false, true, 10, &mut hidden_gen),
+            ShowAction::WaitWhileExternallyHidden
+        );
+        assert_eq!(hidden_gen, Some(10));
+
+        // Once script fiber resumes and submits a fresh snapshot, overlay restores cleanly
+        assert_eq!(
+            evaluate_show_state(false, false, true, 11, &mut hidden_gen),
+            ShowAction::DrawAndShow
+        );
+        assert_eq!(hidden_gen, None);
+    }
+
+    static OVERLAY_WINDOW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn overlay_host_switches_dcomp_and_single_swapchain_in_place() {
+        let _guard = OVERLAY_WINDOW_TEST_LOCK.lock();
+        let snap = Arc::new(RwLock::new(HudSnapshot::default()));
+        let mut initial_cfg = LeonidaConfig::default();
+        initial_cfg.render.backend = RenderBackend::Dcomp;
+        let cfg = Arc::new(RwLock::new(initial_cfg));
+        let Ok(mut host) = OverlayHost::start(
+            snap,
+            Arc::clone(&cfg),
+            OverlayHostOptions {
+                target_hwnd: 0,
+                force_sdr: true,
+                backend_override: None,
+            },
+        ) else {
+            return;
+        };
+        if host.active_backend() != RenderBackend::Dcomp {
+            host.stop();
+            return;
+        }
+        let initial_hwnd = host.raw_hwnd();
+        assert_ne!(initial_hwnd, 0);
+
+        cfg.write().render.backend = RenderBackend::SingleSwapchain;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while host.active_backend() != RenderBackend::SingleSwapchain && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.active_backend(), RenderBackend::SingleSwapchain);
+        assert_eq!(host.raw_hwnd(), initial_hwnd);
+
+        cfg.write().render.backend = RenderBackend::Dcomp;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while host.active_backend() != RenderBackend::Dcomp && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.active_backend(), RenderBackend::Dcomp);
+        assert_eq!(host.raw_hwnd(), initial_hwnd);
+
+        host.stop();
+        assert!(!host.is_alive());
     }
 
     #[test]
     fn overlay_host_starts_and_stops_cleanly_across_all_backends() {
+        let _guard = OVERLAY_WINDOW_TEST_LOCK.lock();
         for backend in [
             RenderBackend::Dcomp,
             RenderBackend::SingleSwapchain,
@@ -1344,6 +1695,7 @@ mod tests {
 
     #[test]
     fn overlay_window_class_uses_system_def_window_proc_and_unregisters() {
+        let _guard = OVERLAY_WINDOW_TEST_LOCK.lock();
         let self_module = self_module_handle().unwrap();
         let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) }.unwrap();
         let ntdll = unsafe { GetModuleHandleW(w!("ntdll.dll")) }.unwrap();

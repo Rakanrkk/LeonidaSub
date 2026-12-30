@@ -563,12 +563,19 @@ def host(with_view: bool, quiet_seconds: int):
             )
 
         def backend(name, key=187):
+            previous_backend = settings()["render"].get("backend")
             previous = ui.FindWindowW("LeonidaSubDCompOverlay", None)
+            in_place = {previous_backend, name} == {"dcomp", "single_swapchain"}
             hook.hotkey(key)
 
             def switched(_):
                 current = ui.FindWindowW("LeonidaSubDCompOverlay", None)
-                if not current or current == previous:
+                if not current:
+                    return False
+                if in_place:
+                    if current != previous:
+                        return False
+                elif current == previous:
                     return False
                 style = ui.GetWindowLongW(w.HWND(current), -20)
                 return (
@@ -707,10 +714,16 @@ def host(with_view: bool, quiet_seconds: int):
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
         modified(190, 17)
+        hook.hotkey(35)
         yield (
             "close with new shortcut",
-            lambda _: not overlay_visible(ui, target, 1920, 1080),
+            lambda d: (
+                "[M3_DRAW] card=false banner=false caption=false preview=true" in d
+                and overlay_visible(ui, target, 1920, 1080)
+            ),
         )
+        hook.hotkey(35)
+        yield presented(hidden)
         modified(190, 17)
         yield (
             "reopen with new shortcut",
@@ -752,11 +765,18 @@ def host(with_view: bool, quiet_seconds: int):
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
         ui.SetFocus(None)
+        step(plugin)
+        ui.SetFocus(w.HWND(target))
+        hook.hotkey(35)
         yield (
             "focus loss dismisses settings",
-            lambda _: not overlay_visible(ui, target, 1920, 1080),
+            lambda d: (
+                "[M3_DRAW] card=true banner=true caption=true preview=true" in d
+                and overlay_visible(ui, target, 1920, 1080)
+            ),
         )
-        ui.SetFocus(w.HWND(target))
+        hook.hotkey(35)
+        yield presented(hidden)
         cfg.write_text(
             original_config.replace("[hotkeys]", "[hotkeys]\npanel_vk = 33"),
             encoding="utf-8",
@@ -789,10 +809,16 @@ def host(with_view: bool, quiet_seconds: int):
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
         hook.hotkey(220)
+        hook.hotkey(35)
         yield (
             "next press closes settings",
-            lambda _: not overlay_visible(ui, target, 1920, 1080),
+            lambda d: (
+                "[M3_DRAW] card=true banner=true caption=true preview=true" in d
+                and overlay_visible(ui, target, 1920, 1080)
+            ),
         )
+        hook.hotkey(35)
+        yield presented(hidden)
         cfg.write_text(original_config, encoding="utf-8")
         yield "external settings restored", lambda d: "Config: hot-reloaded" in d
         hook.hotkey(19)

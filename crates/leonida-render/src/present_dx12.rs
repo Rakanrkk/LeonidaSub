@@ -18,9 +18,9 @@ use leonida_vicehook::abi::VhPresentInfo;
 use parking_lot::{Mutex, RwLock};
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
-use windows::core::{IUnknown, Interface};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use windows::core::{w, IUnknown, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
@@ -39,8 +39,16 @@ use windows::Win32::Graphics::Direct3D11on12::{
 use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_PRESENT;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 const MAX_OVERHEAD_BOX_W_CAP: f32 = 1024.0;
+
+pub fn is_dlss_fg_active() -> bool {
+    unsafe {
+        GetModuleHandleW(w!("sl.dlss_g.dll")).is_ok_and(|h| !h.is_invalid())
+            || GetModuleHandleW(w!("nvngx_dlssg.dll")).is_ok_and(|h| !h.is_invalid())
+    }
+}
 
 type FontKey = (Option<PathBuf>, Option<String>, Option<String>);
 
@@ -178,7 +186,7 @@ impl Dx12OverheadDevice {
         &self,
         back_buffer: *mut c_void,
         format: u32,
-    ) -> Result<(ID3D11Resource, ID2D1Bitmap1)> {
+    ) -> Result<(ID3D11Resource, IDXGISurface, ID2D1Bitmap1)> {
         let res_borrowed = ManuallyDrop::new(IUnknown::from_raw(back_buffer));
         let flags = D3D11_RESOURCE_FLAGS {
             BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
@@ -197,7 +205,7 @@ impl Dx12OverheadDevice {
             )
             .context("CreateWrappedResource failed")?;
         let wrapped_res = wrapped_res.context("CreateWrappedResource returned null")?;
-        let surface: IDXGISurface = wrapped_res
+        let dxgi_surface: IDXGISurface = wrapped_res
             .cast()
             .context("ID3D11Resource -> IDXGISurface cast failed")?;
         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -212,9 +220,9 @@ impl Dx12OverheadDevice {
         };
         let target_bmp = self
             .d2d_ctx
-            .CreateBitmapFromDxgiSurface(&surface, Some(&props))
+            .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))
             .context("CreateBitmapFromDxgiSurface(present) failed")?;
-        Ok((wrapped_res, target_bmp))
+        Ok((wrapped_res, dxgi_surface, target_bmp))
     }
 
     fn draw_on_back_buffer(
@@ -227,7 +235,8 @@ impl Dx12OverheadDevice {
         if resolved.is_empty() {
             return Ok(());
         }
-        let (wrapped_res, target_bmp) = unsafe { self.wrap_back_buffer(back_buffer, self.format)? };
+        let (wrapped_res, dxgi_surface, target_bmp) =
+            unsafe { self.wrap_back_buffer(back_buffer, self.format)? };
         let display = display_color_for_dxgi_format(
             self.format,
             cfg.render.hdr_white_level,
@@ -260,8 +269,10 @@ impl Dx12OverheadDevice {
             self.d2d_ctx.SetTarget(None);
             self.d3d11on12
                 .ReleaseWrappedResources(&[Some(wrapped_res.clone())]);
+            self.d3d11_ctx.Flush();
         }
         drop(target_bmp);
+        drop(dxgi_surface);
         drop(wrapped_res);
         unsafe {
             self.d3d11_ctx.Flush();
@@ -431,6 +442,97 @@ fn draw_resolved_overhead(
     Ok(())
 }
 
+pub struct InFlightGuard<'a> {
+    gate: &'a PresentCallbackGate,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.in_flight.fetch_sub(1, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+pub struct PresentCallbackGate {
+    closed: AtomicBool,
+    in_flight: AtomicUsize,
+}
+
+impl PresentCallbackGate {
+    pub const fn new() -> Self {
+        Self {
+            closed: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn try_enter(&self) -> Option<InFlightGuard<'_>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        if self.closed.load(Ordering::SeqCst) {
+            self.in_flight.fetch_sub(1, Ordering::Release);
+            return None;
+        }
+        Some(InFlightGuard { gate: self })
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reopen(&self) {
+        if self.in_flight.load(Ordering::Acquire) == 0 {
+            self.closed.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn close_and_drain(&self, timeout: Duration) -> bool {
+        self.closed.store(true, Ordering::SeqCst);
+        if self.in_flight.load(Ordering::SeqCst) == 0 {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut spins = 0u32;
+        loop {
+            if self.in_flight.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return self.in_flight.load(Ordering::SeqCst) == 0;
+            }
+            if spins < 64 {
+                std::hint::spin_loop();
+                spins += 1;
+            } else if spins < 80 {
+                std::thread::yield_now();
+                spins += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+static PRESENT_CALLBACK_GATE: PresentCallbackGate = PresentCallbackGate::new();
+static ACTIVE_OVERHEAD: AtomicPtr<Dx12PresentOverhead> = AtomicPtr::new(std::ptr::null_mut());
+
+pub fn activate_present_overhead(ptr: *mut Dx12PresentOverhead) {
+    ACTIVE_OVERHEAD.store(ptr, Ordering::Release);
+    PRESENT_CALLBACK_GATE.reopen();
+}
+
+pub fn close_present_gate() {
+    ACTIVE_OVERHEAD.store(std::ptr::null_mut(), Ordering::SeqCst);
+    PRESENT_CALLBACK_GATE.close();
+}
+
+pub fn drain_present_gate(timeout: Duration) -> bool {
+    close_present_gate();
+    PRESENT_CALLBACK_GATE.close_and_drain(timeout)
+}
+
 pub struct Dx12PresentOverhead {
     state: RwLock<(HudSnapshot, LeonidaConfig)>,
     active: AtomicBool,
@@ -561,9 +663,16 @@ impl Dx12PresentOverhead {
 /// C ABI trampoline for `ViceHook::present_register`.
 ///
 /// # Safety
-/// `ctx` must be a valid pointer to a `Dx12PresentOverhead` that outlives registration.
+/// `ctx` must be a valid pointer to the currently active `Dx12PresentOverhead` registered via
+/// `activate_present_overhead`, or the static gate / pointer check will safely skip dereferencing.
 pub unsafe extern "C" fn present_callback(info: *const VhPresentInfo, ctx: *mut c_void) {
-    if info.is_null() || ctx.is_null() {
+    let Some(_guard) = PRESENT_CALLBACK_GATE.try_enter() else {
+        return;
+    };
+    if info.is_null()
+        || ctx.is_null()
+        || ACTIVE_OVERHEAD.load(Ordering::Acquire) != ctx.cast::<Dx12PresentOverhead>()
+    {
         return;
     }
     let overhead = &*(ctx as *const Dx12PresentOverhead);
@@ -625,5 +734,71 @@ mod tests {
             assert!(!sdr.is_hdr);
             assert!((sdr.white_scale - 1.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn present_callback_gate_rejects_after_close() {
+        let gate = PresentCallbackGate::new();
+        {
+            let guard = gate.try_enter();
+            assert!(guard.is_some());
+        }
+        assert!(gate.close_and_drain(Duration::from_millis(50)));
+        assert!(gate.try_enter().is_none());
+    }
+
+    #[test]
+    fn present_callback_gate_waits_for_concurrent_in_flight() {
+        use std::sync::{Arc, Barrier};
+
+        let gate = Arc::new(PresentCallbackGate::new());
+        let entered = Arc::new(Barrier::new(2));
+        let worker_gate = Arc::clone(&gate);
+        let worker_entered = Arc::clone(&entered);
+
+        let handle = std::thread::spawn(move || {
+            let guard = worker_gate.try_enter().expect("gate should be open");
+            worker_entered.wait();
+            std::thread::sleep(Duration::from_millis(30));
+            drop(guard);
+            assert!(worker_gate.try_enter().is_none());
+        });
+
+        entered.wait();
+        assert!(gate.close_and_drain(Duration::from_millis(500)));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn present_callback_gate_times_out_when_guard_held() {
+        let gate = PresentCallbackGate::new();
+        let guard = gate.try_enter().expect("gate should be open");
+        assert!(!gate.close_and_drain(Duration::from_millis(15)));
+        assert!(gate.try_enter().is_none());
+        drop(guard);
+        assert!(gate.close_and_drain(Duration::from_millis(15)));
+    }
+
+    #[test]
+    fn dlss_fg_detection_is_false_without_streamline_modules() {
+        assert!(!is_dlss_fg_active());
+    }
+
+    #[test]
+    fn present_callback_skips_when_gate_closed_or_ctx_mismatched() {
+        let mut info: VhPresentInfo = unsafe { std::mem::zeroed() };
+        info.size = size_of::<VhPresentInfo>() as u32;
+        info.width = 1920;
+        info.height = 1080;
+        let bogus_ctx = std::ptr::without_provenance_mut::<c_void>(0xDEAD_BEEF);
+
+        close_present_gate();
+        unsafe { present_callback(&info, bogus_ctx) };
+
+        let other_ptr = std::ptr::without_provenance_mut::<Dx12PresentOverhead>(0x1000);
+        activate_present_overhead(other_ptr);
+        unsafe { present_callback(&info, bogus_ctx) };
+
+        assert!(drain_present_gate(Duration::from_millis(50)));
     }
 }

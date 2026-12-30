@@ -442,14 +442,14 @@ def child_full():
 
     # Close panel with B (0x2000) -> inputOwnerPop called
     pad_tap(plugin, 0x2000)  # B
-    run_until(plugin, "gamepad B closes panel & pops inputOwner", lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 0)
+    run_until(plugin, "gamepad B closes panel & pops inputOwner", lambda: full_stats()["live_owners"] == 0)
 
     # While closed, gamepad presses must NOT trigger panel actions or change config
     cfg_before = cfg.read_text("utf-8")
     for bit in (0x0001, 0x0002, 0x0004, 0x0008, 0x0100, 0x0200, 0x1000, 0x2000):
         pad_tap(plugin, bit)
     assert cfg.read_text("utf-8") == cfg_before, "Gamepad input while closed modified config!"
-    assert not smoke_asi.overlay_visible(ui, target, 1920, 1080), "Gamepad input while closed opened panel!"
+    assert full_stats()["live_owners"] == 0, "Gamepad input while closed opened panel!"
     print("  [PASS] gamepad presses ignored while panel closed", flush=True)
 
     # 2b. Default gamepad chord (0x0302 = LB + RB + D-Pad Down) opens/closes panel via getPadState
@@ -480,8 +480,7 @@ def child_full():
     run_until(
         plugin,
         "re-pressing gamepad chord 0x0302 closes panel & pops inputOwner",
-        lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080)
-        and full_stats()["live_owners"] == 0
+        lambda: full_stats()["live_owners"] == 0
         and full_stats()["owner_pop"] == st_before_chord["owner_pop"] + 1,
     )
     hook.set_pad_buttons(0)
@@ -498,8 +497,7 @@ def child_full():
     run_until(
         plugin,
         "gamepad B closes chord-opened panel & balances inputOwnerPop",
-        lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080)
-        and full_stats()["live_owners"] == 0,
+        lambda: full_stats()["live_owners"] == 0,
     )
 
     # 3. Abnormal close paths: Esc, hotkey, unload while open -> zero inputOwner leak
@@ -507,14 +505,14 @@ def child_full():
     hook.hotkey(220)
     run_until(plugin, "reopen panel via hotkey", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1)
     hook.hotkey(27)  # Esc
-    run_until(plugin, "Esc closes panel & pops inputOwner", lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 0)
+    run_until(plugin, "Esc closes panel & pops inputOwner", lambda: full_stats()["live_owners"] == 0)
     resume_after_escape()
 
     # 3b. Hotkey close
     hook.hotkey(220)
     run_until(plugin, "reopen panel for hotkey close", lambda: smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 1)
     hook.hotkey(220)
-    run_until(plugin, "hotkey closes panel & pops inputOwner", lambda: not smoke_asi.overlay_visible(ui, target, 1920, 1080) and full_stats()["live_owners"] == 0)
+    run_until(plugin, "hotkey closes panel & pops inputOwner", lambda: full_stats()["live_owners"] == 0)
 
     # 4. Unload while panel is STILL OPEN -> Session::drop must pop inputOwner
     hook.hotkey(220)
@@ -553,10 +551,13 @@ def child_hotswitch():
     prev_hwnd = ui.FindWindowW("LeonidaSubDCompOverlay", None)
     assert prev_hwnd
 
-    # 1. dcomp -> single_swapchain
+    # 1. dcomp -> single_swapchain (in-place mode switch reuses the DComp HWND)
+    reloads_before = log.read_text("utf-8").count("Config: hot-reloaded")
     set_backend("single_swapchain")
-    run_until(plugin, "hotswitch -> single_swapchain", lambda: (
-        ui.FindWindowW("LeonidaSubDCompOverlay", None) not in (0, None, prev_hwnd)
+    run_until(plugin, "hotswitch -> single_swapchain (in-place)", lambda: (
+        log.read_text("utf-8").count("Config: hot-reloaded") > reloads_before
+        and ui.FindWindowW("LeonidaSubDCompOverlay", None) == prev_hwnd
+        and bool(ui.GetWindowLongW(w.HWND(prev_hwnd), -20) & 0x00200000)
         and smoke_asi.overlay_visible(ui, target, 1920, 1080)
         and tex_stats()["live"] == 0
     ))

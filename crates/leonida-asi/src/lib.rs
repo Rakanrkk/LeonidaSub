@@ -41,6 +41,7 @@ use windows::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
 use windows::Win32::System::Threading::{
     CreateSemaphoreW, GetCurrentProcessId, ReleaseSemaphore, WaitForSingleObject,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 const DLL_PROCESS_ATTACH: u32 = 1;
@@ -56,6 +57,48 @@ static OVERLAY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static PRESENT_CB_ID: AtomicI32 = AtomicI32::new(0);
 
 const XINPUT_PAD_NAV_MASK: u32 = 0x330F;
+const PRESENT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const DLSS_FG_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const RENDERER_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+const MOUSE_RELEASE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct MouseReleaseDrain {
+    was_editing: bool,
+    deadline: Option<Instant>,
+}
+
+impl MouseReleaseDrain {
+    fn update(&mut self, editing: bool, buttons_held: bool, now: Instant) -> bool {
+        if editing {
+            self.was_editing = true;
+            self.deadline = None;
+            return true;
+        }
+        if self.was_editing {
+            self.was_editing = false;
+            if buttons_held {
+                self.deadline = Some(now + MOUSE_RELEASE_DRAIN_TIMEOUT);
+                return true;
+            }
+            self.deadline = None;
+            return false;
+        }
+        if let Some(deadline) = self.deadline {
+            if buttons_held && now < deadline {
+                return true;
+            }
+            self.deadline = None;
+        }
+        false
+    }
+}
+
+fn physical_mouse_buttons_held() -> bool {
+    unsafe {
+        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+    }
+}
 
 struct VicehookBackendOps {
     vh: &'static ViceHook,
@@ -68,12 +111,14 @@ struct PresentOverheadSession {
 impl PresentOverheadSession {
     fn register(vh: &ViceHook, snap: HudSnapshot, cfg: LeonidaConfig) -> Option<Self> {
         let raw = Box::into_raw(Box::new(Dx12PresentOverhead::new(snap, cfg)));
+        present_dx12::activate_present_overhead(raw);
         match unsafe { vh.present_register(present_dx12::present_callback, raw.cast()) } {
             Some(id) => {
                 PRESENT_CB_ID.store(id, Ordering::Release);
                 Some(Self { inner: raw })
             }
             None => {
+                present_dx12::close_present_gate();
                 unsafe { drop(Box::from_raw(raw)) };
                 None
             }
@@ -95,13 +140,20 @@ impl PresentOverheadSession {
 
 impl Drop for PresentOverheadSession {
     fn drop(&mut self) {
+        present_dx12::close_present_gate();
         let id = PRESENT_CB_ID.swap(0, Ordering::AcqRel);
         if id > 0 {
             if let Some(vh) = ViceHook::get() {
                 vh.present_unregister(id);
             }
         }
-        unsafe { drop(Box::from_raw(self.inner)) };
+        if present_dx12::drain_present_gate(PRESENT_DRAIN_TIMEOUT) {
+            unsafe { drop(Box::from_raw(self.inner)) };
+        } else if let Some(vh) = ViceHook::get() {
+            vh.log(
+                "[LeonidaSub] Warning: DX12 present callback did not drain in 500ms; leaking overhead state to avoid UAF",
+            );
+        }
     }
 }
 
@@ -192,12 +244,16 @@ struct Session {
     present_overhead: Option<PresentOverheadSession>,
     active_backend: RenderBackend,
     backend_fallbacks: Vec<String>,
-    vicehook_init_failed: bool,
-    present_init_failed: bool,
+    next_vicehook_retry_at: Option<Instant>,
+    next_present_retry_at: Option<Instant>,
+    dlss_fg_detected: bool,
+    next_dlss_fg_check_at: Option<Instant>,
+    present_fg_skipped_logged: bool,
     overlay_config: Arc<RwLock<LeonidaConfig>>,
     input_hwnd: Option<usize>,
     next_overlay_retry_at: Instant,
     input_owner: Option<(i32, u32)>,
+    mouse_release_drain: MouseReleaseDrain,
     last_pad_buttons: u16,
     last_frame_at: Instant,
     diag_notice: Option<(Message, bool)>,
@@ -273,12 +329,16 @@ impl Session {
             present_overhead: None,
             active_backend: current_cfg.render.backend,
             backend_fallbacks: Vec::new(),
-            vicehook_init_failed: false,
-            present_init_failed: false,
+            next_vicehook_retry_at: None,
+            next_present_retry_at: None,
+            dlss_fg_detected: false,
+            next_dlss_fg_check_at: None,
+            present_fg_skipped_logged: false,
             overlay_config: Arc::new(RwLock::new(current_cfg.clone())),
             input_hwnd: None,
             next_overlay_retry_at: Instant::now(),
             input_owner: None,
+            mouse_release_drain: MouseReleaseDrain::default(),
             last_pad_buttons: 0,
             last_frame_at: Instant::now(),
             diag_notice: None,
@@ -286,10 +346,16 @@ impl Session {
     }
 
     fn sync_input_isolation(&mut self, vh: &ViceHook, editing: bool) {
+        let mouse_editing = editing && vh.api().get_mouse_state.is_some();
+        let isolate_mouse = self.mouse_release_drain.update(
+            mouse_editing,
+            physical_mouse_buttons_held(),
+            Instant::now(),
+        );
         let module = HMODULE(ASI_MODULE_RAW.load(Ordering::Relaxed) as *mut _);
         let mask = if self.settings.open {
             VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
-        } else if editing && vh.api().get_mouse_state.is_some() {
+        } else if isolate_mouse {
             VH_BLOCK_MOUSE | VH_BLOCK_MOUSE_POINTER
         } else {
             0
@@ -309,8 +375,10 @@ impl Session {
             if mask != 0 && self.input_owner.is_none() {
                 unsafe { (vh.api().block_game_input)(mask) };
             }
-        } else if editing && self.owns_input(vh) {
-            vh.hold_game_pad(module, "LeonidaSub", 0x2000);
+        } else if isolate_mouse && self.owns_input(vh) {
+            if editing {
+                vh.hold_game_pad(module, "LeonidaSub", 0x2000);
+            }
             if mask != 0 && self.input_owner.is_none() {
                 unsafe { (vh.api().block_game_input)(mask) };
             }
@@ -520,8 +588,8 @@ impl Session {
             self.loader.request(&next, &self.asi_dir);
         }
         if next.render.backend != self.cfg.render.backend {
-            self.vicehook_init_failed = false;
-            self.present_init_failed = false;
+            self.next_vicehook_retry_at = None;
+            self.next_present_retry_at = None;
         }
         self.layout.discard_drag();
         self.cfg = next;
@@ -716,10 +784,13 @@ impl Session {
                 self.input_hwnd = Some(hwnd);
             }
         }
+        let now = Instant::now();
         let probe = EnvironmentProbe::detect(vh.supports_pixel_textures());
+        let vicehook_retry_ready = self.next_vicehook_retry_at.is_none_or(|at| now >= at);
         let auto_wants_vicehook = self.cfg.render.backend == RenderBackend::Auto
             && resolve_auto_backend(&probe) == RenderBackend::Vicehook
-            && !self.vicehook_init_failed;
+            && vicehook_retry_ready
+            && (self.overlay.is_none() || self.next_vicehook_retry_at.is_none());
         let want_vicehook = (self.cfg.render.backend == RenderBackend::Vicehook
             || auto_wants_vicehook)
             && vh.supports_pixel_textures();
@@ -737,9 +808,9 @@ impl Session {
         if self.overlay.is_none()
             && self.vicehook_renderer.is_none()
             && (self.cfg.general.enabled || self.settings.open || self.preview)
-            && Instant::now() >= self.next_overlay_retry_at
+            && now >= self.next_overlay_retry_at
         {
-            if want_vicehook {
+            if want_vicehook && vicehook_retry_ready {
                 if let Ok(vh_ref) = ViceHook::init() {
                     let (w, h) = self
                         .input_hwnd
@@ -749,6 +820,7 @@ impl Session {
                     match VicehookRenderer::new(VicehookBackendOps { vh: vh_ref }, w, h, &self.cfg)
                     {
                         Ok(renderer) => {
+                            self.next_vicehook_retry_at = None;
                             self.active_backend = RenderBackend::Vicehook;
                             self.last_overlay_error = None;
                             engine
@@ -763,37 +835,37 @@ impl Session {
                             {
                                 self.backend_fallbacks.push(entry);
                             }
+                            self.next_vicehook_retry_at = Some(now + RENDERER_RETRY_COOLDOWN);
                             if self.cfg.render.backend == RenderBackend::Auto {
-                                self.vicehook_init_failed = true;
-                                self.next_overlay_retry_at = Instant::now();
+                                self.next_overlay_retry_at = now;
                             } else {
-                                self.next_overlay_retry_at =
-                                    Instant::now() + Duration::from_secs(3);
+                                self.next_overlay_retry_at = now + RENDERER_RETRY_COOLDOWN;
                             }
                         }
                     }
                 }
-            } else if let Some(target_hwnd) = find_game_window() {
-                match OverlayHost::start(
-                    Arc::new(RwLock::new(HudSnapshot::default())),
-                    Arc::clone(&self.overlay_config),
-                    OverlayHostOptions {
-                        target_hwnd,
-                        force_sdr: false,
-                        backend_override: None,
-                    },
-                ) {
-                    Ok(overlay) => {
-                        let rep = overlay.init_report().clone();
-                        self.active_backend = rep.backend;
-                        self.backend_fallbacks = rep.fallbacks.clone();
-                        OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
-                        let swap_fmt = if rep.display_info.is_hdr {
-                            "fp16"
-                        } else {
-                            "bgra8"
-                        };
-                        engine.logger.line(&format!(
+            } else if !want_vicehook {
+                if let Some(target_hwnd) = find_game_window() {
+                    match OverlayHost::start(
+                        Arc::new(RwLock::new(HudSnapshot::default())),
+                        Arc::clone(&self.overlay_config),
+                        OverlayHostOptions {
+                            target_hwnd,
+                            force_sdr: false,
+                            backend_override: None,
+                        },
+                    ) {
+                        Ok(overlay) => {
+                            let rep = overlay.init_report().clone();
+                            self.active_backend = rep.backend;
+                            self.backend_fallbacks = rep.fallbacks.clone();
+                            OVERLAY_HWND_RAW.store(overlay.raw_hwnd(), Ordering::Release);
+                            let swap_fmt = if rep.display_info.is_hdr {
+                                "fp16"
+                            } else {
+                                "bgra8"
+                            };
+                            engine.logger.line(&format!(
                             "Overlay: host OK backend={} hwnd=0x{:X} {}x{} hdr={} fmt={} os_white={:.1}nits fonts=({}/{})",
                             rep.backend.as_str(),
                             overlay.raw_hwnd(),
@@ -805,7 +877,7 @@ impl Session {
                             rep.native_font_family,
                             rep.ui_font_family
                         ));
-                        vh.log(&format!(
+                            vh.log(&format!(
                             "[LeonidaSub] Overlay host ready (backend={}, {}x{}, hdr={}, fmt={})",
                             rep.backend.as_str(),
                             rep.width,
@@ -813,21 +885,22 @@ impl Session {
                             rep.display_info.display_is_hdr,
                             swap_fmt
                         ));
-                        self.last_overlay_error = None;
-                        self.overlay = Some(overlay);
-                    }
-                    Err(err) => {
-                        let message =
-                            format!("[OVERLAY_ERR] Overlay: init failed: {err:#}, retrying");
-                        if self.last_overlay_error.as_ref() != Some(&message) {
-                            engine.logger.line(&message);
-                            self.last_overlay_error = Some(message);
+                            self.last_overlay_error = None;
+                            self.overlay = Some(overlay);
                         }
-                        self.next_overlay_retry_at = Instant::now() + Duration::from_secs(3);
+                        Err(err) => {
+                            let message =
+                                format!("[OVERLAY_ERR] Overlay: init failed: {err:#}, retrying");
+                            if self.last_overlay_error.as_ref() != Some(&message) {
+                                engine.logger.line(&message);
+                                self.last_overlay_error = Some(message);
+                            }
+                            self.next_overlay_retry_at = Instant::now() + Duration::from_secs(3);
+                        }
                     }
+                } else {
+                    self.next_overlay_retry_at = Instant::now() + Duration::from_millis(500);
                 }
-            } else {
-                self.next_overlay_retry_at = Instant::now() + Duration::from_millis(500);
             }
         }
 
@@ -906,24 +979,49 @@ impl Session {
         }
         if self.vicehook_renderer.is_none() && self.present_overhead.is_some() {
             self.present_overhead.take();
-        } else if self.vicehook_renderer.is_some()
-            && self.present_overhead.is_none()
-            && vh.supports_present_callback()
-            && !self.present_init_failed
-        {
-            match PresentOverheadSession::register(
-                vh,
-                self.current_snap.clone(),
-                self.overlay_config.read().clone(),
-            ) {
-                Some(po) => {
-                    engine.logger.line(
-                        "Overlay: presentRegister active for per-present DX12 overhead captions",
-                    );
-                    self.present_overhead = Some(po);
+        } else if self.vicehook_renderer.is_some() {
+            let fg_now = Instant::now();
+            if !self.dlss_fg_detected && self.next_dlss_fg_check_at.is_none_or(|at| fg_now >= at) {
+                if present_dx12::is_dlss_fg_active() {
+                    self.dlss_fg_detected = true;
+                } else {
+                    self.next_dlss_fg_check_at = Some(fg_now + DLSS_FG_POLL_INTERVAL);
                 }
-                None => {
-                    self.present_init_failed = true;
+            }
+            if self.dlss_fg_detected {
+                if self.present_overhead.is_some() {
+                    self.present_overhead.take();
+                }
+                if !self.present_fg_skipped_logged {
+                    self.present_fg_skipped_logged = true;
+                    vh.log(
+                        "[LeonidaSub] DLSS Frame Generation detected (sl.dlss_g/nvngx_dlssg); using ViceHook sprite overhead instead of DX12 present hook",
+                    );
+                    engine.logger.line(
+                        "Overlay: DLSS Frame Generation detected (sl.dlss_g/nvngx_dlssg); using ViceHook sprite overhead instead of DX12 present hook",
+                    );
+                }
+            } else if self.present_overhead.is_none()
+                && vh.supports_present_callback()
+                && self
+                    .next_present_retry_at
+                    .is_none_or(|at| Instant::now() >= at)
+            {
+                match PresentOverheadSession::register(
+                    vh,
+                    self.current_snap.clone(),
+                    self.overlay_config.read().clone(),
+                ) {
+                    Some(po) => {
+                        self.next_present_retry_at = None;
+                        engine.logger.line(
+                            "Overlay: presentRegister active for per-present DX12 overhead captions",
+                        );
+                        self.present_overhead = Some(po);
+                    }
+                    None => {
+                        self.next_present_retry_at = Some(Instant::now() + RENDERER_RETRY_COOLDOWN);
+                    }
                 }
             }
         }
@@ -951,7 +1049,7 @@ impl Session {
             }
             if present_failed {
                 self.present_overhead.take();
-                self.present_init_failed = true;
+                self.next_present_retry_at = Some(Instant::now() + RENDERER_RETRY_COOLDOWN);
                 skip_overhead = false;
                 engine.logger.line(
                     "Overlay: presentRegister D3D11On12 failed, falling back to VicehookRenderer overhead",
@@ -1002,9 +1100,14 @@ unsafe extern "C" fn script_main() {
             return;
         }
     };
-    while !SHUTDOWN_FLAG.load(Ordering::Acquire) {
+    while !lifetime::is_shutting_down() {
         (*session).tick(vh);
         vh.script_wait(0);
+    }
+    if let Some(vh) = ViceHook::get() {
+        if let Some((id, _)) = (*session).input_owner.take() {
+            vh.input_owner_pop(id);
+        }
     }
     lifetime::detach();
 }
@@ -1018,6 +1121,38 @@ fn startup_identifies_the_build_with_full_and_partial_coverage() {
             env!("CARGO_PKG_VERSION")
         )));
     }
+}
+
+#[test]
+fn mouse_release_drain_holds_until_release_or_timeout_and_cancels_on_reentry() {
+    let t0 = Instant::now();
+    let mut drain = MouseReleaseDrain::default();
+
+    assert!(!drain.update(false, true, t0));
+    assert!(drain.update(true, true, t0));
+
+    // Exiting while button is held keeps isolation active.
+    assert!(drain.update(false, true, t0 + Duration::from_millis(10)));
+    assert!(drain.update(false, true, t0 + Duration::from_millis(100)));
+
+    // Releasing clears immediately.
+    assert!(!drain.update(false, false, t0 + Duration::from_millis(120)));
+    assert!(!drain.update(false, true, t0 + Duration::from_millis(130)));
+
+    // Timeout forces release after 250ms even if button stays held.
+    let t1 = t0 + Duration::from_millis(200);
+    assert!(drain.update(true, true, t1));
+    assert!(drain.update(false, true, t1));
+    assert!(drain.update(false, true, t1 + Duration::from_millis(249)));
+    assert!(!drain.update(false, true, t1 + MOUSE_RELEASE_DRAIN_TIMEOUT));
+    assert!(!drain.update(false, true, t1 + Duration::from_millis(300)));
+
+    // Re-entering editing cancels pending drain cleanly.
+    let t2 = t0 + Duration::from_secs(1);
+    assert!(drain.update(true, true, t2));
+    assert!(drain.update(false, true, t2));
+    assert!(drain.update(true, false, t2 + Duration::from_millis(50)));
+    assert!(!drain.update(false, false, t2 + Duration::from_millis(60)));
 }
 
 #[no_mangle]
@@ -1040,6 +1175,7 @@ pub extern "system" fn DllMain(
         }
         DLL_PROCESS_DETACH => {
             SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+            present_dx12::close_present_gate();
             OVERLAY_HWND_RAW.store(0, Ordering::Release);
             if !reserved.is_null() {
                 release_process_singleton();

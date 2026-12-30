@@ -268,6 +268,27 @@ impl DCompRenderer {
         self.single_swapchain
     }
 
+    pub(crate) fn set_single_swapchain(&mut self, single: bool) -> Result<()> {
+        if self.single_swapchain == single {
+            return Ok(());
+        }
+        let mut changed = self.lyrics_tree.hide_all()?;
+        for slot in &mut self.overhead_slots {
+            if slot.hide()? {
+                changed = true;
+            }
+        }
+        self.lyrics_tree.invalidate();
+        self.overhead_anim = OverheadAnimator::default();
+        self.single_swapchain = single;
+        if changed {
+            unsafe {
+                self.dcomp_device.Commit()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn display_info(&self) -> DisplayColorInfo {
         self.display_info
     }

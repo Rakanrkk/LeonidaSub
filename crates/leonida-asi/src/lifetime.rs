@@ -22,6 +22,10 @@ use windows::Win32::System::Threading::{
 static PURGED: AtomicBool = AtomicBool::new(false);
 static FIBER_KEY: AtomicU32 = AtomicU32::new(FLS_OUT_OF_INDEXES);
 
+pub(super) fn is_shutting_down() -> bool {
+    SHUTDOWN_FLAG.load(Ordering::Acquire)
+}
+
 pub(super) fn retain_module() -> Result<HMODULE> {
     let mut handle = HMODULE::default();
     unsafe {
@@ -45,6 +49,7 @@ unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
         if let Some(mut overlay) = session.overlay.take() {
             overlay.detach_for_dll_unload();
         }
+        leonida_render::present_dx12::close_present_gate();
         std::mem::forget(session);
     } else {
         PURGED.store(true, Ordering::Release);
@@ -82,8 +87,8 @@ pub(super) fn detach() -> bool {
 }
 
 static LAST_PULSE: Mutex<Option<Instant>> = Mutex::new(None);
-const STALL: Duration = Duration::from_millis(360);
-const REFRESH: Duration = Duration::from_millis(90);
+const STALL: Duration = Duration::from_millis(900);
+const REFRESH: Duration = Duration::from_millis(150);
 
 pub(super) struct PauseWatch {
     timer: PTP_TIMER,

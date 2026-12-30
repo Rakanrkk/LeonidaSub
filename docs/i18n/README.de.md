@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — Fix für die `vicehook`-Texturaktualisierung und das Zurücksetzen des Panels beim Backend-Wechsel, native Windows-Unterstützung für DualSense/DS4-Controller (ohne DS4Windows) sowie Unterstützung für `native/`-Runner-Wrapper-Layouts (#21). [Layout-Einstellungen](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — behebt das `DComp`-Flackern mit DLSS 5 Frame Generation während Radio-/Polizeifunk-Pausen sowie `vicehook`-/`single_swapchain`-/`layered`-Abstürze bei nativen Launchern (WARP-`layered`-Fallback, direkter Wechsel zwischen `DComp` und `SingleSwapchain`, verzögerte Texturfreigabe und DLSS-FG-Bypass für `presentRegister`); außerdem stabilere Overhead-Untertitel mit fester 24-cm-Sortierung, pausenkontinuierlicher `GET_GAME_TIMER` und Erkennung nativer Launcher. [Layout-Einstellungen](../settings.md#layout)
 
 Von Haus aus untertitelt GTA VI nur Hauptstory-Dialoge und Zwischensequenzen — Radiomoderatoren und Nachrichten, hunderte Songtexte, Straßengespräche im Vorbeigehen und der Polizeifunk bei Verfolgungsjagden bleiben ohne Untertitel.
 

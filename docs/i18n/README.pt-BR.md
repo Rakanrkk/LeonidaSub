@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — correção da atualização de texturas do `vicehook` e do reset do painel ao trocar de backend, suporte nativo no Windows para controles DualSense/DS4 (sem DS4Windows) e suporte a layouts de wrapper de launcher `native/` (#21). [Configurações de layout](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — corrige a piscada de `DComp` com DLSS 5 Frame Generation nas pausas de rádio/polícia e travamentos de `vicehook` / `single_swapchain` / `layered` em launchers nativos (alternativa WARP `layered`, troca direta `DComp <-> SingleSwapchain`, liberação adiada de texturas e desvio de `presentRegister` sob DLSS FG), além de melhorar a estabilidade das legendas sobre a cabeça com ordenação estável de 24 cm, continuidade de pausa em `GET_GAME_TIMER` e detecção de launchers nativos. [Configurações de layout](../settings.md#layout)
 
 Por padrão, o GTA VI legenda apenas os diálogos da história principal e as cutscenes — locutores de rádio, boletins de notícias, centenas de letras de músicas, conversas de rua pelas quais você passa e comunicações do rádio da polícia durante perseguições ficam sem legendas.
 

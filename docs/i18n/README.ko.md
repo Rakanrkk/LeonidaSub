@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` 텍스처 갱신 및 백엔드 전환 시 패널 초기화 오류 수정, Windows 네이티브 DualSense/DS4 컨트롤러 지원(DS4Windows 불필요), `native/` 런처 래퍼 구조 지원(#21). [레이아웃 설정](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — 라디오/경찰 무전 공백 시 DLSS 5 Frame Generation 환경의 `DComp` 깜빡임과 네이티브 런처에서의 `vicehook` / `single_swapchain` / `layered` 충돌(WARP `layered` 폴백, `DComp <-> SingleSwapchain` 직접 전환, 지연 텍스처 해제, DLSS FG `presentRegister` 우회)을 수정하고, 머리 위 자막 안정성 및 24 cm 고정 정렬, `GET_GAME_TIMER` 일시정지 연속성, 네이티브 런처 탐색을 개선. [레이아웃 설정](../settings.md#layout)
 
 GTA VI 기본 버전은 메인 스토리 대화와 컷신에만 자막을 제공합니다. 차량 라디오 DJ 토크와 뉴스, 수백 곡의 노래 가사, 거리를 지나치는 보행자의 대화, 추격전 중 경찰 무전은 모두 자막 없이 재생됩니다.
 

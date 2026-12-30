@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — 修正 `vicehook` 紋理重新整理與切換渲染後端時的面板重設，新增 Windows 原生 DualSense/DS4 控制器支援（無需 DS4Windows），並支援 `native/` 啟動器包裝配置（#21）。[版面設定](../settings.zh-CN.md#布局)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — 修復電台／警用無線電間隙中 DLSS 5 Frame Generation 下的 `DComp` 閃爍，以及原生啟動器上的 `vicehook` / `single_swapchain` / `layered` 閃退（WARP `layered` 回退、`DComp <-> SingleSwapchain` 原地切換、紋理延遲釋放與 DLSS FG `presentRegister` 繞過），並改善頭頂字幕穩定度與 24 cm 穩定排序、`GET_GAME_TIMER` 暫停連續性及原生啟動器偵測。[版面設定](../settings.zh-CN.md#布局)
 
 GTA VI 原版只替主線劇情和過場動畫配了字幕——開車時電台主持人的閒聊與新聞插播、數百首歌曲的歌詞、街邊路人擦肩而過的對話，還有追捕時警用無線電裡的調度播報，遊戲裡原本都沒有字幕。
 

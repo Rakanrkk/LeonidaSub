@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` doku yenileme ve arka uç değiştirme sırasında panel sıfırlama düzeltmesi, Windows üzerinde yerel DualSense/DS4 kontrolcü desteği (DS4Windows olmadan) ve `native/` başlatıcı sarmalayıcı düzeni desteği (#21). [Yerleşim ayarları](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — radyo/polis anons boşluklarında DLSS 5 Frame Generation ile oluşan `DComp` titremesini ve yerel başlatıcılardaki `vicehook` / `single_swapchain` / `layered` çökmelerini giderir (WARP `layered` yedeği, yerinde `DComp <-> SingleSwapchain` geçişi, gecikmeli doku serbest bırakma ve DLSS FG için `presentRegister` atlama); ayrıca baş üstü altyazı kararlılığı ve 24 cm sabit sıralama, `GET_GAME_TIMER` duraklama sürekliliği ve yerel başlatıcı algılama ekler. [Yerleşim ayarları](../settings.md#layout)
 
 GTA VI varsayılan olarak yalnızca ana hikâye diyaloglarını ve ara sahneleri altyazılar; araç radyosu sunucuları ile haber bültenleri, yüzlerce şarkının sözleri, yanından geçtiğiniz sokak sohbetleri ve kovalamaca sırasındaki polis telsizi konuşmaları altyazısız kalır.
 

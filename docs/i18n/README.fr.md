@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — correctif du rafraîchissement des textures `vicehook` et de la réinitialisation du panneau lors du changement de backend, prise en charge native des manettes DualSense/DS4 sous Windows (sans DS4Windows) et support des arborescences wrapper de lanceur `native/` (#21). [Options de disposition](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — corrige le scintillement `DComp` avec DLSS 5 Frame Generation pendant les pauses radio/police et les plantages `vicehook` / `single_swapchain` / `layered` sur les lanceurs natifs (secours WARP `layered`, bascule directe `DComp <-> SingleSwapchain`, libération différée des textures et contournement de `presentRegister` sous DLSS FG), ainsi que la stabilité des sous-titres aériens avec tri stable à 24 cm, la continuité en pause de `GET_GAME_TIMER` et la détection des lanceurs natifs. [Options de disposition](../settings.md#layout)
 
 Par défaut, GTA VI ne sous-titre que les dialogues de l'histoire principale et les cinématiques — les animateurs radio et bulletins d'info, des centaines de paroles de chansons, les discussions de rue croisées en marchant et les communications radio de la police pendant les poursuites restent sans sous-titres.
 

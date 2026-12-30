@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — `vicehook` のテクスチャ更新とバックエンド切替時のパネルリセットを修正し、Windows ネイティブの DualSense/DS4 コントローラー対応（DS4Windows 不要）および `native/` ランナーラッパー構成に対応（#21）。[レイアウト設定](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — ラジオ／警察無線の合間に DLSS 5 Frame Generation 環境で発生する `DComp` の点滅や、ネイティブランチャーでの `vicehook` / `single_swapchain` / `layered` クラッシュ（WARP `layered` フォールバック、`DComp <-> SingleSwapchain` の直接切替、テクスチャの遅延解放、DLSS FG 時の `presentRegister` バイパス）を修正し、頭上字幕の安定性と 24 cm の安定ソート、`GET_GAME_TIMER` の一時停止継続、ネイティブランチャーの検出にも対応。[レイアウト設定](../settings.md#layout)
 
 GTA VI の標準字幕はメインストーリーの会話とカットシーンにしか対応していません。カーラジオの DJ トークやニュース、数百曲におよぶ歌詞、すれ違う通行人の会話、追跡中の警察無線はすべて字幕なしで再生されます。
 

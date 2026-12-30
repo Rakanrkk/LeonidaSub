@@ -49,7 +49,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** 全面治理 VRR/帧率与路人插值并新增 DX12 `presentRegister` 逐帧直绘（ViceHook 0.35+），修复 `vicehook` 纹理刷新与面板重置，新增 Windows 原生 DualSense/DS4 手柄支持、自然面板快捷键（`↑/↓/←/→/Enter/Tab/Esc`）与 `native/` 启动器布局（#21）。[布局设置](docs/settings.zh-CN.md#布局)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** 消除 DLSS 5 帧生成下电台/警频间隙的 `DComp` 偶发闪屏，根治 Native 启动器切换 `vicehook` / `single_swapchain` / `layered` 易崩溃问题（DLSS FG 自动跳过 DX12 `presentRegister`、纹理延迟 8 帧释放、`DComp ↔ SingleSwapchain` 原地切换、`layered` 改用 WARP 软件光栅），并新增头顶字幕遮挡宽限与 24 cm 稳定排序、`GET_GAME_TIMER` 真暂停连续性及 `larp-game-dir.txt` / `DARNER_GAME_DIR` 识别。[布局设置](docs/settings.zh-CN.md#布局)
 
 GTA VI 原版只给主线剧情和过场动画配了字幕——开车时电台主持人的闲聊与新闻插播、几百首歌的歌词、街边路人擦肩而过的对话，还有追捕时警用无线电里的调度播报，游戏里原本都没有字幕。
 

@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** overhauls VRR/frame-pacing and adds DX12 `presentRegister` per-present overhead drawing (ViceHook 0.35+), fixes `vicehook` texture refresh and panel reset, adds native Windows DualSense/DS4 support, natural panel keys (`↑/↓/←/→/Enter/Tab/Esc`), and `native/` runner layouts (#21). [Layout controls](docs/settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** eliminates DLSS 5 Frame Generation `DComp` flashing during radio/police cue gaps and fixes `vicehook` / `single_swapchain` / `layered` crashes on Native launchers (auto-bypassing DX12 `presentRegister` under `sl.dlss_g`, 8-frame deferred texture release, in-place `DComp <-> SingleSwapchain` switching, WARP `layered` fallback), plus 24 cm stable overhead ordering, occlusion/boundary grace windows, `GET_GAME_TIMER` pause continuity, and `larp-game-dir.txt` / `DARNER_GAME_DIR` discovery. [Layout controls](docs/settings.md#layout)
 
 Out of the box, GTA VI only captions main story dialogue and cutscenes—car radio hosts and news breaks, hundreds of song lyrics, street conversations you walk past, and police radio chatter during pursuits all play without subtitles.
 

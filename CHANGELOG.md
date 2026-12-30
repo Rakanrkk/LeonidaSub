@@ -1,5 +1,33 @@
 # Changelog · 更新记录
 
+## v1.2.3 (2026-12-30)
+
+### DLSS 5 帧生成闪屏与多后端崩溃修复、头顶字幕稳定性与真暂停连续性升级
+
+从 v1.2.2 或更早版本直接升级即可，保留现有配置与字幕库。
+
+- **修复 DLSS 5 帧生成下电台 DJ 与警用频道偶发闪屏**：`DComp` 覆盖层将窗口资格与当前帧有无字幕解耦，游戏前台活跃期间不再因电台或警频句间停顿反复 `SetRoot(None)` 与 `SW_HIDE`/`SW_SHOWNOACTIVATE`，消除旧帧暴露与 DWM iFlip ↔ MPO 反复切换闪烁；恢复显示改为先绘制/清屏再显示，并将 `PauseWatch` 阈值放宽至 900 ms、警频失联脉动降至 4 Hz，同时保证游戏暂停隐藏后不会被渲染线程顶回。
+- **修复三明治原生 + DLSS 5 下切换 `vicehook` / `single_swapchain` / `layered` 后端易崩溃**：
+  - `vicehook`：`present_dx12` 检测到 `sl.dlss_g.dll` / `nvngx_dlssg.dll` 时自动跳过 `D3D11On12` `presentRegister` 钩子并无缝回退像素纹理通道；加入静态回调门控防注销 UAF、`ReleaseWrappedResources` 与释放包装资源前后双 `Flush()` 保 `ResizeBuffers` 安全，以及 5 秒限频重试；`VicehookRenderer` 将纹理释放改为延迟 8 帧回收（防 DLSS 帧生成多帧在途 GPU UAF）并将警频板重绘降至 4 Hz。
+  - `single_swapchain`：`DComp ↔ SingleSwapchain` 改为原地切换模式，不再销毁重建窗口与 D3D11/DXGI 设备；`OverlayHost::stop()` 改为有界等待防止跨线程死锁。
+  - `layered`：改为优先使用 `D3D_DRIVER_TYPE_WARP` 软件光栅并跳过空闲/静态帧重复绘制，零硬件 NVIDIA GPU 与 Streamline 队列干扰。
+- **路人头顶字幕稳定性与 24 cm 稳定排序**：每帧 4 次 LOS 探测额度优先分配给已追踪与视野内路人；新增 650 ms 遮挡宽限、+0.4 m / 150 ms 边界迟滞与 120 ms 瞬时读取容错；引入 24 cm 排序迟滞（贯通至碰撞避让排版）与距离字号平滑，消除同车/近距路人反复互换跳动。
+- **真暂停连续性、输入收尾与 Native 启动器目录发现**：警务战术板与本地时钟改用 `GET_GAME_TIMER` 步进（兼容 `u32` 回绕与早期 `0` 值保护），长时间 ESC 暂停恢复不再瞬间过期情报；退出布局编辑时排空按住的鼠标键，卸载前释放 ViceHook 输入所有权，配置文件落盘增加 `sync_all`；自动发现与电台索引补齐 `larp-game-dir.txt`、`LARP_GAME_DIR`、`DARNER_GAME_DIR` 以及 `cointosser` / `lmb` 启动器识别。
+
+### DLSS 5 Frame Generation flash & multi-backend crash fixes, overhead stability and pause continuity
+
+Upgrade directly from v1.2.2 or earlier to keep your settings and subtitle library.
+
+- **Eliminate `DComp` flashing during Radio DJ and Police Scanner gaps under DLSS 5 Frame Generation**: Decouples overlay window eligibility from transient content presence so the active gameplay overlay clears once in place instead of toggling `SetRoot(None)` and `SW_HIDE`/`SW_SHOWNOACTIVATE` between cues (preventing stale-frame flashes and DWM iFlip/MPO transitions). Draws before showing on recovery, throttles police lost-visual pulsing to 4 Hz, relaxes `PauseWatch` stall tolerance to 900 ms, and preserves pause-driven hides until the script thread resumes submitting.
+- **Fix crashes on `vicehook`, `single_swapchain` and `layered` under Native launchers + DLSS 5**:
+  - `vicehook`: Automatically skips the `D3D11On12` `presentRegister` hook when `sl.dlss_g.dll` / `nvngx_dlssg.dll` is loaded (falling back seamlessly to pixel sprites), adds a static callback gate against unregister UAF, double-flushes around wrapped back-buffer teardown for `ResizeBuffers` safety, adds 5 s rate-limited retries, defers texture releases by 8 frames against multi-frame in-flight GPU UAF, and throttles police card pulsing to 4 Hz.
+  - `single_swapchain`: Switches `DComp <-> SingleSwapchain` in place without tearing down the overlay HWND or D3D11/DXGI device, and bounds `OverlayHost::stop()` joins against cross-thread deadlocks.
+  - `layered`: Defaults to `D3D_DRIVER_TYPE_WARP` software rendering with idle/static frame blit skipping so it never contends with hardware NVIDIA DX12 / Streamline queues.
+- **Overhead subtitle stability & 24 cm stable ordering**: Prioritizes tracked and on-screen pedestrians for the per-tick LOS budget, adds 650 ms occlusion grace, +0.4 m / 150 ms range boundary hysteresis, and 120 ms transient read-miss grace, plus 24 cm stable ordering propagated through collision avoidance and smoothed distance scaling.
+- **True pause continuity, input cleanup & Native launcher discovery**: Advances police FSM and local-clock fallbacks from `GET_GAME_TIMER` (wrap-safe and zero-guarded) so long ESC pauses no longer expire tactical intel on resume; drains held mouse buttons when leaving layout edit mode, pops ViceHook input ownership before unload, calls `sync_all` when persisting config, and adds `larp-game-dir.txt`, `LARP_GAME_DIR`, `DARNER_GAME_DIR`, `cointosser`, and `lmb` discovery support.
+
+[GTAVI-Radio-ZH](https://github.com/liusihang/GTAVI-Radio-ZH) · [GameSub / LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) · [GameSub Overlay](https://github.com/jimokulou2-ops/gamesub-overlay) · [Credits](NOTICE.md#english) · [项目来源与致谢](NOTICE.md#简体中文)
+
 ## v1.2.2 (2026-12-30)
 
 ### ViceHook 后端刷新与 DualSense 原生手柄修复、`native/` 运行层启动器支持

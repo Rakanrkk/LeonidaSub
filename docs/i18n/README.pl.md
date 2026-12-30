@@ -48,7 +48,7 @@
 
 ---
 
-> **[v1.2.2](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.2)** — poprawka odświeżania tekstur `vicehook` i resetowania panelu przy zmianie backendu, natywne wsparcie kontrolerów DualSense/DS4 w Windows (bez DS4Windows) oraz obsługa układów wrappera launchera `native/` (#21). [Ustawienia układu](../settings.md#layout)
+> **[v1.2.3](https://github.com/Rakanrkk/LeonidaSub/releases/tag/v1.2.3)** — usuwa migotanie `DComp` z DLSS 5 Frame Generation w przerwach między komunikatami radia i policji oraz awarie `vicehook` / `single_swapchain` / `layered` w natywnych launcherach (awaryjny tryb WARP `layered`, bezpośrednie przełączanie `DComp <-> SingleSwapchain`, opóźnione zwalnianie tekstur i pomijanie `presentRegister` przy DLSS FG), a także poprawia stabilność napisów nad głową z kolejnością 24 cm, ciągłość `GET_GAME_TIMER` w pauzie i wykrywanie natywnych launcherów. [Ustawienia układu](../settings.md#layout)
 
 Domyślnie GTA VI wyświetla napisy wyłącznie do głównego wątku i przerywników filmowych — prowadzący i wiadomości w radiu, setki tekstów piosenek, rozmowy przechodniów na ulicy i komunikaty policyjne podczas pościgów nie mają żadnych napisów.
 
